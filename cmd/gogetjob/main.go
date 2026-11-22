@@ -1,0 +1,50 @@
+// Command gogetjob is a personal job-hunting tool.
+//
+//	gogetjob migrate   create / upgrade the database
+//	gogetjob poll      one fetch-score-alert run (cron, every 30 min)
+//	gogetjob serve     web UI (systemd, always on, Tailscale only)
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"os"
+
+	"gogetjob/internal/store"
+)
+
+func main() {
+	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] <migrate|poll|serve>")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if flag.NArg() != 1 {
+		flag.Usage()
+		os.Exit(2)
+	}
+
+	db, err := store.Open(*dbPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	switch cmd := flag.Arg(0); cmd {
+	case "migrate":
+		if err := store.Migrate(db); err != nil {
+			log.Fatal(err)
+		}
+		log.Println("database is up to date")
+	case "poll":
+		log.Fatal("poll: not implemented yet (Phase 1)")
+	case "serve":
+		log.Fatal("serve: not implemented yet (Phase 3)")
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
+		flag.Usage()
+		os.Exit(2)
+	}
+}

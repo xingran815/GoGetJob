@@ -1,0 +1,10 @@
+# Personal data — never commit
+data/
+profile/
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# Build output
+/bin/
