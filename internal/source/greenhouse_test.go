@@ -67,21 +67,19 @@ func TestGreenhouseFetch_ParsesJobs(t *testing.T) {
 		t.Errorf("URL = %q", j.URL)
 	}
 
-	// TODO(owner): check Departments == ["Engineering"] and Offices == ["Amsterdam"].
-	//   Hint: slices can't be compared with ==. Look up slices.Equal (package "slices").
-	if !slices.Equal(j.Departments, []strings{"Engineering"}) {
+	if !slices.Equal(j.Departments, []string{"Engineering"}) {
 		t.Errorf("expect the first job's Departments to be Engineering, got %q", j.Departments)
 	}
-	if !slices.Equal(j.Offices, []strings{"Amsterdam"}) {
+	if !slices.Equal(j.Offices, []string{"Amsterdam"}) {
 		t.Errorf("expect the first job's Offices to be Amsterdam, got %q", j.Offices)
 	}
 
-	// TODO(owner): check PostedAt.
+	if j.PostedAt != "2026-11-01T10:00:00-05:00" {
+		t.Errorf("PostedAt = %q, want %q", j.PostedAt, "2026-11-01T10:00:00-05:00")
+	}
 
-	// EXPECTED TO FAIL until you strip HTML tags in Fetch. Make it pass.
-	// Spec: tags removed, runs of whitespace collapsed to one space, trimmed,
-	// and entities fully decoded. Watch out: Greenhouse escapes the HTML, so a
-	// literal "&" arrives as "&amp;amp;" — one UnescapeString is not enough.
+	// Tags removed, whitespace collapsed, entities fully decoded
+	// (Greenhouse double-escapes, so "&" arrives as "&amp;amp;").
 	wantDesc := "About the role Build & run GPU clusters."
 	if j.Description != wantDesc {
 		t.Errorf("Description = %q,\n                   want %q", j.Description, wantDesc)
@@ -127,7 +125,7 @@ func TestGreenhouseFetch_Errors(t *testing.T) {
 		{name: "rate limited", status: http.StatusTooManyRequests, body: ``},
 		{name: "server error", status: http.StatusInternalServerError, body: ``},
 		{name: "broken json", status: http.StatusOK, body: `{"jobs": [`},
-		// TODO(owner): add a row for a 503 Service Unavailable.
+		{name: "service unavailable", status: http.StatusServiceUnavailable, body: ``},
 	}
 
 	for _, tc := range tests {
@@ -151,10 +149,21 @@ func TestGreenhouseFetch_Errors(t *testing.T) {
 	}
 }
 
-// TODO(owner): TestGreenhouseFetch_EmptyBoard
-//   A company with zero open jobs answers 200 with {"jobs":[],"meta":{"total":0}}.
-//   This is NOT a failure: expect err == nil and len(jobs) == 0.
-//   Why it matters: the poller delists jobs only after a successful fetch.
+// A board with zero open jobs is a success, not a failure: nil error, 0 jobs.
+// The poller relies on this: it delists jobs only after a successful fetch.
+func TestGreenhouseFetch_EmptyBoard(t *testing.T) {
+	g := newFakeGreenhouse(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jobs":[],"meta":{"total":0}}`))
+	})
+
+	jobs, err := g.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("empty board should not be an error, got: %v", err)
+	}
+	if len(jobs) != 0 {
+		t.Errorf("got %d jobs, want 0", len(jobs))
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Timeouts: a slow server must not hang Fetch forever.
@@ -200,7 +209,8 @@ func TestGreenhouseFetch_RealFixture(t *testing.T) {
 		if j.SourceJobID == "" || j.Title == "" || j.URL == "" {
 			t.Errorf("job %d has an empty ID, title or URL: %+v", i, j)
 		}
-		// TODO(owner): once tags are stripped, also check that
-		// j.Description contains no "<" characters.
+		if strings.Contains(j.Description, "<") {
+			t.Errorf("job %d description still contains HTML: %.80q", i, j.Description)
+		}
 	}
 }

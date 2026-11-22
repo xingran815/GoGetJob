@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -61,9 +62,11 @@ func (g *Greenhouse) Name() string {
 	return "greenhouse"
 }
 
-// fetch jobs from Greenhouse website, then store in Source
+// Fetch returns all open jobs on the given Greenhouse board.
+// Any failure (network, non-200 status, bad JSON) returns a nil slice and an
+// error, so the caller can tell "fetch failed" apart from "board is empty".
 func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
-	jobURL := g.baseURL + "/v1/boards/" + slug + "/jobs?content=true"
+	jobURL := g.baseURL + "/v1/boards/" + url.PathEscape(slug) + "/jobs?content=true"
 
 	req, err := http.NewRequestWithContext(ctx, "GET", jobURL, nil)
 	if err != nil {
@@ -80,7 +83,7 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	case http.StatusTooManyRequests:
 		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, rate limited", slug, statusCode)
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, site not found", slug, statusCode)
+		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, board not found", slug, statusCode)
 	case http.StatusOK:
 		// continue processing
 	default:
