@@ -17,14 +17,30 @@ git-ignored file `CLAUDE.local.md`, imported here:
   For core code: explain, review, hint — **don't write it unless he asks**.
 - **Claude writes the rest**: Lever/Ashby clients (following his Greenhouse
   pattern), SQL migrations, web templates, Telegram, prompt drafts, test
-  scaffolding. Useful pattern: Claude writes interface + failing tests, he
-  makes them pass.
+  scaffolding. Useful pattern: Claude writes failing tests, he makes them
+  pass. For core code, Claude writes the tests only, not the interface or
+  types, unless he asks.
 - **Explanations: diagrams(svg) and figures when applicable, short text.** Long text is hard for him to
   read. Define terms; don't use ambiguous shorthand.
 - Reviews: run `go vet` and `go test ./...` yourself, then list must-fix
   vs. should-fix vs. style, short. Point out Go conventions (initialisms
   `ID`/`URL`, camelCase, `err` naming, lowercase error strings, no trailing period).
 - Talk to him in the language he writes in (Chinese or English).
+- Git: **never commit unless he asks.** Commit messages and PR descriptions
+  carry no Claude attribution (no `Co-Authored-By`, no "Generated with").
+
+## Commands
+
+```bash
+go build ./cmd/gogetjob          # build the binary
+go vet ./...                     # static checks
+go test ./...                    # all tests
+go run ./cmd/gogetjob migrate    # create/upgrade the DB
+go mod tidy                      # sync go.mod/go.sum after adding/removing imports
+```
+
+Requires Go ≥ 1.26 (set by `modernc.org/sqlite`); the VM needs a matching
+`linux-arm64` build.
 
 ## Architecture decisions (agreed)
 
@@ -46,7 +62,8 @@ git-ignored file `CLAUDE.local.md`, imported here:
 - Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
   A failed fetch never delists anything. So `Source.Fetch` must return
   `(nil, err)` on any failure and `(empty, nil)` for an empty board.
-- LLM: plain API calls (Anthropic SDK), no LangChain/LangGraph. Scoring =
+- LLM: plain API calls (Anthropic Go SDK,
+  `github.com/anthropics/anthropic-sdk-go`; model chosen in Phase 2), no LangChain/LangGraph. Scoring =
   per-category scores with quoted JD evidence, structured JSON output,
   company info cached (~30-day TTL). Agent loop for applying (Phase 5) is
   hand-written; it never submits without his approval.
@@ -57,7 +74,8 @@ git-ignored file `CLAUDE.local.md`, imported here:
 
 ```
 cmd/gogetjob/             entry point, subcommands
-internal/source/          Source interface, Job, greenhouse.go, htmltext.go (+ tests, testdata/)
+internal/source/          source.go (Source interface, Job), greenhouse.go, htmltext.go,
+                          doc.go (+ tests, testdata/)
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded)
 internal/poller/          (next) poll run, worker pool, dedup, delisting
 internal/match/           (later) hard filters + LLM scoring
@@ -72,7 +90,7 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
 
 - Phase 0 (design, skeleton, schema) — **done**
 - Phase 1 Fetcher
-  - Greenhouse client + tests — **done** (7 tests pass)
+  - Greenhouse client + tests — **done** (tests pass)
   - **Next: poller** (the owner writes it): loop over active companies, worker
     pool with bounded concurrency, per-company timeout via context, upsert jobs
     by `(company_id, source_job_id)`, content hash, `last_seen_at`, delisting,
@@ -86,4 +104,5 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
 - Sentinel errors for 404 (wrong slug, used for ATS detection) vs 429 (back off),
   checked with `errors.Is`.
 - `PostedAt` is a string for now; may switch to `time.Time`.
-- `go mod tidy` + `go run ./cmd/gogetjob migrate` not yet verified on the VM.
+- `go mod tidy` done on the Mac (`go vet` + `go test` pass). Not yet run:
+  `go run ./cmd/gogetjob migrate` (Mac or VM); `internal/store` has no tests.
