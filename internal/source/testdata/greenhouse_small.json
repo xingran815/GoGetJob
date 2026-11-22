@@ -1,0 +1,25 @@
+{
+  "jobs": [
+    {
+      "id": 101,
+      "title": "GPU Infrastructure Engineer",
+      "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/101",
+      "location": { "name": "Amsterdam " },
+      "first_published": "2026-11-01T10:00:00-05:00",
+      "content": "&lt;h3&gt;About the role&lt;/h3&gt;\n&lt;p&gt;Build &amp;amp; run GPU clusters.&lt;/p&gt;",
+      "departments": [{ "id": 1, "name": "Engineering", "child_ids": [], "parent_id": null }],
+      "offices": [{ "id": 2, "name": "Amsterdam", "location": "Amsterdam, Netherlands", "child_ids": [], "parent_id": null }]
+    },
+    {
+      "id": 102,
+      "title": "Account Executive",
+      "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/102",
+      "location": { "name": "Berlin" },
+      "first_published": "2026-10-15T09:30:00-04:00",
+      "content": "&lt;p&gt;Sell things.&lt;/p&gt;",
+      "departments": [{ "id": 3, "name": "Sales", "child_ids": [], "parent_id": null }],
+      "offices": []
+    }
+  ],
+  "meta": { "total": 2 }
+}

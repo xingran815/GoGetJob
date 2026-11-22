@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,6 +40,9 @@ type Greenhouse struct {
 	baseURL    string
 }
 
+// compile-time interface check: ensure Greenhouse implements Source
+var _ Source = (*Greenhouse)(nil)
+
 // add a constructor for Greenhouse, initialize baseURL and httpClient
 func NewGreenhouse(httpClient *http.Client) *Greenhouse {
 	if httpClient == nil {
@@ -59,6 +61,7 @@ func (g *Greenhouse) Name() string {
 	return "greenhouse"
 }
 
+// fetch jobs from Greenhouse website, then store in Source
 func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	jobURL := g.baseURL + "/v1/boards/" + slug + "/jobs?content=true"
 
@@ -72,15 +75,20 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return nil, fmt.Errorf("greenhouse %s response error: %w", slug, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, rate limited.", slug, resp.StatusCode)
-	} else if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, site not found.", slug, resp.StatusCode)
-	} else if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d", slug, resp.StatusCode)
+
+	switch statusCode := resp.StatusCode; statusCode {
+	case http.StatusTooManyRequests:
+		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, rate limited", slug, statusCode)
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, site not found", slug, statusCode)
+	case http.StatusOK:
+		// continue processing
+	default:
+		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d", slug, statusCode)
 	}
 
 	var ghResp ghResponse
+	// convert json object to greenhouse object
 	err = json.NewDecoder(resp.Body).Decode(&ghResp)
 	if err != nil {
 		return nil, fmt.Errorf("greenhouse %s: decode error: %w", slug, err)
@@ -88,17 +96,17 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	jobs := make([]Job, len(ghResp.Jobs))
 	// Convert ghJob to Job
-	for i, _ghJob := range ghResp.Jobs {
-		jobs[i].SourceJobID = strconv.FormatInt(_ghJob.ID, 10)
-		jobs[i].Title = _ghJob.Title
-		jobs[i].Location = strings.TrimSpace(_ghJob.Location.Name)
-		jobs[i].URL = _ghJob.AbsoluteURL
-		jobs[i].Description = html.UnescapeString(_ghJob.Content)
-		jobs[i].PostedAt = _ghJob.FirstPublished
-		for _, dept := range _ghJob.Departments {
+	for i, gj := range ghResp.Jobs {
+		jobs[i].SourceJobID = strconv.FormatInt(gj.ID, 10)
+		jobs[i].Title = gj.Title
+		jobs[i].Location = strings.TrimSpace(gj.Location.Name)
+		jobs[i].URL = gj.AbsoluteURL
+		jobs[i].Description = htmlToText(gj.Content)
+		jobs[i].PostedAt = gj.FirstPublished
+		for _, dept := range gj.Departments {
 			jobs[i].Departments = append(jobs[i].Departments, strings.TrimSpace(dept.Name))
 		}
-		for _, office := range _ghJob.Offices {
+		for _, office := range gj.Offices {
 			jobs[i].Offices = append(jobs[i].Offices, strings.TrimSpace(office.Name))
 		}
 	}
