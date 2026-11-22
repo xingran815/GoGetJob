@@ -1,0 +1,89 @@
+# GoGetJob — notes for Claude
+
+Personal, single-user job-hunting tool for the repo owner. Goal: discover new
+AI-infra / HPC / GPU jobs fast, score them against his profile, alert him, and
+later help him apply semi-automatically. Full design: `docs/design.md`.
+
+Private context (who the owner is, target locations, machines) lives in the
+git-ignored file `CLAUDE.local.md`, imported here:
+
+@CLAUDE.local.md
+
+## How we work together (important)
+
+- **The owner writes the core code himself** — he is learning Go, Agentic AI, and system design.
+  Core = `Source` interface + Greenhouse client, poller + worker pool,
+  dedup / delisting, application state machine, matching orchestration.
+  For core code: explain, review, hint — **don't write it unless he asks**.
+- **Claude writes the rest**: Lever/Ashby clients (following his Greenhouse
+  pattern), SQL migrations, web templates, Telegram, prompt drafts, test
+  scaffolding. Useful pattern: Claude writes interface + failing tests, he
+  makes them pass.
+- **Explanations: diagrams(svg) and figures when applicable, short text.** Long text is hard for him to
+  read. Define terms; don't use ambiguous shorthand.
+- Reviews: run `go vet` and `go test ./...` yourself, then list must-fix
+  vs. should-fix vs. style, short. Point out Go conventions (initialisms
+  `ID`/`URL`, camelCase, `err` naming, lowercase error strings, no trailing period).
+- Talk to him in the language he writes in (Chinese or English).
+
+## Architecture decisions (agreed)
+
+- Language: Go. One binary, subcommands:
+  - `gogetjob migrate` — create/upgrade the DB
+  - `gogetjob poll` — cron every 30 min on his always-on VM: fetch → dedup →
+    mark delisted → hard filter → LLM score → Telegram alert → process Telegram
+    button presses; then exits
+  - `gogetjob serve` — web UI (htmx + `html/template`), systemd, always on
+- Runs on his always-on Linux VM (details in `CLAUDE.local.md`).
+- Web UI reachable **only via Tailscale** (his tailnet), never public. Telegram
+  alert links point to `http://<vm-tailscale-name>:<port>/jobs/<id>`. Alerts
+  must be useful on their own (company, title, score, 1–2 line reason, link).
+- Storage: SQLite via `modernc.org/sqlite` (pure Go, no cgo), **WAL mode +
+  busy_timeout** so poll and serve can share the file.
+- Company list is managed **in the web UI** and lives in the DB. All personal
+  data (`data/`, `profile/`, `*.db`, `.env`) is git-ignored.
+- Job sources: ATS public APIs (Greenhouse, Lever, Ashby), not LinkedIn scraping.
+- Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
+  A failed fetch never delists anything. So `Source.Fetch` must return
+  `(nil, err)` on any failure and `(empty, nil)` for an empty board.
+- LLM: plain API calls (Anthropic SDK), no LangChain/LangGraph. Scoring =
+  per-category scores with quoted JD evidence, structured JSON output,
+  company info cached (~30-day TTL). Agent loop for applying (Phase 5) is
+  hand-written; it never submits without his approval.
+- Semi-automatic applying: he approves each job; agent fills forms, pauses on
+  captchas and unknown questions.
+
+## Layout
+
+```
+cmd/gogetjob/             entry point, subcommands
+internal/source/          Source interface, Job, greenhouse.go, htmltext.go (+ tests, testdata/)
+internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded)
+internal/poller/          (next) poll run, worker pool, dedup, delisting
+internal/match/           (later) hard filters + LLM scoring
+internal/notify/          (later) Telegram
+internal/web/             (later) htmx pages
+docs/design.md            design doc
+```
+
+Tests live next to the code (Go convention); fixtures in `testdata/`.
+
+## Roadmap / status
+
+- Phase 0 (design, skeleton, schema) — **done**
+- Phase 1 Fetcher
+  - Greenhouse client + tests — **done** (7 tests pass)
+  - **Next: poller** (the owner writes it): loop over active companies, worker
+    pool with bounded concurrency, per-company timeout via context, upsert jobs
+    by `(company_id, source_job_id)`, content hash, `last_seen_at`, delisting,
+    `consecutive_failures` / `last_success_at` on companies
+  - Then: Lever + Ashby clients (Claude), ATS auto-detection
+- Phase 2 Matching · Phase 3 Alerts + web UI · Phase 4 tailored CV/cover letter
+  · Phase 5 apply agent · Phase 6 auto-grow company list (funding news, HN)
+
+## Open items / later
+
+- Sentinel errors for 404 (wrong slug, used for ATS detection) vs 429 (back off),
+  checked with `errors.Is`.
+- `PostedAt` is a string for now; may switch to `time.Time`.
+- `go mod tidy` + `go run ./cmd/gogetjob migrate` not yet verified on the VM.

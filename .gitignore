@@ -8,3 +8,6 @@ profile/
 
 # Build output
 /bin/
+
+# Private notes for Claude
+CLAUDE.local.md

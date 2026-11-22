@@ -1,6 +1,6 @@
 // Package source fetches job postings from applicant tracking systems (ATS).
 //
-// YOUR TASK (owner):
+// TASK (owner):
 //
 //  1. In source.go, define:
 //     - a Job struct: SourceJobID, Title, Location, URL, Description, ...
