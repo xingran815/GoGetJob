@@ -102,7 +102,8 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
 ## Open items / later
 
 - Sentinel errors for 404 (wrong slug, used for ATS detection) vs 429 (back off),
-  checked with `errors.Is`.
+  checked with `errors.Is`. Template in `internal/source/errors.go`; the owner
+  fills it in until `TestGreenhouseFetch_SentinelErrors` passes.
 - `PostedAt` is a string for now; may switch to `time.Time`.
-- `go mod tidy` done on the Mac (`go vet` + `go test` pass). Not yet run:
-  `go run ./cmd/gogetjob migrate` (Mac or VM); `internal/store` has no tests.
+- `migrate` verified on the Mac (fresh DB, re-run is a no-op); `internal/store`
+  has tests. Not yet run on the VM.
