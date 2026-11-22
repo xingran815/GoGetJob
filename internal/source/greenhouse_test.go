@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,56 @@ func TestGreenhouseFetch_Errors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "acme") {
 				t.Errorf("error should mention the slug, got: %v", err)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Sentinel errors: the poller decides what to do by checking errors.Is,
+// so 404 and 429 must carry ErrNotFound / ErrRateLimited, and other
+// failures must carry neither.
+// ---------------------------------------------------------------------------
+
+func TestGreenhouseFetch_SentinelErrors(t *testing.T) {
+	if ErrNotFound == nil || ErrRateLimited == nil {
+		t.Fatal("ErrNotFound and ErrRateLimited must be set (see errors.go)")
+	}
+	if errors.Is(ErrNotFound, ErrRateLimited) {
+		t.Fatal("ErrNotFound and ErrRateLimited must be different errors")
+	}
+
+	tests := []struct {
+		name         string
+		status       int
+		wantNotFound bool
+		wantLimited  bool
+	}{
+		{name: "404 is not found", status: http.StatusNotFound, wantNotFound: true},
+		{name: "429 is rate limited", status: http.StatusTooManyRequests, wantLimited: true},
+		{name: "500 is neither", status: http.StatusInternalServerError},
+		{name: "503 is neither", status: http.StatusServiceUnavailable},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newFakeGreenhouse(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			})
+
+			_, err := g.Fetch(context.Background(), "acme")
+			if err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+			if got := errors.Is(err, ErrNotFound); got != tc.wantNotFound {
+				t.Errorf("errors.Is(err, ErrNotFound) = %v, want %v (err: %v)", got, tc.wantNotFound, err)
+			}
+			if got := errors.Is(err, ErrRateLimited); got != tc.wantLimited {
+				t.Errorf("errors.Is(err, ErrRateLimited) = %v, want %v (err: %v)", got, tc.wantLimited, err)
+			}
+			// Wrapping must keep the context, not replace it.
+			if !strings.Contains(err.Error(), "acme") {
+				t.Errorf("error should still mention the slug, got: %v", err)
 			}
 		})
 	}

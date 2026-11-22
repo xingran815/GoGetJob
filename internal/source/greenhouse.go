@@ -70,31 +70,31 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	req, err := http.NewRequestWithContext(ctx, "GET", jobURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("greenhouse %s request error: %w", slug, err)
+		return nil, fmt.Errorf("greenhouse %s: build request: %w", slug, err)
 	}
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("greenhouse %s response error: %w", slug, err)
+		return nil, fmt.Errorf("greenhouse %s: fetch jobs: %w", slug, err)
 	}
 	defer resp.Body.Close()
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, rate limited", slug, statusCode)
+		return nil, fmt.Errorf("greenhouse %s: status %d: %w", slug, statusCode, ErrRateLimited)
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d, board not found", slug, statusCode)
+		return nil, fmt.Errorf("greenhouse %s: status %d: %w", slug, statusCode, ErrNotFound)
 	case http.StatusOK:
 		// continue processing
 	default:
-		return nil, fmt.Errorf("greenhouse %s: fetch jobs error with status %d", slug, statusCode)
+		return nil, fmt.Errorf("greenhouse %s: unexpected status %d", slug, statusCode)
 	}
 
 	var ghResp ghResponse
 	// convert json object to greenhouse object
 	err = json.NewDecoder(resp.Body).Decode(&ghResp)
 	if err != nil {
-		return nil, fmt.Errorf("greenhouse %s: decode error: %w", slug, err)
+		return nil, fmt.Errorf("greenhouse %s: decode json: %w", slug, err)
 	}
 
 	jobs := make([]Job, len(ghResp.Jobs))
