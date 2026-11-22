@@ -7,6 +7,8 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registers itself as "sqlite"
@@ -22,7 +24,13 @@ var migrationFiles embed.FS
 //   - busy_timeout(5000): if another process is writing, wait up to 5s
 //     instead of failing immediately with "database is locked".
 //   - foreign_keys(1): SQLite ignores REFERENCES unless this is on.
+//
+// The parent directory is created if missing (SQLite creates the file,
+// but not its folder).
 func Open(path string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create dir for %s: %w", path, err)
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
