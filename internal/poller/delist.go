@@ -1,11 +1,12 @@
 package poller
 
 import (
+	"context"
 	"fmt"
 )
 
-func Delist(companyID int64, now string, db execer) error {
-	_, err := db.Exec(
+func Delist(ctx context.Context, companyID int64, now string, db execer) error {
+	_, err := db.ExecContext(ctx,
 		`UPDATE jobs SET delisted_at = ?
 		WHERE company_id = ? AND delisted_at IS NULL AND last_seen_at < ?`,
 		now, companyID, now)

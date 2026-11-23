@@ -1,6 +1,7 @@
 package poller
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"gogetjob/internal/source"
@@ -9,28 +10,31 @@ import (
 // execer is anything that can run a SQL statement. Both *sql.DB and
 // *sql.Tx have this method, so upsert/delist/bookkeeping accept either:
 // a plain DB (each statement on its own) or a transaction (all together).
+// The ctx lets a cancelled or timed-out run stop a statement mid-way.
 type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // saveFetch stores one company's successful fetch in a single transaction:
 // upsert its jobs, delist the ones not seen this run, mark the company as
 // polled successfully. If any step fails, Rollback undoes all of them, so
 // the DB never holds a half-saved company.
-func saveFetch(db *sql.DB, companyID int64, jobs []source.Job, now string) error {
-	tx, err := db.Begin()
+//
+// If ctx is cancelled before Commit, the transaction is rolled back.
+func saveFetch(ctx context.Context, db *sql.DB, companyID int64, jobs []source.Job, now string) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx for company %d: %w", companyID, err)
 	}
 	defer tx.Rollback() // undoes everything on an early return; no-op after Commit
 
-	if err := Upsert(jobs, companyID, now, tx); err != nil {
+	if err := Upsert(ctx, jobs, companyID, now, tx); err != nil {
 		return err
 	}
-	if err := Delist(companyID, now, tx); err != nil {
+	if err := Delist(ctx, companyID, now, tx); err != nil {
 		return err
 	}
-	if err := bookKeeping(true, companyID, now, now, tx); err != nil {
+	if err := bookKeeping(ctx, true, companyID, now, now, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -1,13 +1,14 @@
 package poller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"gogetjob/internal/source"
 )
 
-func Upsert(jobSource []source.Job, companyID int64, now string, db execer) error {
+func Upsert(ctx context.Context, jobSource []source.Job, companyID int64, now string, db execer) error {
 	seen := make(map[string]bool, len(jobSource))
 	for _, job := range jobSource {
 		if seen[job.SourceJobID] {
@@ -18,7 +19,7 @@ func Upsert(jobSource []source.Job, companyID int64, now string, db execer) erro
 			job.Title + "\x00" +
 				job.Description + "\x00" + job.Location)) // [32]byte
 		contentHash := hex.EncodeToString(sum[:]) // "2cf24dba5fb0a30e..."
-		_, err := db.Exec(
+		_, err := db.ExecContext(ctx,
 			`INSERT INTO jobs
 			(company_id, source_job_id, title, location, url,
 			description, content_hash, first_seen_at, last_seen_at)
