@@ -5,13 +5,13 @@ import (
 	"fmt"
 )
 
-func bookKeeping(ctx context.Context, success bool, companyID int64, start string, stop string, db execer) error {
+func bookKeeping(ctx context.Context, success bool, companyID int64, now string, db execer) error {
 	if success {
 		_, err := db.ExecContext(ctx,
 			`UPDATE companies SET last_polled_at = ?,
 			last_success_at = ?,
 			consecutive_failures = 0 WHERE id = ?`,
-			start, stop, companyID,
+			now, now, companyID,
 		)
 		if err != nil {
 			return fmt.Errorf("error updaing polling bookkeeping: code %w", err)
@@ -21,7 +21,7 @@ func bookKeeping(ctx context.Context, success bool, companyID int64, start strin
 			`UPDATE companies SET last_polled_at = ?,
 			consecutive_failures = consecutive_failures + 1
 			 WHERE id = ?`,
-			start, companyID,
+			now, companyID,
 		)
 		if err != nil {
 			return fmt.Errorf("error updaing polling bookkeeping: code %w", err)

@@ -34,7 +34,7 @@ func saveFetch(ctx context.Context, db *sql.DB, companyID int64, jobs []source.J
 	if err := Delist(ctx, companyID, now, tx); err != nil {
 		return err
 	}
-	if err := bookKeeping(ctx, true, companyID, now, now, tx); err != nil {
+	if err := bookKeeping(ctx, true, companyID, now, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
