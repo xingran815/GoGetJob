@@ -2,13 +2,12 @@ package poller
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"gogetjob/internal/source"
 )
 
-func Upsert(jobSource []source.Job, companyID int64, now string, db *sql.DB) error {
+func Upsert(jobSource []source.Job, companyID int64, now string, db execer) error {
 	seen := make(map[string]bool, len(jobSource))
 	for _, job := range jobSource {
 		if seen[job.SourceJobID] {

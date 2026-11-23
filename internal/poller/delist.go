@@ -1,11 +1,10 @@
 package poller
 
 import (
-	"database/sql"
 	"fmt"
 )
 
-func Delist(companyID int64, now string, db *sql.DB) error {
+func Delist(companyID int64, now string, db execer) error {
 	_, err := db.Exec(
 		`UPDATE jobs SET delisted_at = ?
 		WHERE company_id = ? AND delisted_at IS NULL AND last_seen_at < ?`,

@@ -1,11 +1,10 @@
 package poller
 
 import (
-	"database/sql"
 	"fmt"
 )
 
-func bookKeeping(success bool, companyID int64, start string, stop string, db *sql.DB) error {
+func bookKeeping(success bool, companyID int64, start string, stop string, db execer) error {
 	if success {
 		_, err := db.Exec(
 			`UPDATE companies SET last_polled_at = ?,
