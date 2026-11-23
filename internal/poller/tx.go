@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
 	"gogetjob/internal/source"
 )
 
 // execer is anything that can run a SQL statement. Both *sql.DB and
-// *sql.Tx have this method, so upsert/delist/bookkeeping accept either:
+// *sql.Tx have this method, so upsert, delist and markSuccess/markFailure
+// accept either:
 // a plain DB (each statement on its own) or a transaction (all together).
 // The ctx lets a cancelled or timed-out run stop a statement mid-way.
 type execer interface {
@@ -28,13 +30,13 @@ func saveFetch(ctx context.Context, db *sql.DB, companyID int64, jobs []source.J
 	}
 	defer tx.Rollback() // undoes everything on an early return; no-op after Commit
 
-	if err := Upsert(ctx, jobs, companyID, now, tx); err != nil {
+	if err := upsert(ctx, tx, companyID, jobs, now); err != nil {
 		return err
 	}
-	if err := Delist(ctx, companyID, now, tx); err != nil {
+	if err := delist(ctx, tx, companyID, now); err != nil {
 		return err
 	}
-	if err := bookKeeping(ctx, true, companyID, now, tx); err != nil {
+	if err := markSuccess(ctx, tx, companyID, now); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
