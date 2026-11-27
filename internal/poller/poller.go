@@ -41,7 +41,7 @@ func markFailure(ctx context.Context, db execer, companyID int64, now string) er
 	return nil
 }
 
-type Company struct {
+type company struct {
 	Slug string
 	ATS  string
 	ID   int64
@@ -89,8 +89,15 @@ func (p *Poller) Run(ctx context.Context) error {
 	p.now = p.cfg.Now().UTC().Format(time.RFC3339)
 
 	var wg sync.WaitGroup
-	companyChan := make(chan *Company, p.cfg.Workers)
-	p.Serve(ctx, companyChan, &wg)
+	// unbuffered: each send waits until a worker is free to take it
+	companyChan := make(chan *company)
+
+	// start handlers, before sending, so wg counts them before Wait
+	for i := 0; i < p.cfg.Workers; i++ {
+		wg.Go(func() {
+			p.handle(ctx, companyChan)
+		})
+	}
 
 	// send tasks to channels
 	for i := range companies {
@@ -102,7 +109,7 @@ func (p *Poller) Run(ctx context.Context) error {
 }
 
 // loadCompanies returns every active company, in id order.
-func loadCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
+func loadCompanies(ctx context.Context, db *sql.DB) ([]company, error) {
 	// defaultCompanyCap is the expected number of active companies.
 	const defaultCompanyCap = 64
 	rows, err := db.QueryContext(ctx, `
@@ -116,9 +123,9 @@ func loadCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 
 	// Capacity guess: the row count isn't known before reading, and
 	// append still grows the slice if there are more companies.
-	companies := make([]Company, 0, defaultCompanyCap)
+	companies := make([]company, 0, defaultCompanyCap)
 	for rows.Next() {
-		var c Company
+		var c company
 		if err := rows.Scan(&c.ID, &c.ATS, &c.Slug); err != nil {
 			return nil, fmt.Errorf("load companies: scan: %w", err)
 		}
@@ -134,7 +141,7 @@ func loadCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 
 // fetch gets one company's jobs from its ATS. Every error here is the
 // company's problem (unknown ATS, wrong slug, rate limit, timeout...).
-func (p *Poller) fetch(ctx context.Context, comp *Company) ([]source.Job, error) {
+func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error) {
 	src, ok := p.sources[comp.ATS]
 	if !ok {
 		return nil, fmt.Errorf("company %d: no source for ats %q", comp.ID, comp.ATS)
@@ -152,7 +159,7 @@ func (p *Poller) fetch(ctx context.Context, comp *Company) ([]source.Job, error)
 // logged and counted with markFailure, and process returns nil. The returned
 // error is always a database error (save or markFailure failed), which is
 // the whole run's problem, not this company's.
-func (p *Poller) process(ctx context.Context, comp *Company) error {
+func (p *Poller) process(ctx context.Context, comp *company) error {
 	jobs, err := p.fetch(ctx, comp)
 	if err != nil {
 		log.Printf("poll: %v", err)
@@ -168,21 +175,12 @@ func (p *Poller) process(ctx context.Context, comp *Company) error {
 	return nil
 }
 
-func (p *Poller) handle(ctx context.Context, queue chan *Company) {
+func (p *Poller) handle(ctx context.Context, queue <-chan *company) {
 	for q := range queue {
 		if err := p.process(ctx, q); err != nil {
 			// A database error.
 			// TODO: collect and return from Run (decision 4).
 			log.Printf("poll: database error: %v", err)
 		}
-	}
-}
-
-func (p *Poller) Serve(ctx context.Context, clientRequests chan *Company, wg *sync.WaitGroup) {
-	// Start handlers
-	for i := 0; i < p.cfg.Workers; i++ {
-		wg.Go(func() {
-			p.handle(ctx, clientRequests)
-		})
 	}
 }
