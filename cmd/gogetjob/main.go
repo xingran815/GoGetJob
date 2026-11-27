@@ -67,8 +67,10 @@ func main() {
 
 func initSources() map[string]source.Source {
 	gh := source.NewGreenhouse(nil)
+	ab := source.NewAshby(nil)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
+		ab.Name(): ab,
 	}
 	return mapSources
 }

@@ -1,0 +1,64 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "aaaa-1111",
+      "title": "GPU Cluster Engineer",
+      "department": "Infrastructure",
+      "team": "HPC",
+      "employmentType": "FullTime",
+      "location": "Munich",
+      "secondaryLocations": [
+        {
+          "location": "Amsterdam, Netherlands",
+          "address": {"postalAddress": {"addressLocality": "Amsterdam", "addressCountry": "Netherlands"}}
+        }
+      ],
+      "publishedAt": "2026-11-05T06:04:14.588+00:00",
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "address": {"postalAddress": {"addressRegion": "Munich", "addressCountry": "Germany", "addressLocality": "Munich"}},
+      "jobUrl": "https://jobs.ashbyhq.com/acme/aaaa-1111",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/aaaa-1111/application",
+      "descriptionHtml": "<p>Build <b>GPU</b> clusters.</p>",
+      "descriptionPlain": "Build GPU clusters."
+    },
+    {
+      "id": "bbbb-2222",
+      "title": "Senior SRE",
+      "department": "Infrastructure",
+      "team": "Infrastructure",
+      "employmentType": "FullTime",
+      "location": "Remote - Europe",
+      "secondaryLocations": [],
+      "publishedAt": "2026-11-06T10:00:00.000+00:00",
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "address": null,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/bbbb-2222",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/bbbb-2222/application",
+      "descriptionHtml": "<p>Keep NCCL &amp; InfiniBand healthy.</p>",
+      "descriptionPlain": ""
+    },
+    {
+      "id": "cccc-3333",
+      "title": "Hidden Internal Role",
+      "department": "People",
+      "team": "",
+      "employmentType": "FullTime",
+      "location": "Berlin",
+      "secondaryLocations": [],
+      "publishedAt": "2026-11-07T10:00:00.000+00:00",
+      "isListed": false,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "address": {"postalAddress": {"addressCountry": "Germany", "addressLocality": "Berlin"}},
+      "jobUrl": "https://jobs.ashbyhq.com/acme/cccc-3333",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/cccc-3333/application",
+      "descriptionHtml": "<p>Not public.</p>",
+      "descriptionPlain": "Not public."
+    }
+  ]
+}

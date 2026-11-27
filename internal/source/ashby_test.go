@@ -1,0 +1,233 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// newFakeAshby starts a local HTTP server that plays the role of
+// api.ashbyhq.com, and returns an Ashby client pointed at it.
+func newFakeAshby(t *testing.T, handler http.HandlerFunc) *Ashby {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	a := NewAshby(srv.Client())
+	a.baseURL = srv.URL
+	return a
+}
+
+func TestAshbyName(t *testing.T) {
+	// Must match companies.ats in the database and the key in initSources.
+	if got := NewAshby(nil).Name(); got != "ashby" {
+		t.Errorf("Name() = %q, want %q", got, "ashby")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Happy path: hand-written fixture, so every expected value is known.
+// ---------------------------------------------------------------------------
+
+func TestAshbyFetch_ParsesJobs(t *testing.T) {
+	a := newFakeAshby(t, serveFile(t, "testdata/ashby_small.json"))
+
+	jobs, err := a.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch returned error: %v", err)
+	}
+	// The third job has isListed=false and must be skipped.
+	if len(jobs) != 2 {
+		t.Fatalf("got %d jobs, want 2 (unlisted job must be skipped)", len(jobs))
+	}
+
+	j := jobs[0]
+	if j.SourceJobID != "aaaa-1111" {
+		t.Errorf("SourceJobID = %q, want %q", j.SourceJobID, "aaaa-1111")
+	}
+	if j.Title != "GPU Cluster Engineer" {
+		t.Errorf("Title = %q", j.Title)
+	}
+	if j.URL != "https://jobs.ashbyhq.com/acme/aaaa-1111" {
+		t.Errorf("URL = %q, want the jobUrl (not the applyUrl)", j.URL)
+	}
+	// Primary "Munich" gets its country from the address; the secondary
+	// location already names its country, so it is not added twice.
+	if want := "Munich, Germany; Amsterdam, Netherlands"; j.Location != want {
+		t.Errorf("Location = %q, want %q", j.Location, want)
+	}
+	if want := []string{"Munich, Germany", "Amsterdam, Netherlands"}; !slices.Equal(j.Offices, want) {
+		t.Errorf("Offices = %q, want %q", j.Offices, want)
+	}
+	if want := []string{"Infrastructure", "HPC"}; !slices.Equal(j.Departments, want) {
+		t.Errorf("Departments = %q, want %q", j.Departments, want)
+	}
+	if j.Description != "Build GPU clusters." {
+		t.Errorf("Description = %q, want descriptionPlain", j.Description)
+	}
+	if j.PostedAt != "2026-11-05T06:04:14.588+00:00" {
+		t.Errorf("PostedAt = %q", j.PostedAt)
+	}
+
+	r := jobs[1]
+	// Remote job: "Remote" is already in the location name, so not added again.
+	if r.Location != "Remote - Europe" {
+		t.Errorf("remote Location = %q, want %q", r.Location, "Remote - Europe")
+	}
+	// Same department and team: listed once.
+	if want := []string{"Infrastructure"}; !slices.Equal(r.Departments, want) {
+		t.Errorf("Departments = %q, want %q", r.Departments, want)
+	}
+	// Empty descriptionPlain: fall back to the HTML, turned into text.
+	if !strings.Contains(r.Description, "NCCL & InfiniBand") || strings.Contains(r.Description, "<p>") {
+		t.Errorf("Description = %q, want text from descriptionHtml", r.Description)
+	}
+}
+
+// A remote job whose location name doesn't say "remote" gets "Remote" added.
+func TestAshbyFetch_RemoteAdded(t *testing.T) {
+	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jobs":[{"id":"x","title":"T","location":"Germany",
+			"secondaryLocations":[],"isListed":true,"isRemote":true,
+			"jobUrl":"https://jobs.ashbyhq.com/acme/x","descriptionPlain":"d"}]}`))
+	})
+	jobs, err := a.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].Location != "Germany; Remote" {
+		t.Fatalf("jobs = %+v, want one job with Location %q", jobs, "Germany; Remote")
+	}
+}
+
+func TestAshbyFetch_RequestURL(t *testing.T) {
+	var gotPath string
+	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Write([]byte(`{"jobs":[]}`))
+	})
+	if _, err := a.Fetch(context.Background(), "vessl-ai"); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if want := "/posting-api/job-board/vessl-ai"; gotPath != want {
+		t.Errorf("request path = %q, want %q", gotPath, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Errors: same contract as Greenhouse, (nil, err) on any failure, and
+// 404 / 429 carry the sentinel errors the poller checks with errors.Is.
+// ---------------------------------------------------------------------------
+
+func TestAshbyFetch_Errors(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		body         string
+		wantNotFound bool
+		wantLimited  bool
+	}{
+		{name: "404 is not found", status: http.StatusNotFound, body: `Not Found`, wantNotFound: true},
+		{name: "429 is rate limited", status: http.StatusTooManyRequests, wantLimited: true},
+		{name: "500 is neither", status: http.StatusInternalServerError},
+		{name: "broken json", status: http.StatusOK, body: `{"jobs": [`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			})
+
+			jobs, err := a.Fetch(context.Background(), "acme")
+			if err == nil {
+				t.Fatalf("expected an error, got nil (jobs=%v)", jobs)
+			}
+			if jobs != nil {
+				t.Errorf("expected nil jobs on error, got %d", len(jobs))
+			}
+			if !strings.Contains(err.Error(), "ashby acme") {
+				t.Errorf("error should start with the ATS and slug, got: %v", err)
+			}
+			if got := errors.Is(err, ErrNotFound); got != tc.wantNotFound {
+				t.Errorf("errors.Is(err, ErrNotFound) = %v, want %v (err: %v)", got, tc.wantNotFound, err)
+			}
+			if got := errors.Is(err, ErrRateLimited); got != tc.wantLimited {
+				t.Errorf("errors.Is(err, ErrRateLimited) = %v, want %v (err: %v)", got, tc.wantLimited, err)
+			}
+		})
+	}
+}
+
+// An empty board is a success: nil error, 0 jobs, so the poller may delist.
+func TestAshbyFetch_EmptyBoard(t *testing.T) {
+	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"apiVersion":"1","jobs":[]}`))
+	})
+	jobs, err := a.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("empty board should not be an error, got: %v", err)
+	}
+	if jobs == nil || len(jobs) != 0 {
+		t.Errorf("jobs = %v, want an empty, non-nil slice", jobs)
+	}
+}
+
+func TestAshbyFetch_ContextTimeout(t *testing.T) {
+	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := a.Fetch(ctx, "acme"); err == nil {
+		t.Fatal("expected a timeout error, got nil")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Fetch took %v; it should give up after ~50ms", elapsed)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Real data: Verda's board, downloaded 2026-11-27. Only check things that
+// must hold for every job, since values change when it is re-downloaded.
+// ---------------------------------------------------------------------------
+
+func TestAshbyFetch_RealFixture(t *testing.T) {
+	a := newFakeAshby(t, serveFile(t, "testdata/ashby_verda.json"))
+
+	jobs, err := a.Fetch(context.Background(), "verda")
+	if err != nil {
+		t.Fatalf("Fetch returned error: %v", err)
+	}
+	if len(jobs) == 0 {
+		t.Fatal("got 0 jobs from the real fixture")
+	}
+	seen := map[string]bool{}
+	for i, j := range jobs {
+		if j.SourceJobID == "" || j.Title == "" || j.URL == "" || j.Location == "" {
+			t.Errorf("job %d has an empty required field: %+v", i, j)
+		}
+		if !strings.HasPrefix(j.URL, "https://jobs.ashbyhq.com/verda/") {
+			t.Errorf("job %d URL = %q", i, j.URL)
+		}
+		if strings.Contains(j.Description, "<p") {
+			t.Errorf("job %d description still has HTML tags", i)
+		}
+		if seen[j.SourceJobID] {
+			t.Errorf("job ID %s appears twice", j.SourceJobID)
+		}
+		seen[j.SourceJobID] = true
+	}
+}
