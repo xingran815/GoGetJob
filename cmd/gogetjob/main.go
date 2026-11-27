@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 
+	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
 
@@ -47,4 +48,12 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+}
+
+func InitMapATS() map[string]source.Source {
+	gh := source.NewGreenhouse(nil)
+	mapSources := map[string]source.Source{
+		gh.Name(): gh,
+	}
+	return mapSources
 }

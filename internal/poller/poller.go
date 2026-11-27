@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -47,22 +48,32 @@ type Company struct {
 }
 
 type Config struct {
-	fFetch map[string]source.Source
-	DB     *sql.DB
-	Now    string
+	fATS map[string]source.Source
+	DB   *sql.DB
+	Now  string
 }
 
 const MaxOutstanding = 3
 
-func Run(ctx context.Context, db *sql.DB) {
+func NewConfig(mapATS map[string]source.Source, db *sql.DB, now string) Config {
+	return Config{
+		fATS: mapATS,
+		DB:   db,
+		Now:  now,
+	}
+}
+
+func Poller(ctx context.Context, db *sql.DB, mapATS map[string]source.Source) {
 	// load companies from the database
-	var companies []Company
-	loadCompany(ctx, db, &companies)
+	companies, err := loadCompanies(ctx, db)
+	if err != nil {
+		// TODO: return err once Run returns an error (decision 1)
+		log.Printf("poll: %v", err)
+		return
+	}
 
 	// initialize config
-	var cfg Config
-	cfg.Now = time.Now().UTC().Format(time.RFC3339)
-	cfg.DB = db
+	cfg := NewConfig(mapATS, db, time.Now().UTC().Format(time.RFC3339))
 
 	var wg sync.WaitGroup
 	companyChan := make(chan *Company, MaxOutstanding)
@@ -76,21 +87,57 @@ func Run(ctx context.Context, db *sql.DB) {
 	wg.Wait()
 }
 
-func loadCompany(ctx context.Context, db *sql.DB, companies *[]Company) {
+// loadCompanies returns every active company, in id order.
+func loadCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
+	// defaultCompanyCap is the expected number of active companies.
+	const defaultCompanyCap = 64
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, ats, ats_slug FROM companies
+		WHERE active = 1
+		ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("load companies: %w", err)
+	}
+	defer rows.Close()
 
+	// Capacity guess: the row count isn't known before reading, and
+	// append still grows the slice if there are more companies.
+	companies := make([]Company, 0, defaultCompanyCap)
+	for rows.Next() {
+		var c Company
+		if err := rows.Scan(&c.ID, &c.ATS, &c.Slug); err != nil {
+			return nil, fmt.Errorf("load companies: scan: %w", err)
+		}
+		companies = append(companies, c)
+	}
+	// Next returns false on the end of rows AND on an error mid-way;
+	// only Err tells the two apart.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load companies: %w", err)
+	}
+	return companies, nil
 }
 
 func process(ctx context.Context, cfg Config, comp *Company) error {
-	jobs, err := cfg.fFetch[comp.ATS].Fetch(ctx, comp.Slug)
-	if err != nil {
-		// TODO: add error msg
-		return fmt.Errorf("")
+	src, ok := cfg.fATS[comp.ATS]
+	if !ok {
+		// err already names the ATS and slug, e.g.
+		// "greenhouse stripe: status 404: board not found"
+		return fmt.Errorf("cannot find ATS interface ID: %d, ATS: %s",
+			comp.ID, comp.ATS)
 	}
-	// check error, if there is any error markFailure
+	jobs, err := src.Fetch(ctx, comp.Slug)
+	if err != nil {
+		// err already names the ATS and slug, e.g.
+		// "greenhouse stripe: status 404: board not found"
+		return fmt.Errorf("fetch company %d: %w", comp.ID, err)
+	}
+
 	err = saveFetch(ctx, cfg.DB, comp.ID, jobs, cfg.Now)
 	if err != nil {
-		// TODO: add error msg
-		return fmt.Errorf("")
+		// err already names the company id, e.g.
+		// "commit tx for company 3: database is locked"
+		return fmt.Errorf("save %s/%s: %w", comp.ATS, comp.Slug, err)
 	}
 	return nil
 }
