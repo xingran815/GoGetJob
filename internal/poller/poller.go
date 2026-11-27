@@ -127,7 +127,7 @@ func (p *Poller) Run(ctx context.Context) error {
 	p.now = p.cfg.Now().UTC().Format(time.RFC3339)
 
 	var (
-		wg   sync.WaitGroup
+		wg    sync.WaitGroup
 		mu    sync.Mutex // guards errs and stats: several workers add to them
 		errs  []error
 		stats runStats

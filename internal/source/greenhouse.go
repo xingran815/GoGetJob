@@ -2,7 +2,6 @@ package source
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -92,9 +91,8 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	var ghResp ghResponse
 	// convert json object to greenhouse object
-	err = json.NewDecoder(resp.Body).Decode(&ghResp)
-	if err != nil {
-		return nil, fmt.Errorf("greenhouse %s: decode json: %w", slug, err)
+	if err := decodeBody(resp.Body, &ghResp); err != nil {
+		return nil, fmt.Errorf("greenhouse %s: %w", slug, err)
 	}
 
 	jobs := make([]Job, len(ghResp.Jobs))

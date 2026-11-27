@@ -2,7 +2,6 @@ package source
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -102,8 +101,8 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	}
 
 	var ar ashbyResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
-		return nil, fmt.Errorf("ashby %s: decode json: %w", slug, err)
+	if err := decodeBody(resp.Body, &ar); err != nil {
+		return nil, fmt.Errorf("ashby %s: %w", slug, err)
 	}
 
 	jobs := make([]Job, 0, len(ar.Jobs)) // non-nil even when empty
