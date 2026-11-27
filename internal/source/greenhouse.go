@@ -101,7 +101,7 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	// Convert ghJob to Job
 	for i, gj := range ghResp.Jobs {
 		jobs[i].SourceJobID = strconv.FormatInt(gj.ID, 10)
-		jobs[i].Title = gj.Title
+		jobs[i].Title = strings.TrimSpace(gj.Title)
 		jobs[i].Location = strings.TrimSpace(gj.Location.Name)
 		jobs[i].URL = gj.AbsoluteURL
 		jobs[i].Description = htmlToText(gj.Content)

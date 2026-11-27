@@ -200,6 +200,22 @@ func TestGreenhouseFetch_SentinelErrors(t *testing.T) {
 	}
 }
 
+// Greenhouse sometimes sends titles with spaces around them
+// (" Knowledge Architect"); they must be trimmed.
+func TestGreenhouseFetch_TrimsTitle(t *testing.T) {
+	g := newFakeGreenhouse(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"jobs":[{"id":1,"title":"  Knowledge Architect ","location":{"name":"Remote"},
+			"absolute_url":"https://example.com/1","content":""}],"meta":{"total":1}}`))
+	})
+	jobs, err := g.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 1 || jobs[0].Title != "Knowledge Architect" {
+		t.Fatalf("jobs = %+v, want one job titled %q", jobs, "Knowledge Architect")
+	}
+}
+
 // A board with zero open jobs is a success, not a failure: nil error, 0 jobs.
 // The poller relies on this: it delists jobs only after a successful fetch.
 func TestGreenhouseFetch_EmptyBoard(t *testing.T) {
