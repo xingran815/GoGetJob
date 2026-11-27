@@ -13,12 +13,14 @@ import (
 // in the database.
 var ErrCompanyExists = errors.New("company already exists")
 
-// ErrUnknownATS means the ats is not one the schema allows.
+// ErrUnknownATS means the ats is not one AddCompany accepts.
 var ErrUnknownATS = errors.New("unknown ats")
 
-// knownATS must match the CHECK constraint on companies.ats in
-// migrations/001_init.sql.
-var knownATS = []string{"greenhouse", "lever", "ashby", "custom"}
+// knownATS are the ATSs AddCompany accepts. Each must also be allowed by the
+// CHECK constraint on companies.ats in migrations/001_init.sql. The schema
+// also allows "custom", left out until a source for it exists: a custom
+// company would fail every poll.
+var knownATS = []string{"greenhouse", "lever", "ashby"}
 
 // Company is one row of the companies table, as shown by `company list`
 // and (later) the web UI.

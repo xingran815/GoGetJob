@@ -61,9 +61,12 @@ func TestAddCompany_Duplicate(t *testing.T) {
 
 func TestAddCompany_UnknownATS(t *testing.T) {
 	db := openTestDB(t)
-	_, err := AddCompany(context.Background(), db, "X", "workday", "x")
-	if !errors.Is(err, ErrUnknownATS) {
-		t.Fatalf("AddCompany with ats \"workday\" err = %v, want ErrUnknownATS", err)
+	// "custom" is allowed by the schema but has no source yet.
+	for _, ats := range []string{"workday", "custom"} {
+		_, err := AddCompany(context.Background(), db, "X", ats, "x")
+		if !errors.Is(err, ErrUnknownATS) {
+			t.Errorf("AddCompany with ats %q err = %v, want ErrUnknownATS", ats, err)
+		}
 	}
 }
 
