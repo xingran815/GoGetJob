@@ -107,10 +107,11 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
     companies). 429 is logged, not counted as a failure (`docs/todo.md`)
   - Ashby client — **done**. 19 companies (ClusterMAX 3.0 tiers Platinum →
     Participation): 7 Greenhouse, 12 Ashby; ~1,700 jobs per poll
-  - VM deploy — **done except cron** (cron not installed on the VM yet)
-  - **Next:** cron every 30 min; then Lever client + ATS auto-detection (Claude)
-  - Before Phase 2: decide how matching finds new/changed jobs (poller reports
-    them, or poller inserts `applications` rows with state `new`)
+  - VM deploy + cron every 30 min — **done** (cron running since 2026-11-27)
+  - **Phase 1 done.** Can wait: Lever client + ATS auto-detection (Claude),
+    nightly DB backup on the VM
+  - **Next:** decide how matching finds new jobs (recommended: poller inserts
+    `applications` rows with state `new`), then Phase 2
 - Phase 2 Matching · Phase 3 Alerts + web UI · Phase 4 tailored CV/cover letter
   · Phase 5 apply agent · Phase 6 auto-grow company list (funding news, HN)
 
