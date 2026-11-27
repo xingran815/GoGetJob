@@ -118,17 +118,23 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 // toJob converts one Ashby job to our Job.
 func (aj ashbyJob) toJob() Job {
-	// Offices: primary location first, then the secondary ones, no repeats.
-	offices := []string{locationName(aj.Location, aj.Address)}
-	for _, sl := range aj.SecondaryLocations {
-		if name := locationName(sl.Location, sl.Address); name != "" && !slices.Contains(offices, name) {
+	// Offices: primary location first, then the secondary ones, no repeats
+	// and no empty names (Ashby may send an empty primary location).
+	all := append([]ashbyLocation{{Location: aj.Location, Address: aj.Address}}, aj.SecondaryLocations...)
+	var offices []string
+	for _, l := range all {
+		if name := locationName(l.Location, l.Address); name != "" && !slices.Contains(offices, name) {
 			offices = append(offices, name)
 		}
 	}
 
 	location := strings.Join(offices, "; ")
 	if aj.IsRemote && !strings.Contains(strings.ToLower(location), "remote") {
-		location += "; Remote"
+		if location == "" {
+			location = "Remote"
+		} else {
+			location += "; Remote"
+		}
 	}
 
 	var depts []string

@@ -105,6 +105,57 @@ func TestAshbyFetch_RemoteAdded(t *testing.T) {
 	}
 }
 
+// An empty primary location (no name, no address) must not leave an empty
+// office or a leading "; " in Location.
+func TestAshbyToJob_EmptyPrimaryLocation(t *testing.T) {
+	tests := []struct {
+		name         string
+		job          ashbyJob
+		wantLocation string
+		wantOffices  []string
+	}{
+		{
+			name:         "remote, nothing else",
+			job:          ashbyJob{IsRemote: true},
+			wantLocation: "Remote",
+			wantOffices:  nil,
+		},
+		{
+			name:         "not remote, nothing else",
+			job:          ashbyJob{},
+			wantLocation: "",
+			wantOffices:  nil,
+		},
+		{
+			name: "secondary location only",
+			job: ashbyJob{SecondaryLocations: []ashbyLocation{
+				{Location: "Berlin, Germany"},
+			}},
+			wantLocation: "Berlin, Germany",
+			wantOffices:  []string{"Berlin, Germany"},
+		},
+		{
+			name: "secondary location only, remote",
+			job: ashbyJob{IsRemote: true, SecondaryLocations: []ashbyLocation{
+				{Location: "Berlin, Germany"},
+			}},
+			wantLocation: "Berlin, Germany; Remote",
+			wantOffices:  []string{"Berlin, Germany"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.job.toJob()
+			if got.Location != tt.wantLocation {
+				t.Errorf("Location = %q, want %q", got.Location, tt.wantLocation)
+			}
+			if !slices.Equal(got.Offices, tt.wantOffices) {
+				t.Errorf("Offices = %q, want %q", got.Offices, tt.wantOffices)
+			}
+		})
+	}
+}
+
 func TestAshbyFetch_RequestURL(t *testing.T) {
 	var gotPath string
 	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
