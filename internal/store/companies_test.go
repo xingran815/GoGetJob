@@ -1,0 +1,79 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func TestAddCompany_ThenList(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	id1, err := AddCompany(ctx, db, "Nebius", "greenhouse", "nebius")
+	if err != nil {
+		t.Fatalf("AddCompany: %v", err)
+	}
+	id2, err := AddCompany(ctx, db, "Mistral AI", "lever", "mistral")
+	if err != nil {
+		t.Fatalf("AddCompany: %v", err)
+	}
+	if id1 == id2 {
+		t.Fatalf("both companies got id %d", id1)
+	}
+
+	got, err := ListCompanies(ctx, db)
+	if err != nil {
+		t.Fatalf("ListCompanies: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d companies, want 2", len(got))
+	}
+	c := got[0]
+	if c.ID != id1 || c.Name != "Nebius" || c.ATS != "greenhouse" || c.Slug != "nebius" {
+		t.Errorf("first company = %+v", c)
+	}
+	if !c.Active {
+		t.Errorf("new company should be active")
+	}
+	if c.LastPolledAt.Valid || c.LastSuccessAt.Valid || c.ConsecutiveFailures != 0 {
+		t.Errorf("new company should have no poll history, got %+v", c)
+	}
+}
+
+func TestAddCompany_Duplicate(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	if _, err := AddCompany(ctx, db, "Nebius", "greenhouse", "nebius"); err != nil {
+		t.Fatalf("AddCompany: %v", err)
+	}
+	_, err := AddCompany(ctx, db, "Nebius again", "greenhouse", "nebius")
+	if !errors.Is(err, ErrCompanyExists) {
+		t.Fatalf("duplicate AddCompany err = %v, want ErrCompanyExists", err)
+	}
+
+	// Same slug on another ATS is a different company.
+	if _, err := AddCompany(ctx, db, "Nebius", "ashby", "nebius"); err != nil {
+		t.Fatalf("same slug, other ATS: %v", err)
+	}
+}
+
+func TestAddCompany_UnknownATS(t *testing.T) {
+	db := openTestDB(t)
+	_, err := AddCompany(context.Background(), db, "X", "workday", "x")
+	if !errors.Is(err, ErrUnknownATS) {
+		t.Fatalf("AddCompany with ats \"workday\" err = %v, want ErrUnknownATS", err)
+	}
+}
+
+func TestListCompanies_Empty(t *testing.T) {
+	db := openTestDB(t)
+	got, err := ListCompanies(context.Background(), db)
+	if err != nil {
+		t.Fatalf("ListCompanies: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d companies, want 0", len(got))
+	}
+}

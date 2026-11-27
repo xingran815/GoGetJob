@@ -2,6 +2,7 @@
 //
 //	gogetjob migrate   create / upgrade the database
 //	gogetjob poll      one fetch-score-alert run (cron, every 30 min)
+//	gogetjob company   add / list companies (until the web UI does it)
 //	gogetjob serve     web UI (systemd, always on, Tailscale only)
 package main
 
@@ -21,11 +22,11 @@ func main() {
 	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] <migrate|poll|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] <migrate|poll|company|serve>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 1 {
+	if flag.NArg() < 1 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -49,6 +50,10 @@ func main() {
 		}
 		p := poller.New(db, initSources(), cfg)
 		if err := p.Run(context.Background()); err != nil {
+			log.Fatal(err)
+		}
+	case "company":
+		if err := runCompany(context.Background(), db, flag.Args()[1:]); err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
