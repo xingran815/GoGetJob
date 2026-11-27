@@ -1,0 +1,573 @@
+package poller
+
+// Failing tests for the poller. You write poller.go until they pass.
+//
+// API these tests expect (the smallest surface that lets them run; the
+// internals are yours, and you may rename things, just update the tests):
+//
+//	type Config struct {
+//		Workers      int              // max companies fetched at the same time
+//		FetchTimeout time.Duration    // deadline for one company's Fetch
+//		Now          func() time.Time // clock; tests pass a fixed time
+//	}
+//
+//	func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller
+//	func (p *Poller) Run(ctx context.Context) error
+//
+// sources is keyed by companies.ats ("greenhouse", "lever", ...).
+// Run returns an error only when the run itself breaks (e.g. the DB);
+// a single company failing to fetch is NOT a Run error.
+// Times are stored as UTC RFC 3339 text, e.g. "2026-11-22T10:00:00Z".
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"gogetjob/internal/source"
+	"gogetjob/internal/store"
+)
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+var (
+	t1 = time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	t2 = t1.Add(30 * time.Minute)
+	t3 = t2.Add(30 * time.Minute)
+)
+
+func ts(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// fakeSource plays an ATS. Per slug it returns fixed jobs or an error,
+// or blocks until the context is cancelled. It also records how many
+// Fetch calls ran at the same time. Safe for concurrent use.
+type fakeSource struct {
+	mu          sync.Mutex
+	jobs        map[string][]source.Job
+	errs        map[string]error
+	block       map[string]bool
+	delay       time.Duration
+	calls       map[string]int
+	inFlight    int
+	maxInFlight int
+}
+
+func newFakeSource() *fakeSource {
+	return &fakeSource{
+		jobs:  map[string][]source.Job{},
+		errs:  map[string]error{},
+		block: map[string]bool{},
+		calls: map[string]int{},
+	}
+}
+
+func (f *fakeSource) Name() string { return "greenhouse" }
+
+func (f *fakeSource) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
+	f.mu.Lock()
+	f.calls[slug]++
+	f.inFlight++
+	if f.inFlight > f.maxInFlight {
+		f.maxInFlight = f.inFlight
+	}
+	block, delay := f.block[slug], f.delay
+	f.mu.Unlock()
+
+	defer func() {
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+	}()
+
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.errs[slug]; err != nil {
+		return nil, err
+	}
+	return f.jobs[slug], nil
+}
+
+// set makes slug return these jobs (and clears any error).
+func (f *fakeSource) set(slug string, jobs ...source.Job) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.jobs[slug] = jobs
+	delete(f.errs, slug)
+}
+
+// fail makes slug return err.
+func (f *fakeSource) fail(slug string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.errs[slug] = err
+}
+
+func job(id, title string) source.Job {
+	return source.Job{
+		SourceJobID: id,
+		Title:       title,
+		Location:    "Berlin",
+		URL:         "https://example.com/jobs/" + id,
+		Description: "Build GPU clusters.",
+	}
+}
+
+func newTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := store.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func addCompany(t *testing.T, db *sql.DB, slug, ats string, active bool) int64 {
+	t.Helper()
+	a := 0
+	if active {
+		a = 1
+	}
+	res, err := db.Exec(`INSERT INTO companies (name, ats, ats_slug, active) VALUES (?, ?, ?, ?)`, slug, ats, slug, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// run does one poll run at the given time and fails the test if Run errors.
+func run(t *testing.T, db *sql.DB, src source.Source, now time.Time) {
+	t.Helper()
+	if err := runCfg(db, src, Config{Workers: 4, FetchTimeout: time.Second, Now: func() time.Time { return now }}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func runCfg(db *sql.DB, src source.Source, cfg Config) error {
+	p := New(db, map[string]source.Source{"greenhouse": src}, cfg)
+	return p.Run(context.Background())
+}
+
+type jobRow struct {
+	Title, ContentHash, FirstSeenAt, LastSeenAt string
+	DelistedAt                                  sql.NullString
+}
+
+func getJob(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) jobRow {
+	t.Helper()
+	var r jobRow
+	err := db.QueryRow(`SELECT title, content_hash, first_seen_at, last_seen_at, delisted_at
+		FROM jobs WHERE company_id = ? AND source_job_id = ?`, companyID, sourceJobID).
+		Scan(&r.Title, &r.ContentHash, &r.FirstSeenAt, &r.LastSeenAt, &r.DelistedAt)
+	if err != nil {
+		t.Fatalf("job %d/%s: %v", companyID, sourceJobID, err)
+	}
+	return r
+}
+
+func countJobs(t *testing.T, db *sql.DB, companyID int64) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE company_id = ?`, companyID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+type companyRow struct {
+	LastPolledAt, LastSuccessAt sql.NullString
+	ConsecutiveFailures         int
+}
+
+func getCompany(t *testing.T, db *sql.DB, id int64) companyRow {
+	t.Helper()
+	var r companyRow
+	err := db.QueryRow(`SELECT last_polled_at, last_success_at, consecutive_failures FROM companies WHERE id = ?`, id).
+		Scan(&r.LastPolledAt, &r.LastSuccessAt, &r.ConsecutiveFailures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// ---------------------------------------------------------------------------
+// 1. Upsert + dedup
+// ---------------------------------------------------------------------------
+
+func TestRun_InsertsNewJobs(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "GPU Engineer"), job("2", "HPC Engineer"))
+
+	run(t, db, src, t1)
+
+	if n := countJobs(t, db, acme); n != 2 {
+		t.Fatalf("got %d jobs, want 2", n)
+	}
+	j := getJob(t, db, acme, "1")
+	if j.Title != "GPU Engineer" {
+		t.Errorf("title = %q", j.Title)
+	}
+	if j.FirstSeenAt != ts(t1) || j.LastSeenAt != ts(t1) {
+		t.Errorf("first/last seen = %s / %s, want both %s", j.FirstSeenAt, j.LastSeenAt, ts(t1))
+	}
+	if j.DelistedAt.Valid {
+		t.Errorf("new job has delisted_at = %s, want NULL", j.DelistedAt.String)
+	}
+	if j.ContentHash == "" {
+		t.Error("content_hash is empty")
+	}
+}
+
+// Seeing the same job again must update it, not insert a duplicate.
+func TestRun_SecondRunUpdatesLastSeen(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "GPU Engineer"))
+
+	run(t, db, src, t1)
+	run(t, db, src, t2)
+
+	if n := countJobs(t, db, acme); n != 1 {
+		t.Fatalf("got %d jobs after two runs, want 1 (dedup)", n)
+	}
+	j := getJob(t, db, acme, "1")
+	if j.FirstSeenAt != ts(t1) {
+		t.Errorf("first_seen_at = %s, want unchanged %s", j.FirstSeenAt, ts(t1))
+	}
+	if j.LastSeenAt != ts(t2) {
+		t.Errorf("last_seen_at = %s, want %s", j.LastSeenAt, ts(t2))
+	}
+}
+
+// Two companies can use the same job ID; they are different jobs.
+func TestRun_SameJobIDDifferentCompanies(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	beta := addCompany(t, db, "beta", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "Acme role"))
+	src.set("beta", job("1", "Beta role"))
+
+	run(t, db, src, t1)
+
+	if got := getJob(t, db, acme, "1").Title; got != "Acme role" {
+		t.Errorf("acme job title = %q", got)
+	}
+	if got := getJob(t, db, beta, "1").Title; got != "Beta role" {
+		t.Errorf("beta job title = %q", got)
+	}
+}
+
+// content_hash is a fingerprint of title + location + description:
+// same content → same hash, edited content → new hash (and the row is updated).
+func TestRun_ContentHashTracksChanges(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "GPU Engineer"))
+
+	run(t, db, src, t1)
+	h1 := getJob(t, db, acme, "1").ContentHash
+
+	run(t, db, src, t2)
+	h2 := getJob(t, db, acme, "1").ContentHash
+	if h2 != h1 {
+		t.Errorf("hash changed without a content change: %s → %s", h1, h2)
+	}
+
+	edited := job("1", "Senior GPU Engineer")
+	edited.Description = "Build bigger GPU clusters."
+	src.set("acme", edited)
+	run(t, db, src, t3)
+
+	j := getJob(t, db, acme, "1")
+	if j.ContentHash == h1 {
+		t.Error("hash unchanged after title + description changed")
+	}
+	if j.Title != "Senior GPU Engineer" {
+		t.Errorf("title = %q, want the updated title", j.Title)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2. Delisting
+// ---------------------------------------------------------------------------
+
+// A job missing from a SUCCESSFUL fetch gets delisted_at.
+func TestRun_DelistsMissingJobs(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "Stays"), job("2", "Goes away"))
+	run(t, db, src, t1)
+
+	src.set("acme", job("1", "Stays"))
+	run(t, db, src, t2)
+
+	if d := getJob(t, db, acme, "1").DelistedAt; d.Valid {
+		t.Errorf("job 1 still listed but delisted_at = %s", d.String)
+	}
+	if d := getJob(t, db, acme, "2").DelistedAt; !d.Valid || d.String != ts(t2) {
+		t.Errorf("job 2 delisted_at = %v, want %s", d, ts(t2))
+	}
+}
+
+// An empty board is a successful fetch: every job of that company is delisted.
+func TestRun_EmptyBoardDelistsAll(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "A"), job("2", "B"))
+	run(t, db, src, t1)
+
+	src.set("acme") // zero jobs, nil error
+	run(t, db, src, t2)
+
+	for _, id := range []string{"1", "2"} {
+		if d := getJob(t, db, acme, id).DelistedAt; !d.Valid {
+			t.Errorf("job %s not delisted after empty board", id)
+		}
+	}
+}
+
+// A FAILED fetch never delists anything and doesn't touch last_seen_at.
+func TestRun_FailedFetchDelistsNothing(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "A"))
+	run(t, db, src, t1)
+
+	src.fail("acme", errors.New("network down"))
+	run(t, db, src, t2)
+
+	j := getJob(t, db, acme, "1")
+	if j.DelistedAt.Valid {
+		t.Errorf("failed fetch delisted job: delisted_at = %s", j.DelistedAt.String)
+	}
+	if j.LastSeenAt != ts(t1) {
+		t.Errorf("last_seen_at = %s, want unchanged %s", j.LastSeenAt, ts(t1))
+	}
+}
+
+// Delisting only touches the company that was fetched.
+func TestRun_DelistingIsPerCompany(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	beta := addCompany(t, db, "beta", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "A"))
+	src.set("beta", job("9", "B"))
+	run(t, db, src, t1)
+
+	src.set("acme") // acme's board is now empty; beta unchanged
+	run(t, db, src, t2)
+
+	if d := getJob(t, db, beta, "9").DelistedAt; d.Valid {
+		t.Errorf("beta's job delisted because acme's board emptied")
+	}
+	if d := getJob(t, db, acme, "1").DelistedAt; !d.Valid {
+		t.Errorf("acme's job not delisted")
+	}
+}
+
+// A delisted job that shows up again is listed again.
+func TestRun_RelistedJobClearsDelistedAt(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "A"))
+	run(t, db, src, t1)
+	src.set("acme")
+	run(t, db, src, t2)
+
+	src.set("acme", job("1", "A"))
+	run(t, db, src, t3)
+
+	j := getJob(t, db, acme, "1")
+	if j.DelistedAt.Valid {
+		t.Errorf("re-listed job still has delisted_at = %s", j.DelistedAt.String)
+	}
+	if j.LastSeenAt != ts(t3) {
+		t.Errorf("last_seen_at = %s, want %s", j.LastSeenAt, ts(t3))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. Company bookkeeping: last_polled_at, last_success_at, consecutive_failures
+// ---------------------------------------------------------------------------
+
+func TestRun_CompanyBookkeeping(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+
+	// success
+	src.set("acme", job("1", "A"))
+	run(t, db, src, t1)
+	c := getCompany(t, db, acme)
+	if c.LastPolledAt.String != ts(t1) || c.LastSuccessAt.String != ts(t1) || c.ConsecutiveFailures != 0 {
+		t.Fatalf("after success: %+v, want polled=success=%s, failures=0", c, ts(t1))
+	}
+
+	// two failures: counter goes up, last_success_at stays
+	src.fail("acme", errors.New("boom"))
+	run(t, db, src, t2)
+	run(t, db, src, t3)
+	c = getCompany(t, db, acme)
+	if c.ConsecutiveFailures != 2 {
+		t.Errorf("consecutive_failures = %d, want 2", c.ConsecutiveFailures)
+	}
+	if c.LastPolledAt.String != ts(t3) {
+		t.Errorf("last_polled_at = %s, want %s (a failed poll is still a poll)", c.LastPolledAt.String, ts(t3))
+	}
+	if c.LastSuccessAt.String != ts(t1) {
+		t.Errorf("last_success_at = %s, want unchanged %s", c.LastSuccessAt.String, ts(t1))
+	}
+
+	// success again: counter resets
+	src.set("acme", job("1", "A"))
+	t4 := t3.Add(30 * time.Minute)
+	run(t, db, src, t4)
+	if c = getCompany(t, db, acme); c.ConsecutiveFailures != 0 {
+		t.Errorf("consecutive_failures = %d after success, want reset to 0", c.ConsecutiveFailures)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. Failure isolation: one bad company never stops the others
+// ---------------------------------------------------------------------------
+
+func TestRun_OneFailureDoesNotStopOthers(t *testing.T) {
+	db := newTestDB(t)
+	addCompany(t, db, "bad", "greenhouse", true)
+	good := addCompany(t, db, "good", "greenhouse", true)
+	src := newFakeSource()
+	src.fail("bad", fmt.Errorf("greenhouse bad: status 404: %w", source.ErrNotFound))
+	src.set("good", job("1", "A"))
+
+	run(t, db, src, t1) // must not return an error
+
+	if n := countJobs(t, db, good); n != 1 {
+		t.Errorf("good company has %d jobs, want 1", n)
+	}
+}
+
+// A company whose ATS has no Source (e.g. "lever" before the Lever client
+// exists) counts as a failed fetch, not a panic or a Run error.
+func TestRun_UnknownATSIsAFailure(t *testing.T) {
+	db := newTestDB(t)
+	lev := addCompany(t, db, "levco", "lever", true)
+	good := addCompany(t, db, "good", "greenhouse", true)
+	src := newFakeSource()
+	src.set("good", job("1", "A"))
+
+	run(t, db, src, t1)
+
+	if c := getCompany(t, db, lev); c.ConsecutiveFailures != 1 {
+		t.Errorf("lever company consecutive_failures = %d, want 1", c.ConsecutiveFailures)
+	}
+	if n := countJobs(t, db, good); n != 1 {
+		t.Errorf("good company has %d jobs, want 1", n)
+	}
+}
+
+func TestRun_SkipsInactiveCompanies(t *testing.T) {
+	db := newTestDB(t)
+	addCompany(t, db, "paused", "greenhouse", false)
+	src := newFakeSource()
+	src.set("paused", job("1", "A"))
+
+	run(t, db, src, t1)
+
+	if n := src.calls["paused"]; n != 0 {
+		t.Errorf("inactive company fetched %d times, want 0", n)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. Worker pool: bounded concurrency + per-company timeout
+// ---------------------------------------------------------------------------
+
+// With Workers = 3 and 10 slow companies, at most 3 fetches run at once,
+// and more than 1 (so it really is concurrent).
+func TestRun_BoundedConcurrency(t *testing.T) {
+	db := newTestDB(t)
+	src := newFakeSource()
+	src.delay = 30 * time.Millisecond
+	for i := range 10 {
+		slug := fmt.Sprintf("c%d", i)
+		addCompany(t, db, slug, "greenhouse", true)
+		src.set(slug, job("1", "A"))
+	}
+
+	cfg := Config{Workers: 3, FetchTimeout: time.Second, Now: func() time.Time { return t1 }}
+	if err := runCfg(db, src, cfg); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if src.maxInFlight > 3 {
+		t.Errorf("max concurrent fetches = %d, want ≤ 3", src.maxInFlight)
+	}
+	if src.maxInFlight < 2 {
+		t.Errorf("max concurrent fetches = %d, want ≥ 2 (fetches should run in parallel)", src.maxInFlight)
+	}
+	for i := range 10 {
+		if n := src.calls[fmt.Sprintf("c%d", i)]; n != 1 {
+			t.Errorf("c%d fetched %d times, want exactly 1", i, n)
+		}
+	}
+}
+
+// A company that hangs is cut off after FetchTimeout, counted as a
+// failure, and doesn't hold up the run.
+func TestRun_PerCompanyTimeout(t *testing.T) {
+	db := newTestDB(t)
+	slow := addCompany(t, db, "slow", "greenhouse", true)
+	fast := addCompany(t, db, "fast", "greenhouse", true)
+	src := newFakeSource()
+	src.block["slow"] = true
+	src.set("fast", job("1", "A"))
+
+	cfg := Config{Workers: 2, FetchTimeout: 50 * time.Millisecond, Now: func() time.Time { return t1 }}
+	start := time.Now()
+	if err := runCfg(db, src, cfg); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Run took %v; the slow company should be cut off after 50ms", d)
+	}
+
+	if c := getCompany(t, db, slow); c.ConsecutiveFailures != 1 {
+		t.Errorf("slow company consecutive_failures = %d, want 1", c.ConsecutiveFailures)
+	}
+	if n := countJobs(t, db, fast); n != 1 {
+		t.Errorf("fast company has %d jobs, want 1", n)
+	}
+}
