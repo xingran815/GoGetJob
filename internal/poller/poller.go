@@ -3,6 +3,7 @@ package poller
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -88,14 +89,20 @@ func (p *Poller) Run(ctx context.Context) error {
 	// one time for the whole run
 	p.now = p.cfg.Now().UTC().Format(time.RFC3339)
 
-	var wg sync.WaitGroup
-	// unbuffered: each send waits until a worker is free to take it
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex // guards errs: several workers append to it
+		errs []error
+	)
 	companyChan := make(chan *company)
 
 	// start handlers, before sending, so wg counts them before Wait
 	for i := 0; i < p.cfg.Workers; i++ {
 		wg.Go(func() {
-			p.handle(ctx, companyChan)
+			workerErrs := p.handle(ctx, companyChan)
+			mu.Lock()
+			errs = append(errs, workerErrs...)
+			mu.Unlock()
 		})
 	}
 
@@ -105,7 +112,7 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 	close(companyChan)
 	wg.Wait()
-	return nil
+	return errors.Join(errs...) // nil when there were no errors
 }
 
 // loadCompanies returns every active company, in id order.
@@ -175,12 +182,12 @@ func (p *Poller) process(ctx context.Context, comp *company) error {
 	return nil
 }
 
-func (p *Poller) handle(ctx context.Context, queue <-chan *company) {
+func (p *Poller) handle(ctx context.Context, queue <-chan *company) []error {
+	var errs []error
 	for q := range queue {
 		if err := p.process(ctx, q); err != nil {
-			// A database error.
-			// TODO: collect and return from Run (decision 4).
-			log.Printf("poll: database error: %v", err)
+			errs = append(errs, err)
 		}
 	}
+	return errs
 }
