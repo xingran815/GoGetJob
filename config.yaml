@@ -1,0 +1,11 @@
+# GoGetJob config. Every key is optional: a missing key (or a missing
+# file) means "use the built-in default". Uncomment a line to change it.
+# Use another file with: gogetjob -config path/to/file.yaml poll
+
+poll:
+  # How many companies are fetched at the same time.
+  # workers: 3
+
+  # Deadline for one company's fetch. A Go duration with a unit:
+  # 500ms, 8s, 1m30s. Keep it below the HTTP client's 10s timeout.
+  # fetch_timeout: 8s

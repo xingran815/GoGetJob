@@ -19,8 +19,9 @@ import (
 
 func main() {
 	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
+	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] <migrate|poll|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] <migrate|poll|serve>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -42,10 +43,11 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
-		p := poller.New(db, initSources(), poller.Config{
-			Workers:      poller.DefaultWorkers,
-			FetchTimeout: poller.DefaultFetchTimeout,
-		})
+		cfg, err := loadPollConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		p := poller.New(db, initSources(), cfg)
 		if err := p.Run(context.Background()); err != nil {
 			log.Fatal(err)
 		}
