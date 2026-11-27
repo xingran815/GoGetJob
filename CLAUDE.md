@@ -91,11 +91,19 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
 - Phase 0 (design, skeleton, schema) — **done**
 - Phase 1 Fetcher
   - Greenhouse client + tests — **done** (tests pass)
-  - **Next: poller** (the owner writes it): loop over active companies, worker
-    pool with bounded concurrency, per-company timeout via context, upsert jobs
-    by `(company_id, source_job_id)`, content hash, `last_seen_at`, delisting,
-    `consecutive_failures` / `last_success_at` on companies
+  - Poller — **done** (tests pass with `-race`): worker pool, per-company
+    `FetchTimeout`, upsert + content hash, delisting, company bookkeeping;
+    settings from `config.yaml`. Deferred items in `docs/todo.md`
+  - **Next:**
+    1. `gogetjob company add <ats> <slug> <name>` / `list` subcommand (Claude),
+       until the web UI manages companies
+    2. First real poll on the Mac with 5–10 Greenhouse companies; owner uses
+       the sentinel errors (`ErrNotFound`, `ErrRateLimited`) in `process`
+    3. Deploy to the VM: `linux-arm64` build, `migrate`, `config.yaml`, cron
+       every 30 min
   - Then: Lever + Ashby clients (Claude), ATS auto-detection
+  - Before Phase 2: decide how matching finds new/changed jobs (poller reports
+    them, or poller inserts `applications` rows with state `new`)
 - Phase 2 Matching · Phase 3 Alerts + web UI · Phase 4 tailored CV/cover letter
   · Phase 5 apply agent · Phase 6 auto-grow company list (funding news, HN)
 
