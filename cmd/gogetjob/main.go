@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"time"
 
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
@@ -43,9 +42,9 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
-		p := poller.NewPoller(db, InitMapATS(), poller.Config{
-			Workers:      3,
-			FetchTimeout: 8 * time.Second,
+		p := poller.New(db, initSources(), poller.Config{
+			Workers:      poller.DefaultWorkers,
+			FetchTimeout: poller.DefaultFetchTimeout,
 		})
 		if err := p.Run(context.Background()); err != nil {
 			log.Fatal(err)
@@ -59,7 +58,7 @@ func main() {
 	}
 }
 
-func InitMapATS() map[string]source.Source {
+func initSources() map[string]source.Source {
 	gh := source.NewGreenhouse(nil)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,

@@ -51,12 +51,15 @@ type company struct {
 // Config holds the settings of a poll run, filled in by main.go.
 type Config struct {
 	Workers      int              // companies fetched at the same time
-	FetchTimeout time.Duration    // deadline for one company's fetch (not used yet)
+	FetchTimeout time.Duration    // deadline for one company's fetch
 	Now          func() time.Time // clock; nil means time.Now
 }
 
-// MaxOutstanding is the default number of workers.
-const MaxOutstanding = 3
+// Defaults for Config fields left empty.
+const (
+	DefaultWorkers      = 3               // companies fetched at the same time
+	DefaultFetchTimeout = 8 * time.Second // deadline for one company's fetch
+)
 
 // Poller bundles the dependencies (db, sources), the settings (cfg) and the
 // time of the current run, so the methods below can read them from p.
@@ -67,11 +70,14 @@ type Poller struct {
 	now     string // set at the start of each Run, UTC RFC 3339
 }
 
-// NewPoller returns a Poller. db and sources are required; cfg fields left
+// New returns a Poller. db and sources are required; cfg fields left
 // empty get defaults.
-func NewPoller(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
+func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
 	if cfg.Workers < 1 {
-		cfg.Workers = MaxOutstanding
+		cfg.Workers = DefaultWorkers
+	}
+	if cfg.FetchTimeout <= 0 {
+		cfg.FetchTimeout = DefaultFetchTimeout // 0 would expire every fetch at once
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -79,6 +85,7 @@ func NewPoller(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller
 	return &Poller{db: db, sources: sources, cfg: cfg}
 }
 
+// Run polls every active company once; returns only DB errors.
 func (p *Poller) Run(ctx context.Context) error {
 	// load companies from the database
 	companies, err := loadCompanies(ctx, p.db)
@@ -153,7 +160,9 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 	if !ok {
 		return nil, fmt.Errorf("company %d: no source for ats %q", comp.ID, comp.ATS)
 	}
-	jobs, err := src.Fetch(ctx, comp.Slug)
+	fetchCtx, cancel := context.WithTimeout(ctx, p.cfg.FetchTimeout)
+	defer cancel()
+	jobs, err := src.Fetch(fetchCtx, comp.Slug)
 	if err != nil {
 		// err already names the ATS and slug, e.g.
 		// "greenhouse stripe: status 404: board not found"
