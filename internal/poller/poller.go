@@ -42,6 +42,20 @@ func markFailure(ctx context.Context, db execer, companyID int64, now string) er
 	return nil
 }
 
+// markPolled records a poll that was neither a success nor the company's
+// fault (rate limited): only last_polled_at changes, the failure streak and
+// last_success_at are left as they were.
+func markPolled(ctx context.Context, db execer, companyID int64, now string) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE companies SET last_polled_at = ? WHERE id = ?`,
+		now, companyID,
+	)
+	if err != nil {
+		return fmt.Errorf("mark company %d polled: %w", companyID, err)
+	}
+	return nil
+}
+
 type company struct {
 	Slug string
 	ATS  string
@@ -172,11 +186,17 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 }
 
 // process polls one company. A failed fetch is the company's problem: it is
-// logged and counted with markFailure, and process returns nil. The returned
-// error is always a database error (save or markFailure failed), which is
-// the whole run's problem, not this company's.
+// logged and counted with markFailure, and process returns nil. A rate-limited
+// fetch (429) is logged and only recorded with markPolled. The returned error
+// is always a database error (save or a mark* call failed), which is the
+// whole run's problem, not this company's.
 func (p *Poller) process(ctx context.Context, comp *company) error {
 	jobs, err := p.fetch(ctx, comp)
+	if errors.Is(err, source.ErrRateLimited) {
+		// Not the company's fault: don't count it (see docs/todo.md, 429s).
+		log.Printf("poll: rate limited: %v", err)
+		return markPolled(ctx, p.db, comp.ID, p.now)
+	}
 	if err != nil {
 		log.Printf("poll: %v", err)
 		return markFailure(ctx, p.db, comp.ID, p.now)

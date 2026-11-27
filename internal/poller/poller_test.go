@@ -460,6 +460,38 @@ func TestRun_CompanyBookkeeping(t *testing.T) {
 	}
 }
 
+// A 429 is not the company's fault: it is logged and counts as a poll, but
+// consecutive_failures is left alone (not raised, not reset) and nothing is
+// delisted. See docs/todo.md, "Rate limits (429)".
+func TestRun_RateLimitedIsNotAFailure(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+
+	src.set("acme", job("1", "A"))
+	run(t, db, src, t1) // success
+	src.fail("acme", errors.New("boom"))
+	run(t, db, src, t2) // a real failure: consecutive_failures = 1
+
+	// Wrapped like the Greenhouse client does it; checked with errors.Is.
+	src.fail("acme", fmt.Errorf("greenhouse acme: status 429: %w", source.ErrRateLimited))
+	run(t, db, src, t3) // Run must still return nil
+
+	c := getCompany(t, db, acme)
+	if c.ConsecutiveFailures != 1 {
+		t.Errorf("consecutive_failures = %d after a 429, want unchanged 1", c.ConsecutiveFailures)
+	}
+	if c.LastPolledAt.String != ts(t3) {
+		t.Errorf("last_polled_at = %s, want %s (a rate-limited poll is still a poll)", c.LastPolledAt.String, ts(t3))
+	}
+	if c.LastSuccessAt.String != ts(t1) {
+		t.Errorf("last_success_at = %s, want unchanged %s", c.LastSuccessAt.String, ts(t1))
+	}
+	if j := getJob(t, db, acme, "1"); j.DelistedAt.Valid || j.LastSeenAt != ts(t1) {
+		t.Errorf("job after a 429 = %+v, want listed, last_seen_at %s", j, ts(t1))
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 4. Failure isolation: one bad company never stops the others
 // ---------------------------------------------------------------------------
