@@ -56,6 +56,22 @@ func markPolled(ctx context.Context, db execer, companyID int64, now string) err
 	return nil
 }
 
+// runStats counts what happened in a run, for the summary line at the end.
+// Each worker keeps its own, so counting needs no lock; Run adds them up.
+type runStats struct {
+	ok          int // fetched and saved
+	failed      int // fetch failed, or the save failed
+	rateLimited int // got a 429; not counted as failed
+	jobs        int // jobs fetched by the ok companies
+}
+
+func (s *runStats) add(o runStats) {
+	s.ok += o.ok
+	s.failed += o.failed
+	s.rateLimited += o.rateLimited
+	s.jobs += o.jobs
+}
+
 type company struct {
 	Slug string
 	ATS  string
@@ -112,17 +128,19 @@ func (p *Poller) Run(ctx context.Context) error {
 
 	var (
 		wg   sync.WaitGroup
-		mu   sync.Mutex // guards errs: several workers append to it
-		errs []error
+		mu    sync.Mutex // guards errs and stats: several workers add to them
+		errs  []error
+		stats runStats
 	)
 	companyChan := make(chan *company)
 
 	// start handlers, before sending, so wg counts them before Wait
 	for i := 0; i < p.cfg.Workers; i++ {
 		wg.Go(func() {
-			workerErrs := p.handle(ctx, companyChan)
+			workerErrs, workerStats := p.handle(ctx, companyChan)
 			mu.Lock()
 			errs = append(errs, workerErrs...)
+			stats.add(workerStats)
 			mu.Unlock()
 		})
 	}
@@ -133,6 +151,10 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 	close(companyChan)
 	wg.Wait()
+
+	// After Wait every worker is done, so stats can be read without the lock.
+	log.Printf("poll: %d companies: %d ok, %d failed, %d rate limited, %d jobs fetched",
+		len(companies), stats.ok, stats.failed, stats.rateLimited, stats.jobs)
 	return errors.Join(errs...) // nil when there were no errors
 }
 
@@ -189,34 +211,42 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 // logged and counted with markFailure, and process returns nil. A rate-limited
 // fetch (429) is logged and only recorded with markPolled. The returned error
 // is always a database error (save or a mark* call failed), which is the
-// whole run's problem, not this company's.
-func (p *Poller) process(ctx context.Context, comp *company) error {
+// whole run's problem, not this company's. The outcome is counted in st.
+func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error {
 	jobs, err := p.fetch(ctx, comp)
 	if errors.Is(err, source.ErrRateLimited) {
 		// Not the company's fault: don't count it (see docs/todo.md, 429s).
 		log.Printf("poll: rate limited: %v", err)
+		st.rateLimited++
 		return markPolled(ctx, p.db, comp.ID, p.now)
 	}
 	if err != nil {
 		log.Printf("poll: %v", err)
+		st.failed++
 		return markFailure(ctx, p.db, comp.ID, p.now)
 	}
 
 	err = saveFetch(ctx, p.db, comp.ID, jobs, p.now)
 	if err != nil {
+		st.failed++
 		// err already names the company id, e.g.
 		// "commit tx for company 3: database is locked"
 		return fmt.Errorf("save %s/%s: %w", comp.ATS, comp.Slug, err)
 	}
+	st.ok++
+	st.jobs += len(jobs)
 	return nil
 }
 
-func (p *Poller) handle(ctx context.Context, queue <-chan *company) []error {
+// handle processes companies from queue until it is closed, and returns
+// this worker's database errors and counts.
+func (p *Poller) handle(ctx context.Context, queue <-chan *company) ([]error, runStats) {
 	var errs []error
+	var st runStats
 	for q := range queue {
-		if err := p.process(ctx, q); err != nil {
+		if err := p.process(ctx, q, &st); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errs
+	return errs, st
 }
