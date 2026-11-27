@@ -39,3 +39,25 @@ Four small changes:
    `markFailure` (the company did nothing wrong).
 4. End of `Run`: if ctx was cancelled, return that as the error, so `main`
    prints one clear message instead of a list of "context canceled".
+
+## Rate limits (429): investigate when one shows up
+
+Agreed rule for now (simple): a 429 (`source.ErrRateLimited`) is logged, sets
+`last_polled_at`, leaves `consecutive_failures` alone and delists nothing.
+A company stuck behind rate limits shows up as an old `last_success_at`
+(e.g. older than ~2h → flag it in the UI / alert, Phase 3).
+
+No 429 seen yet. **When one shows up, investigate before changing code:**
+
+- Which ATS, how many companies in the same run, at what time?
+- Did *every* company on that ATS get a 429? Rate limits are usually per IP /
+  API key, so they hit the whole ATS, not one company.
+- Does the response have a `Retry-After` header?
+
+Possible fixes, depending on what we find:
+
+- After the first 429 from an ATS in a run, skip that ATS's other companies
+  for the rest of the run.
+- Fewer workers per ATS, or a short pause between requests to one ATS.
+- Counting rate-limited runs per company (rejected for now: needs a new
+  column, and `last_success_at` already gives the signal).
