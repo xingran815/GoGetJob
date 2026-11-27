@@ -36,11 +36,19 @@ go build ./cmd/gogetjob          # build the binary
 go vet ./...                     # static checks
 go test ./...                    # all tests
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
+go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby
+go run ./cmd/gogetjob company list
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o gogetjob-linux-arm64 ./cmd/gogetjob  # VM build
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
 
 Requires Go ≥ 1.26 (set by `modernc.org/sqlite`); the VM needs a matching
 `linux-arm64` build.
+
+VM deployment (host and SSH alias in `CLAUDE.local.md`): `~/gogetjob/` with
+`bin/gogetjob`, `config.yaml`, `data/gogetjob.db`, `logs/poll.log`, and
+`poll.sh` (cd + `flock -n data/poll.lock` + poll, appends to the log), which
+cron calls. Deploy = cross-compile, `scp` the binary to `bin/`, run `migrate`.
 
 ## Architecture decisions (agreed)
 
@@ -74,10 +82,11 @@ Requires Go ≥ 1.26 (set by `modernc.org/sqlite`); the VM needs a matching
 
 ```
 cmd/gogetjob/             entry point, subcommands
-internal/source/          source.go (Source interface, Job), greenhouse.go, htmltext.go,
-                          doc.go (+ tests, testdata/)
-internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded)
-internal/poller/          (next) poll run, worker pool, dedup, delisting
+internal/source/          source.go (Source interface, Job), errors.go (sentinels),
+                          greenhouse.go, ashby.go, htmltext.go, doc.go (+ tests, testdata/)
+internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded),
+                          companies.go (AddCompany, ListCompanies)
+internal/poller/          poll run, worker pool, upsert, delisting, run summary
 internal/match/           (later) hard filters + LLM scoring
 internal/notify/          (later) Telegram
 internal/web/             (later) htmx pages
@@ -94,14 +103,12 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
   - Poller — **done** (tests pass with `-race`): worker pool, per-company
     `FetchTimeout`, upsert + content hash, delisting, company bookkeeping;
     settings from `config.yaml`. Deferred items in `docs/todo.md`
-  - **Next:**
-    1. `gogetjob company add <ats> <slug> <name>` / `list` subcommand (Claude),
-       until the web UI manages companies
-    2. First real poll on the Mac with 5–10 Greenhouse companies; owner uses
-       the sentinel errors (`ErrNotFound`, `ErrRateLimited`) in `process`
-    3. Deploy to the VM: `linux-arm64` build, `migrate`, `config.yaml`, cron
-       every 30 min
-  - Then: Lever + Ashby clients (Claude), ATS auto-detection
+  - `company add` / `list` subcommand — **done** (until the web UI manages
+    companies). 429 is logged, not counted as a failure (`docs/todo.md`)
+  - Ashby client — **done**. 19 companies (ClusterMAX 3.0 tiers Platinum →
+    Participation): 7 Greenhouse, 12 Ashby; ~1,700 jobs per poll
+  - VM deploy — **done except cron** (cron not installed on the VM yet)
+  - **Next:** cron every 30 min; then Lever client + ATS auto-detection (Claude)
   - Before Phase 2: decide how matching finds new/changed jobs (poller reports
     them, or poller inserts `applications` rows with state `new`)
 - Phase 2 Matching · Phase 3 Alerts + web UI · Phase 4 tailored CV/cover letter
@@ -109,9 +116,10 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
 
 ## Open items / later
 
-- Sentinel errors for 404 (wrong slug, used for ATS detection) vs 429 (back off),
-  checked with `errors.Is`. Template in `internal/source/errors.go`; the owner
-  fills it in until `TestGreenhouseFetch_SentinelErrors` passes.
+- Sentinel errors `ErrNotFound` (404) / `ErrRateLimited` (429) — **done**, used
+  by Greenhouse and Ashby. `ErrNotFound` will drive ATS auto-detection.
+- Ashby location quirk: the country is appended when the name lacks it, so
+  `San Francisco, CA - US` becomes `San Francisco, CA - US, USA`. Harmless.
 - `PostedAt` is a string for now; may switch to `time.Time`.
 - `migrate` verified on the Mac (fresh DB, re-run is a no-op); `internal/store`
   has tests. Not yet run on the VM.
