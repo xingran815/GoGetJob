@@ -47,37 +47,50 @@ type Company struct {
 	ID   int64
 }
 
+// Config holds the settings of a poll run, filled in by main.go.
 type Config struct {
-	fATS map[string]source.Source
-	DB   *sql.DB
-	Now  string
+	Workers      int              // companies fetched at the same time
+	FetchTimeout time.Duration    // deadline for one company's fetch (not used yet)
+	Now          func() time.Time // clock; nil means time.Now
 }
 
+// MaxOutstanding is the default number of workers.
 const MaxOutstanding = 3
 
-func NewConfig(mapATS map[string]source.Source, db *sql.DB, now string) Config {
-	return Config{
-		fATS: mapATS,
-		DB:   db,
-		Now:  now,
-	}
+// Poller bundles the dependencies (db, sources), the settings (cfg) and the
+// time of the current run, so the methods below can read them from p.
+type Poller struct {
+	db      *sql.DB
+	sources map[string]source.Source // keyed by companies.ats
+	cfg     Config
+	now     string // set at the start of each Run, UTC RFC 3339
 }
 
-func Poller(ctx context.Context, db *sql.DB, mapATS map[string]source.Source) {
+// NewPoller returns a Poller. db and sources are required; cfg fields left
+// empty get defaults.
+func NewPoller(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
+	if cfg.Workers < 1 {
+		cfg.Workers = MaxOutstanding
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Poller{db: db, sources: sources, cfg: cfg}
+}
+
+func (p *Poller) Run(ctx context.Context) error {
 	// load companies from the database
-	companies, err := loadCompanies(ctx, db)
+	companies, err := loadCompanies(ctx, p.db)
 	if err != nil {
-		// TODO: return err once Run returns an error (decision 1)
-		log.Printf("poll: %v", err)
-		return
+		return err
 	}
 
-	// initialize config
-	cfg := NewConfig(mapATS, db, time.Now().UTC().Format(time.RFC3339))
+	// one time for the whole run
+	p.now = p.cfg.Now().UTC().Format(time.RFC3339)
 
 	var wg sync.WaitGroup
-	companyChan := make(chan *Company, MaxOutstanding)
-	Serve(ctx, cfg, companyChan, &wg)
+	companyChan := make(chan *Company, p.cfg.Workers)
+	p.Serve(ctx, companyChan, &wg)
 
 	// send tasks to channels
 	for i := range companies {
@@ -85,6 +98,7 @@ func Poller(ctx context.Context, db *sql.DB, mapATS map[string]source.Source) {
 	}
 	close(companyChan)
 	wg.Wait()
+	return nil
 }
 
 // loadCompanies returns every active company, in id order.
@@ -118,22 +132,34 @@ func loadCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 	return companies, nil
 }
 
-func process(ctx context.Context, cfg Config, comp *Company) error {
-	src, ok := cfg.fATS[comp.ATS]
+// fetch gets one company's jobs from its ATS. Every error here is the
+// company's problem (unknown ATS, wrong slug, rate limit, timeout...).
+func (p *Poller) fetch(ctx context.Context, comp *Company) ([]source.Job, error) {
+	src, ok := p.sources[comp.ATS]
 	if !ok {
-		// err already names the ATS and slug, e.g.
-		// "greenhouse stripe: status 404: board not found"
-		return fmt.Errorf("cannot find ATS interface ID: %d, ATS: %s",
-			comp.ID, comp.ATS)
+		return nil, fmt.Errorf("company %d: no source for ats %q", comp.ID, comp.ATS)
 	}
 	jobs, err := src.Fetch(ctx, comp.Slug)
 	if err != nil {
 		// err already names the ATS and slug, e.g.
 		// "greenhouse stripe: status 404: board not found"
-		return fmt.Errorf("fetch company %d: %w", comp.ID, err)
+		return nil, fmt.Errorf("fetch company %d: %w", comp.ID, err)
+	}
+	return jobs, nil
+}
+
+// process polls one company. A failed fetch is the company's problem: it is
+// logged and counted with markFailure, and process returns nil. The returned
+// error is always a database error (save or markFailure failed), which is
+// the whole run's problem, not this company's.
+func (p *Poller) process(ctx context.Context, comp *Company) error {
+	jobs, err := p.fetch(ctx, comp)
+	if err != nil {
+		log.Printf("poll: %v", err)
+		return markFailure(ctx, p.db, comp.ID, p.now)
 	}
 
-	err = saveFetch(ctx, cfg.DB, comp.ID, jobs, cfg.Now)
+	err = saveFetch(ctx, p.db, comp.ID, jobs, p.now)
 	if err != nil {
 		// err already names the company id, e.g.
 		// "commit tx for company 3: database is locked"
@@ -142,22 +168,21 @@ func process(ctx context.Context, cfg Config, comp *Company) error {
 	return nil
 }
 
-func handle(ctx context.Context, cfg Config, queue chan *Company) {
+func (p *Poller) handle(ctx context.Context, queue chan *Company) {
 	for q := range queue {
-		err := process(ctx, cfg, q)
-		if err != nil {
-			// I don't thin we should return anything,
-			// we need to log the error
-			markFailure(ctx, cfg.DB, q.ID, cfg.Now)
+		if err := p.process(ctx, q); err != nil {
+			// A database error.
+			// TODO: collect and return from Run (decision 4).
+			log.Printf("poll: database error: %v", err)
 		}
 	}
 }
 
-func Serve(ctx context.Context, cfg Config, clientRequests chan *Company, wg *sync.WaitGroup) {
+func (p *Poller) Serve(ctx context.Context, clientRequests chan *Company, wg *sync.WaitGroup) {
 	// Start handlers
-	for i := 0; i < MaxOutstanding; i++ {
+	for i := 0; i < p.cfg.Workers; i++ {
 		wg.Go(func() {
-			handle(ctx, cfg, clientRequests)
+			p.handle(ctx, clientRequests)
 		})
 	}
 }

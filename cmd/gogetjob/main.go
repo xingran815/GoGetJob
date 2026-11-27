@@ -6,11 +6,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"time"
 
+	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -40,7 +43,13 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
-		log.Fatal("poll: not implemented yet (Phase 1)")
+		p := poller.NewPoller(db, InitMapATS(), poller.Config{
+			Workers:      3,
+			FetchTimeout: 8 * time.Second,
+		})
+		if err := p.Run(context.Background()); err != nil {
+			log.Fatal(err)
+		}
 	case "serve":
 		log.Fatal("serve: not implemented yet (Phase 3)")
 	default:
