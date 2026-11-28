@@ -27,32 +27,36 @@ type leverList struct {
 	Content string `json:"content"` // HTML, usually <li> items
 }
 
+type leverCategories struct {
+	Location     string   `json:"location"`
+	AllLocations []string `json:"allLocations"`
+	Department   string   `json:"department"`
+	Team         string   `json:"team"`
+	Commitment   string   `json:"commitment"` // "Full-time", "Internship", ...; becomes Job.EmploymentType
+}
+
+type leverSalaryRange struct {
+	Currency string  `json:"currency"`
+	Interval string  `json:"interval"`
+	Min      float64 `json:"min"`
+	Max      float64 `json:"max"`
+}
+
 type leverJob struct {
-	ID         string `json:"id"`
-	Text       string `json:"text"` // the job title
-	Categories struct {
-		Location     string   `json:"location"`
-		AllLocations []string `json:"allLocations"`
-		Department   string   `json:"department"`
-		Team         string   `json:"team"`
-		Commitment   string   `json:"commitment"` // "Full-time", "Internship", ...; becomes Job.EmploymentType
-	} `json:"categories"`
-	Country          string      `json:"country"`       // ISO code of the primary location, e.g. "FR"
-	WorkplaceType    string      `json:"workplaceType"` // "onsite", "hybrid", "remote", "unspecified"
-	CreatedAt        int64       `json:"createdAt"`     // Unix time in milliseconds
-	HostedURL        string      `json:"hostedUrl"`
-	ApplyURL         string      `json:"applyUrl"` // kept for the apply agent (Phase 5)
-	Description      string      `json:"description"`
-	DescriptionPlain string      `json:"descriptionPlain"`
-	Lists            []leverList `json:"lists"`
-	Additional       string      `json:"additional"`
-	AdditionalPlain  string      `json:"additionalPlain"`
-	SalaryRange      *struct {
-		Currency string  `json:"currency"`
-		Interval string  `json:"interval"`
-		Min      float64 `json:"min"`
-		Max      float64 `json:"max"`
-	} `json:"salaryRange"` // rare (1 of 441 sampled jobs); may be null
+	ID               string            `json:"id"`
+	Text             string            `json:"text"` // the job title
+	Categories       leverCategories   `json:"categories"`
+	Country          string            `json:"country"`       // ISO code of the primary location, e.g. "FR"
+	WorkplaceType    string            `json:"workplaceType"` // "onsite", "hybrid", "remote", "unspecified"
+	CreatedAt        int64             `json:"createdAt"`     // Unix time in milliseconds
+	HostedURL        string            `json:"hostedUrl"`
+	ApplyURL         string            `json:"applyUrl"` // kept for the apply agent (Phase 5)
+	Description      string            `json:"description"`
+	DescriptionPlain string            `json:"descriptionPlain"`
+	Lists            []leverList       `json:"lists"`
+	Additional       string            `json:"additional"`
+	AdditionalPlain  string            `json:"additionalPlain"`
+	SalaryRange      *leverSalaryRange `json:"salaryRange"` // rare (1 of 441 sampled jobs); may be null
 }
 
 // Lever fetches jobs from Lever job boards. It follows the Greenhouse client.
