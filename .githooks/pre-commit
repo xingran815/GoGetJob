@@ -1,0 +1,46 @@
+#!/bin/sh
+# Pre-commit checks: git runs this before every commit and cancels the
+# commit if it exits non-zero.
+#
+#   1. layout       gofmt -l          files whose formatting differs
+#   2. likely bugs  go vet            suspicious code
+#   3. style + bugs staticcheck       all checks (see staticcheck.conf)
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+# Skip once (emergency):   git commit --no-verify
+#
+# It checks the files in the working tree, not only the staged version.
+
+# Only Go changes need the checks; a docs-only commit goes straight through.
+if ! git diff --cached --name-only | grep -qE '\.go$|^go\.(mod|sum)$|^staticcheck\.conf$'; then
+	exit 0
+fi
+
+failed=0
+
+echo "pre-commit: gofmt"
+unformatted=$(gofmt -l $(git ls-files '*.go'))
+if [ -n "$unformatted" ]; then
+	echo "  not formatted (fix: gofmt -w <file>):"
+	echo "$unformatted" | sed 's/^/    /'
+	failed=1
+fi
+
+echo "pre-commit: go vet"
+go vet ./... || failed=1
+
+echo "pre-commit: staticcheck"
+sc=$(command -v staticcheck || echo "$(go env GOPATH)/bin/staticcheck")
+if [ ! -x "$sc" ]; then
+	echo "  staticcheck not installed:"
+	echo "    go install honnef.co/go/tools/cmd/staticcheck@latest"
+	failed=1
+else
+	"$sc" ./... || failed=1
+fi
+
+if [ "$failed" -ne 0 ]; then
+	echo "pre-commit: FAILED, commit cancelled"
+	exit 1
+fi
+echo "pre-commit: ok"
