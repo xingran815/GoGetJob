@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 
 	"gogetjob/internal/source"
@@ -13,7 +14,11 @@ import (
 // (company_id, source_job_id) already exists. Every job it sees gets
 // last_seen_at = now, and a job that comes back is listed again
 // (delisted_at = NULL). first_seen_at is set only on insert. is_listed
-// follows the ATS (0 = hidden on the board, still open).
+// follows the ATS (0 = hidden on the board, still open). departments and
+// offices are stored as JSON arrays, posted_at as the ATS sends it.
+//
+// The job's applications row (the work queue) is written in the same
+// transaction, right after the job.
 func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, now string) error {
 	seen := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
@@ -22,26 +27,71 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 		}
 		seen[job.SourceJobID] = true
 
-		_, err := db.ExecContext(ctx, `
+		depts, err := jsonList(job.Departments)
+		if err != nil {
+			return fmt.Errorf("upsert job %s for company %d: departments: %w", job.SourceJobID, companyID, err)
+		}
+		offices, err := jsonList(job.Offices)
+		if err != nil {
+			return fmt.Errorf("upsert job %s for company %d: offices: %w", job.SourceJobID, companyID, err)
+		}
+
+		var jobID int64 // jobs.id: our row number, what applications.job_id points to
+		var firstSeenAt, contentChangedAt string
+		// update fetched jobs
+		const queryJob = `
 			INSERT INTO jobs (company_id, source_job_id, title, location, url,
 			                  description, content_hash, first_seen_at, last_seen_at,
-			                  is_listed)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                  content_changed_at, is_listed, departments, offices, posted_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (company_id, source_job_id) DO UPDATE SET
 			    title        = excluded.title,
 			    location     = excluded.location,
 			    url          = excluded.url,
 			    description  = excluded.description,
+				content_changed_at = CASE WHEN content_hash <> excluded.content_hash
+					THEN excluded.content_changed_at
+					ELSE content_changed_at END,
 			    content_hash = excluded.content_hash,
 			    last_seen_at = excluded.last_seen_at,
 			    is_listed    = excluded.is_listed,
-			    delisted_at  = NULL`,
-			companyID, job.SourceJobID, job.Title, job.Location, job.URL,
-			job.Description, contentHash(job), now, now,
+			    departments  = excluded.departments,
+			    offices      = excluded.offices,
+			    posted_at    = excluded.posted_at,
+			    delisted_at  = NULL
+			RETURNING id, first_seen_at, content_changed_at`
+
+		err = db.QueryRowContext(ctx, queryJob, companyID, job.SourceJobID, job.Title, job.Location, job.URL,
+			job.Description, contentHash(job), now, now, now,
 			!job.Hidden, // column is_listed: 1 = shown on the board
-		)
+			depts, offices, job.PostedAt,
+		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
 			return fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
+		}
+		// update new jobs
+		// Work queue, one statement:
+		//   - no applications row yet (first-seen job, or one that predates
+		//     migration 003) → insert it with state 'new';
+		//   - row exists and the content changed → back to 'new', but only
+		//     from the Phase 2 states; notified and later belong to later phases;
+		//   - row exists, content unchanged → nothing.
+		// In the ON CONFLICT part, a plain column (state) is the stored row.
+		changed := contentChangedAt == now // also true for a first-seen job
+		_, err = db.ExecContext(ctx, `
+			INSERT INTO applications (job_id, state, state_changed_at)
+			VALUES (?, 'new', ?)
+			ON CONFLICT (job_id) DO UPDATE SET
+			    state            = 'new',
+			    state_changed_at = excluded.state_changed_at,
+			    attempts         = 0,
+			    error            = NULL,
+			    reason           = NULL
+			WHERE ? AND state IN ('new', 'detailed', 'filtered_out', 'scored')`,
+			jobID, now, changed,
+		)
+		if err != nil {
+			return fmt.Errorf("queue job %d for company %d: %w", jobID, companyID, err)
 		}
 	}
 	return nil
@@ -53,4 +103,17 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 func contentHash(job source.Job) string {
 	sum := sha256.Sum256([]byte(job.Title + "\x00" + job.Description + "\x00" + job.Location))
 	return hex.EncodeToString(sum[:])
+}
+
+// jsonList encodes a list for a TEXT column as a JSON array. A nil slice
+// becomes "[]", not "null", so "no departments" reads the same either way.
+func jsonList(items []string) (string, error) {
+	if items == nil {
+		items = []string{}
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }

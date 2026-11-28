@@ -11,11 +11,13 @@ package poller
 //     'new': state_changed_at = now, attempts = 0, error and reason NULL.
 //   - Changed content while notified or later → applications row untouched.
 //   - Unchanged content → applications row untouched.
+//   - A seen job with no applications row gets one (state new).
 //   - All of it in the company's transaction: a failed save leaves no rows.
 //   - departments, offices (JSON arrays) and posted_at are stored.
 
 import (
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -252,5 +254,38 @@ func TestQueue_StoresJobFields(t *testing.T) {
 	d, o, _ = get("2")
 	if d.String != "[]" || o.String != "[]" {
 		t.Errorf("job 2: departments=%q offices=%q, want [] and [] (not null)", d.String, o.String)
+	}
+}
+
+// A listed job with no applications row (it was delisted when migration
+// 003 queued the existing jobs) gets one as soon as it is seen again,
+// changed or not: otherwise it would never be matched.
+func TestQueue_JobWithoutQueueRowIsQueued(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", changed), func(t *testing.T) {
+			db := newTestDB(t)
+			acme := addCompany(t, db, "acme", "greenhouse", true)
+			src := newFakeSource()
+			src.set("acme", job("1", "GPU Engineer"))
+			run(t, db, src, t1)
+			if _, err := db.Exec(`DELETE FROM applications`); err != nil { // as if it predates 003
+				t.Fatal(err)
+			}
+
+			back := job("1", "GPU Engineer")
+			if changed {
+				back.Description = "Build bigger GPU clusters."
+			}
+			src.set("acme", back)
+			run(t, db, src, t2)
+
+			a, ok := getApp(t, db, acme, "1")
+			if !ok {
+				t.Fatal("no applications row after the job was seen again, want state new")
+			}
+			if want := (appRow{State: "new", StateChangedAt: ts(t2)}); a != want {
+				t.Errorf("got %+v, want %+v", a, want)
+			}
+		})
 	}
 }

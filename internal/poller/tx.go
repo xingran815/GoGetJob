@@ -15,6 +15,7 @@ import (
 // The ctx lets a cancelled or timed-out run stop a statement mid-way.
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // saveFetch stores one company's successful fetch in a single transaction:
