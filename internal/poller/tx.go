@@ -8,9 +8,10 @@ import (
 	"gogetjob/internal/source"
 )
 
-// execer is anything that can run a SQL statement. Both *sql.DB and
-// *sql.Tx have this method, so upsert, delist and markSuccess/markFailure
-// accept either:
+// execer is anything that can run a SQL statement (ExecContext) or run one
+// and read one row back (QueryRowContext, e.g. for RETURNING). Both *sql.DB
+// and *sql.Tx have these methods, so upsert, delist and
+// markSuccess/markFailure accept either:
 // a plain DB (each statement on its own) or a transaction (all together).
 // The ctx lets a cancelled or timed-out run stop a statement mid-way.
 type execer interface {
