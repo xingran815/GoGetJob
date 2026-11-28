@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase 2 plan</title>
+<style>
+:root {
+  --bg: #fafaf8;
+  --surface: #ffffff;
+  --surface-2: #f2f1ec;
+  --text: #1d1d1b;
+  --muted: #62625c;
+  --border: #dcdad2;
+  --accent: #2f6fdb;
+  --accent-soft: #e4edfc;
+  --ok: #1f8a4c;
+  --ok-soft: #e1f3e8;
+  --warn: #b5650d;
+  --warn-soft: #fbeedd;
+  --bad: #c0392b;
+  --bad-soft: #fbe5e2;
+  --grey-soft: #ecebe6;
+  --code-bg: #f2f1ec;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615;
+    --surface: #1f1f1d;
+    --surface-2: #282826;
+    --text: #ecebe6;
+    --muted: #a3a29b;
+    --border: #3a3a36;
+    --accent: #6f9ff0;
+    --accent-soft: #1e2b45;
+    --ok: #4cc27f;
+    --ok-soft: #173225;
+    --warn: #e3a04f;
+    --warn-soft: #3a2a15;
+    --bad: #ec7a6c;
+    --bad-soft: #3d1f1b;
+    --grey-soft: #2a2a27;
+    --code-bg: #282826;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161615; --surface: #1f1f1d; --surface-2: #282826; --text: #ecebe6;
+  --muted: #a3a29b; --border: #3a3a36; --accent: #6f9ff0; --accent-soft: #1e2b45;
+  --ok: #4cc27f; --ok-soft: #173225; --warn: #e3a04f; --warn-soft: #3a2a15;
+  --bad: #ec7a6c; --bad-soft: #3d1f1b; --grey-soft: #2a2a27; --code-bg: #282826;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+.wrap { max-width: 920px; margin: 0 auto; padding: 24px 16px 80px; }
+h1 { font-size: 1.8rem; margin: 0 0 4px; }
+h2 { font-size: 1.35rem; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+h3 { font-size: 1.1rem; margin: 20px 0 8px; }
+h4 { font-size: 0.95rem; margin: 14px 0 4px; color: var(--muted); text-transform: none; }
+p { margin: 8px 0; }
+ul, ol { margin: 6px 0; padding-left: 22px; }
+li { margin: 3px 0; }
+a { color: var(--accent); }
+.sub { color: var(--muted); margin: 0 0 16px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.86em; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.45; margin: 8px 0; }
+pre code { background: none; padding: 0; }
+.toc { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; }
+.toc ol { margin: 4px 0; columns: 2; column-gap: 28px; }
+@media (max-width: 600px) { .toc ol { columns: 1; } }
+.top-link { position: fixed; right: 14px; bottom: 14px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 20px; padding: 6px 12px; font-size: 0.85rem; text-decoration: none; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin: 16px 0; }
+.card.issue { border-left: 5px solid var(--accent); }
+.card h3 { margin-top: 0; }
+.tag { display: inline-block; font-size: 0.75rem; padding: 1px 8px; border-radius: 10px; margin-right: 4px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 600; vertical-align: middle; }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.tag.bad { background: var(--bad-soft); color: var(--bad); }
+.tag.grey { background: var(--grey-soft); color: var(--muted); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 680px) { .grid2 { grid-template-columns: 1fr; } }
+.box { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+.box h4 { margin-top: 0; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; }
+.tablewrap { overflow-x: auto; }
+.checklist { list-style: none; padding-left: 0; }
+.checklist li::before { content: "\2610"; margin-right: 8px; color: var(--accent); }
+.def { font-size: 0.92rem; }
+.def dt { font-weight: 600; float: left; clear: left; width: 150px; }
+.def dd { margin: 0 0 6px 160px; }
+@media (max-width: 600px) { .def dt { float: none; width: auto; } .def dd { margin-left: 0; } }
+figure { margin: 16px 0; }
+figcaption { color: var(--muted); font-size: 0.88rem; margin-top: 6px; }
+svg.diagram { width: 100%; height: auto; display: block; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+/* SVG classes */
+.s-box { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+.s-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.s-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.5; }
+.s-bad { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 1.5; }
+.s-warn { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.5; }
+.s-grey { fill: var(--grey-soft); stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.s-frame { fill: none; stroke: var(--border); stroke-width: 1.5; stroke-dasharray: 6 5; }
+.s-lane { fill: var(--surface-2); stroke: none; }
+.s-pill { fill: var(--surface-2); stroke: var(--border); stroke-width: 1; }
+.s-line { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+.s-line-dash { stroke: var(--muted); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+.s-line-accent { stroke: var(--accent); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
+.t { fill: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+.t-b { font-size: 13px; font-weight: 600; }
+.t-s { font-size: 11.5px; fill: var(--muted); }
+.t-xs { font-size: 10.5px; fill: var(--muted); }
+.t-m { font-size: 11px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.arrowhead { fill: var(--muted); }
+.arrowhead-accent { fill: var(--accent); }
+/* example figure */
+.flow { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.flow .step { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.flow .arrow { text-align: center; color: var(--muted); font-size: 1.2rem; line-height: 1; }
+.kv { display: grid; grid-template-columns: 130px 1fr; gap: 2px 10px; font-size: 0.9rem; }
+@media (max-width: 480px) { .kv { grid-template-columns: 1fr; } }
+.kv span:nth-child(odd) { color: var(--muted); }
+.note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 0 8px 8px 0; margin: 10px 0; }
+.small { font-size: 0.88rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1 id="top">Phase 2 plan: matching</h1>
+<p class="sub">GoGetJob · drafted 2026-11-28 · a plan to discuss, nothing here is decided until you say yes</p>
+
+<nav class="toc" aria-label="Contents">
+<strong>Contents</strong>
+<ol>
+  <li><a href="#goal">Goal and "done when"</a></li>
+  <li><a href="#terms">Terms used here</a></li>
+  <li><a href="#pipeline">Pipeline overview</a></li>
+  <li><a href="#states">State machine</a></li>
+  <li><a href="#issues">The four issues</a></li>
+  <li><a href="#swimlane">Who does what</a></li>
+  <li><a href="#decisions">Design decisions</a></li>
+  <li><a href="#llm">LLM: model, cost, schema</a></li>
+  <li><a href="#example">Example: one job, end to end</a></li>
+  <li><a href="#questions">Open questions for you</a></li>
+</ol>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="goal">1. Goal and "done when"</h2>
+<p><strong>Goal:</strong> every poll looks only at new or changed jobs, drops the clearly wrong ones cheaply (with a logged reason), and has Claude score the rest against your profile, with quoted evidence from the job description.</p>
+<p>Phase 2 stops at a row in <code>scores</code>. Alerts (Telegram) are Phase 3.</p>
+
+<h3>Done when</h3>
+<ul class="checklist">
+  <li><code>migrate</code> applies the new migrations on the Mac and on the VM. Running it again changes nothing.</li>
+  <li>A poll gives every new or changed job an <code>applications</code> row with state <code>new</code>, in the same transaction as the job's upsert.</li>
+  <li>At the end of a poll, every <code>new</code> job is <code>filtered_out</code> (reason saved in the DB and in the log), <code>detailed</code>, or still <code>new</code> with an error that the next poll retries.</li>
+  <li>A test shows that a <code>Contract</code> job is never dropped for its employment type.</li>
+  <li>A poll scores every <code>detailed</code> job, up to the budget cap. Each one gets a <code>scores</code> row (model, prompt_version, per-category scores, quoted evidence) and the state <code>scored</code>.</li>
+  <li>Every evidence quote that is kept appears word for word in the job description (checked in code).</li>
+  <li>An LLM failure leaves the state unchanged and saves the error. Tests show the attempt counter goes up and the job is retried next poll.</li>
+  <li>The per-poll cap and the per-day cap hold (tests with a fake scorer).</li>
+  <li>The poll's summary line shows counts (new, changed, filtered out, scored, failed) and tokens used.</li>
+  <li><code>go vet ./...</code> and <code>go test -race ./...</code> pass. After 24 hours of cron on the VM, no job is stuck.</li>
+  <li>You read 20 scored jobs and agree with which ones are at the top and which at the bottom.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="terms">2. Terms used here</h2>
+<dl class="def">
+  <dt>Pre-filter</dt><dd>A cheap check with no network and no LLM. It drops only jobs that are clearly wrong (for example "Account Executive" or "New York only").</dd>
+  <dt>Loose</dt><dd>When in doubt, keep the job. A job dropped by mistake is never seen. A job kept by mistake costs one LLM call (about 4 cents).</dd>
+  <dt>Strict filter</dt><dd>A second check that runs after the Greenhouse detail fetch. It can see the application questions.</dd>
+  <dt>Detail fetch</dt><dd>One extra request per Greenhouse job, <code>/jobs/{id}?questions=true</code>. Done once per new or changed job, not on every poll.</dd>
+  <dt>Stage</dt><dd>One step of the poll that reads its input from the DB and writes its result back to the DB, for example "pre-filter every job in state <code>new</code>".</dd>
+  <dt>State machine</dt><dd>The <code>applications.state</code> column plus the rules for which changes are allowed (for example <code>new → scored</code> is not allowed, <code>new → detailed → scored</code> is).</dd>
+  <dt>Structured output</dt><dd>A Claude API feature. You send a JSON Schema and the reply is guaranteed to be JSON that fits it.</dd>
+  <dt>Evidence</dt><dd>Exact quotes from the job description that back a score, so you can check the model's claims.</dd>
+  <dt>Budget cap</dt><dd>The most LLM calls allowed per poll and per day. It protects against a bug that sends the same jobs back to the LLM over and over.</dd>
+  <dt>Prompt version</dt><dd>A label saved with each score that says which instructions and which profile produced it.</dd>
+</dl>
+
+<!-- ============================================================ -->
+<h2 id="pipeline">3. Pipeline overview</h2>
+<p>Everything runs inside one <code>gogetjob poll</code> process. The poller runs first. When it ends, the match stage starts and reads the DB.</p>
+
+<figure>
+<svg class="diagram" viewBox="0 0 760 575" role="img" aria-label="Phase 2 pipeline inside gogetjob poll">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+  </defs>
+  <rect x="10" y="10" width="740" height="555" rx="12" class="s-frame"/>
+  <text x="24" y="34" class="t t-b">gogetjob poll  ·  cron every 30 min, then exits</text>
+
+  <!-- failure note top right -->
+  <rect x="510" y="56" width="230" height="58" rx="8" class="s-warn"/>
+  <text x="522" y="78" class="t t-s" style="fill:var(--warn)">Any failure: state stays the same,</text>
+  <text x="522" y="96" class="t t-s" style="fill:var(--warn)">error + attempts saved, retry next poll</text>
+
+  <!-- row 1 -->
+  <rect x="24" y="73" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="89" class="t t-xs" text-anchor="middle">internal/poller</text>
+  <rect x="150" y="56" width="320" height="58" rx="8" class="s-box"/>
+  <text x="164" y="80" class="t t-b">Fetch every board</text>
+  <text x="164" y="100" class="t t-s">exists · 1 request per company, ~1,700 jobs</text>
+  <line x1="310" y1="114" x2="310" y2="132" class="s-line" marker-end="url(#ah)"/>
+
+  <!-- row 2 -->
+  <rect x="24" y="151" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="167" class="t t-xs" text-anchor="middle">internal/poller</text>
+  <rect x="150" y="134" width="320" height="58" rx="8" class="s-accent"/>
+  <text x="164" y="158" class="t t-b">Upsert, delist, mark new or changed</text>
+  <text x="164" y="178" class="t t-s">Issue 1 · writes jobs + applications</text>
+  <line x1="470" y1="163" x2="508" y2="163" class="s-line" marker-end="url(#ah)"/>
+  <rect x="510" y="134" width="230" height="58" rx="8" class="s-box"/>
+  <text x="522" y="158" class="t t-b">applications row</text>
+  <text x="522" y="178" class="t t-s">state = new</text>
+
+  <!-- stage boundary -->
+  <line x1="20" y1="222" x2="740" y2="222" class="s-line-dash"/>
+  <text x="330" y="214" class="t t-xs">poller.Run ends · match stage starts (reads state = new)</text>
+  <line x1="310" y1="192" x2="310" y2="240" class="s-line" marker-end="url(#ah)"/>
+
+  <!-- row 3 -->
+  <rect x="24" y="259" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="275" class="t t-xs" text-anchor="middle">internal/match</text>
+  <rect x="150" y="242" width="320" height="58" rx="8" class="s-accent"/>
+  <text x="164" y="266" class="t t-b">Pre-filter (loose)</text>
+  <text x="164" y="286" class="t t-s">Issue 2 · location, title, type · no network</text>
+  <line x1="310" y1="300" x2="310" y2="318" class="s-line" marker-end="url(#ah)"/>
+
+  <!-- filtered_out box -->
+  <rect x="510" y="281" width="230" height="58" rx="8" class="s-bad"/>
+  <text x="522" y="305" class="t t-b">state = filtered_out</text>
+  <text x="522" y="325" class="t t-s">reason saved in DB + logged</text>
+  <line x1="470" y1="271" x2="508" y2="296" class="s-line" marker-end="url(#ah)"/>
+  <line x1="470" y1="349" x2="508" y2="324" class="s-line" marker-end="url(#ah)"/>
+
+  <!-- row 4 -->
+  <rect x="24" y="337" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="353" class="t t-xs" text-anchor="middle">source + match</text>
+  <rect x="150" y="320" width="320" height="58" rx="8" class="s-accent"/>
+  <text x="164" y="344" class="t t-b">Detail fetch + strict filter</text>
+  <text x="164" y="364" class="t t-s">Issue 4 · Greenhouse only · US-only questions</text>
+  <line x1="310" y1="378" x2="310" y2="396" class="s-line" marker-end="url(#ah)"/>
+
+  <!-- row 5 -->
+  <rect x="24" y="415" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="431" class="t t-xs" text-anchor="middle">internal/match</text>
+  <rect x="150" y="398" width="320" height="58" rx="8" class="s-accent"/>
+  <text x="164" y="422" class="t t-b">LLM score</text>
+  <text x="164" y="442" class="t t-s">Issue 3 · Claude API · JSON + quoted evidence</text>
+  <line x1="470" y1="427" x2="508" y2="427" class="s-line" marker-end="url(#ah)"/>
+  <rect x="510" y="398" width="230" height="58" rx="8" class="s-ok"/>
+  <text x="522" y="422" class="t t-b">scores row</text>
+  <text x="522" y="442" class="t t-s">state = scored</text>
+  <line x1="310" y1="456" x2="310" y2="474" class="s-line-dash" marker-end="url(#ah)"/>
+
+  <!-- row 6 -->
+  <rect x="24" y="493" width="110" height="24" rx="12" class="s-pill"/>
+  <text x="79" y="509" class="t t-xs" text-anchor="middle">internal/notify</text>
+  <rect x="150" y="476" width="320" height="58" rx="8" class="s-grey"/>
+  <text x="164" y="500" class="t t-b" style="fill:var(--muted)">Telegram alert</text>
+  <text x="164" y="520" class="t t-s">Phase 3 · not in this phase</text>
+  <text x="522" y="510" class="t t-xs">All steps share one SQLite file</text>
+  <text x="522" y="526" class="t t-xs">(jobs · applications · scores)</text>
+</svg>
+<figcaption>Blue boxes are new work in Phase 2. Each stage reads its input from the DB, so a failed step loses nothing: the next poll finds the job in the same state.</figcaption>
+</figure>
+
+<p><strong>Build order differs from pipeline order.</strong> Issue 4 sits in the middle of the pipeline but is built last. Until it exists, a job that passes the pre-filter goes straight to <code>detailed</code>. The Greenhouse list already has the description, so scoring works without the detail fetch.</p>
+
+<!-- ============================================================ -->
+<h2 id="states">4. State machine (<code>applications.state</code>)</h2>
+
+<figure>
+<svg class="diagram" viewBox="0 55 760 305" role="img" aria-label="Application states used in Phase 2">
+  <defs>
+    <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+    <marker id="ah2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead-accent"/></marker>
+  </defs>
+
+  <!-- content changed arc -->
+  <path d="M555,150 C555,70 95,70 95,150" class="s-line-accent" marker-end="url(#ah2a)"/>
+  <text x="325" y="80" class="t t-xs" text-anchor="middle" style="fill:var(--accent)">content_hash changed → back to new (also from detailed, filtered_out)</text>
+
+  <!-- states -->
+  <rect x="30" y="150" width="130" height="46" rx="10" class="s-box"/>
+  <text x="95" y="178" class="t t-b" text-anchor="middle">new</text>
+
+  <rect x="260" y="150" width="130" height="46" rx="10" class="s-accent"/>
+  <text x="325" y="178" class="t t-b" text-anchor="middle">detailed</text>
+
+  <rect x="490" y="150" width="130" height="46" rx="10" class="s-box"/>
+  <text x="555" y="178" class="t t-b" text-anchor="middle">scored</text>
+
+  <rect x="650" y="150" width="100" height="46" rx="10" class="s-grey"/>
+  <text x="700" y="178" class="t t-b" text-anchor="middle" style="fill:var(--muted)">notified</text>
+
+  <rect x="260" y="270" width="130" height="46" rx="10" class="s-accent"/>
+  <text x="325" y="298" class="t t-b" text-anchor="middle">filtered_out</text>
+
+  <!-- transitions -->
+  <line x1="160" y1="173" x2="258" y2="173" class="s-line" marker-end="url(#ah2)"/>
+  <text x="209" y="164" class="t t-xs" text-anchor="middle">pass</text>
+
+  <line x1="390" y1="173" x2="488" y2="173" class="s-line" marker-end="url(#ah2)"/>
+  <text x="439" y="164" class="t t-xs" text-anchor="middle">LLM ok</text>
+
+  <line x1="620" y1="173" x2="648" y2="173" class="s-line-dash" marker-end="url(#ah2)"/>
+  <text x="635" y="140" class="t t-xs" text-anchor="middle">Phase 3</text>
+
+  <polyline points="150,196 150,293 258,293" class="s-line" marker-end="url(#ah2)"/>
+  <text x="158" y="285" class="t t-xs">drop + reason</text>
+
+  <line x1="325" y1="196" x2="325" y2="268" class="s-line" marker-end="url(#ah2)"/>
+  <text x="332" y="255" class="t t-xs">strict drop</text>
+
+  <!-- failure notes -->
+  <text x="30" y="214" class="t t-xs">fetch error:</text>
+  <text x="30" y="228" class="t t-xs">stays new, retry</text>
+  <text x="400" y="214" class="t t-xs">LLM error:</text>
+  <text x="400" y="228" class="t t-xs">stays detailed, retry</text>
+
+  <!-- legend -->
+  <rect x="470" y="262" width="16" height="12" rx="3" class="s-accent"/>
+  <text x="494" y="273" class="t t-xs">new state, needs migration 003</text>
+  <rect x="470" y="284" width="16" height="12" rx="3" class="s-grey"/>
+  <text x="494" y="295" class="t t-xs">used in a later phase</text>
+  <text x="30" y="340" class="t t-xs">Later phases: notified → approved → applying → submitted | failed, and skipped. Phase 2 does not touch them.</text>
+</svg>
+<figcaption>Phase 2 uses four states. A job stuck after 3 failed attempts keeps its state; the stage just skips it (see <code>attempts</code> below).</figcaption>
+</figure>
+
+<h3>Rules</h3>
+<ul>
+  <li><strong>Allowed:</strong> <code>new → detailed</code>, <code>new → filtered_out</code>, <code>detailed → scored</code>, <code>detailed → filtered_out</code>.</li>
+  <li><strong>Reset on change:</strong> when a job's content changes and its state is <code>new</code>, <code>detailed</code>, <code>filtered_out</code> or <code>scored</code>, it goes back to <code>new</code> (attempts = 0). Jobs in <code>notified</code> or later are not touched; Phase 3 decides about re-alerts.</li>
+  <li><strong>Meaning of <code>detailed</code>:</strong> "has all the data needed for scoring". For Ashby and Lever this needs no fetch, so the step is instant.</li>
+  <li><strong>No new error state.</strong> <code>failed</code> already means "application failed" (Phase 5). A scoring error keeps the state and fills <code>error</code> and <code>attempts</code>.</li>
+</ul>
+
+<h3>Why a migration, and how (SQLite cannot change a CHECK)</h3>
+<p>The current CHECK lists only <code>new, scored, notified, approved, applying, submitted, failed, skipped</code>. Writing <code>filtered_out</code> fails today. SQLite has no "ALTER CONSTRAINT", so migration 003 rebuilds the table:</p>
+<pre><code>-- 003_match_states.sql (Claude writes it; outline only)
+CREATE TABLE applications_new (
+    job_id           INTEGER PRIMARY KEY REFERENCES jobs(id),
+    state            TEXT NOT NULL CHECK (state IN ('new', 'filtered_out', 'detailed',
+                       'scored', 'notified', 'approved', 'applying', 'submitted', 'failed', 'skipped')),
+    state_changed_at TEXT NOT NULL,
+    error            TEXT,
+    reason           TEXT,                      -- why filtered_out, e.g. 'location: US only'
+    attempts         INTEGER NOT NULL DEFAULT 0 -- failed tries since the last success or change
+);
+INSERT INTO applications_new (job_id, state, state_changed_at, error)
+    SELECT job_id, state, state_changed_at, error FROM applications;
+DROP TABLE applications;
+ALTER TABLE applications_new RENAME TO applications;
+CREATE INDEX idx_applications_state ON applications(state);
+-- plus: new jobs columns (content_changed_at, employment_type, offices, raw_json ...)</code></pre>
+<ul class="small">
+  <li><code>Migrate</code> runs each file in one transaction: if any line fails, nothing changes.</li>
+  <li>The usual advice "turn foreign keys off first" is not needed here. No table references <code>applications</code>, and that PRAGMA does nothing inside a transaction anyway.</li>
+  <li>The table is empty today (no Go code writes it yet), so the copy is instant.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="issues">5. The four issues (for you to write)</h2>
+
+<figure>
+<svg class="diagram" viewBox="0 0 760 220" role="img" aria-label="Dependencies between the issues">
+  <defs>
+    <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+  </defs>
+  <rect x="20" y="80" width="160" height="56" rx="10" class="s-grey"/>
+  <text x="100" y="104" class="t t-b" text-anchor="middle" style="fill:var(--muted)">Claude first</text>
+  <text x="100" y="123" class="t t-xs" text-anchor="middle">migration 003 · tests</text>
+
+  <rect x="210" y="80" width="160" height="56" rx="10" class="s-accent"/>
+  <text x="290" y="104" class="t t-b" text-anchor="middle">1 · New and changed</text>
+  <text x="290" y="123" class="t t-xs" text-anchor="middle">size S–M</text>
+
+  <rect x="400" y="80" width="160" height="56" rx="10" class="s-accent"/>
+  <text x="480" y="104" class="t t-b" text-anchor="middle">2 · Pre-filter</text>
+  <text x="480" y="123" class="t t-xs" text-anchor="middle">size M</text>
+
+  <rect x="590" y="30" width="160" height="56" rx="10" class="s-accent"/>
+  <text x="670" y="54" class="t t-b" text-anchor="middle">3 · LLM score</text>
+  <text x="670" y="73" class="t t-xs" text-anchor="middle">size L</text>
+
+  <rect x="590" y="140" width="160" height="56" rx="10" class="s-box"/>
+  <text x="670" y="164" class="t t-b" text-anchor="middle">4 · Detail + strict</text>
+  <text x="670" y="183" class="t t-xs" text-anchor="middle">size M · last</text>
+
+  <line x1="180" y1="108" x2="208" y2="108" class="s-line" marker-end="url(#ah3)"/>
+  <line x1="370" y1="108" x2="398" y2="108" class="s-line" marker-end="url(#ah3)"/>
+  <line x1="560" y1="98" x2="588" y2="66" class="s-line" marker-end="url(#ah3)"/>
+  <line x1="560" y1="118" x2="588" y2="160" class="s-line-dash" marker-end="url(#ah3)"/>
+  <text x="670" y="112" class="t t-xs" text-anchor="middle">3 and 4 are independent</text>
+</svg>
+<figcaption>Solid arrow = must come first. Issue 4 only needs Issue 2; it is last because scoring gives value sooner.</figcaption>
+</figure>
+
+<!-- Issue 1 -->
+<div class="card issue" id="issue1">
+<h3>Issue 1 · Know which jobs are new or changed <span class="tag">S–M · 1–2 sessions</span></h3>
+<p><strong>Why it matters:</strong> matching must not re-check 1,700 jobs every 30 minutes. It needs a work queue: "jobs to look at". The <code>applications</code> table with state <code>new</code> is that queue.</p>
+<div class="grid2">
+  <div class="box"><h4>You learn</h4><ul>
+    <li><strong>Go:</strong> reading values back from a write (<code>RETURNING</code>) with <code>QueryRowContext</code> + <code>Scan</code> inside a transaction you already have.</li>
+    <li><strong>SQL:</strong> in an upsert's update part, a plain column name is the <em>old</em> row and <code>excluded.x</code> is the <em>new</em> value.</li>
+    <li><strong>System design:</strong> a DB table as a work queue; idempotent = running twice gives the same result.</li>
+  </ul></div>
+  <div class="box"><h4>Scope</h4>
+    <p><strong>In:</strong> upsert returns <code>first_seen_at</code> and <code>content_changed_at</code>; insert or reset the <code>applications</code> row in the same transaction; store the new job columns (employment type, offices, raw JSON, if you agree); count new and changed in the run summary.</p>
+    <p><strong>Out:</strong> filtering, scoring, anything with an LLM.</p>
+  </div>
+</div>
+<h4>Acceptance criteria (as tests Claude writes first)</h4>
+<ul>
+  <li>A first-seen job gets an <code>applications</code> row, state <code>new</code>.</li>
+  <li>The same job, unchanged, in the next run: its <code>applications</code> row does not change.</li>
+  <li>Changed content while <code>scored</code>: back to <code>new</code>, attempts 0, error cleared.</li>
+  <li>Changed content while <code>notified</code>: not touched.</li>
+  <li>A delisted job that comes back is not "new" (same row, same first_seen_at).</li>
+  <li>If saving a company fails half way, there is no <code>applications</code> row without its job (rollback).</li>
+</ul>
+<h4>Claude prepares first</h4>
+<ul><li>Migration 003 (states, <code>reason</code>, <code>attempts</code>, <code>jobs.content_changed_at</code>, typed job columns) + store test.</li>
+<li>Failing tests in <code>internal/poller/poller_test.go</code>.</li></ul>
+<h4>Hints (plain English)</h4>
+<ol>
+  <li>In the update part of the upsert, add one column: <code>content_changed_at</code> becomes now <em>only if</em> the old hash differs from the new hash; otherwise it keeps its old value.</li>
+  <li>On insert, set <code>content_changed_at</code> to now as well: a new job also counts as changed.</li>
+  <li>Ask the statement to return <code>first_seen_at</code> and <code>content_changed_at</code>. Switch from "exec" to "query one row" and scan both.</li>
+  <li>If <code>first_seen_at</code> equals now: a new job. Insert an <code>applications</code> row with state <code>new</code>.</li>
+  <li>Else, if <code>content_changed_at</code> equals now: a changed job. Set state back to <code>new</code> (attempts 0, error empty), but only when the current state is one of the four Phase 2 states.</li>
+  <li>Steps 4 and 5 can be one statement: "insert, or on conflict update, where state is one of …".</li>
+</ol>
+<h4>Pitfalls</h4>
+<ul>
+  <li><code>RETURNING</code> shows the row <em>after</em> the change. You cannot read the old hash from it; that is why the extra column exists.</li>
+  <li>A statement with <code>RETURNING</code> run with "exec" never reads its rows. Use "query one row".</li>
+  <li>"Equals now" works only because every row in a run gets the exact same <code>now</code> string. Keep it that way.</li>
+  <li>A job description with a changing date in it changes the hash on every poll → endless re-scoring. Watch the "changed" count; the daily cap (Issue 3) is the safety net.</li>
+</ul>
+</div>
+
+<!-- Issue 2 -->
+<div class="card issue" id="issue2">
+<h3>Issue 2 · Loose pre-filter with logged reasons <span class="tag">M · 2 sessions</span></h3>
+<p><strong>Why it matters:</strong> it cuts ~1,700 jobs down to the few hundred worth paying for, with no network and no cost. Drops are stored, not deleted, so a wrong rule can be fixed and re-run later.</p>
+<div class="grid2">
+  <div class="box"><h4>You learn</h4><ul>
+    <li><strong>Go:</strong> pure functions + table-driven tests; the <code>strings</code> package; config structs read from YAML.</li>
+    <li><strong>System design:</strong> keep the <em>decision</em> (pure function, no DB) apart from the <em>effect</em> (DB write). The decision is then easy to test with 30 cases.</li>
+    <li><strong>Matching:</strong> loose vs strict, and why the cost of a mistake decides it.</li>
+  </ul></div>
+  <div class="box"><h4>Scope</h4>
+    <p><strong>In:</strong> package <code>internal/match</code>; a decide function (job → keep or drop + reason); word lists in <code>config.yaml</code>; the stage loop (state <code>new</code> → <code>filtered_out</code> or <code>detailed</code>); one log line per drop; summary line; call it from <code>poll</code> after <code>poller.Run</code>.</p>
+    <p><strong>Out:</strong> detail fetch, LLM, a web UI to tune rules.</p>
+  </div>
+</div>
+<h4>Acceptance criteria</h4>
+<ul>
+  <li>Table tests pass, built from real titles and locations in your DB: <code>Contract</code> kept; empty location kept; "Remote" kept; "EMEA" kept; "Amsterdam, Netherlands" kept; "Remote - US" dropped; "San Francisco, CA" dropped; "Recruiter" dropped; hidden jobs treated like any other.</li>
+  <li>Stage test (temp DB): states and reasons are written; a second run does nothing.</li>
+  <li>Log shows <code>match: prefilter drop job=… title=… reason=…</code>.</li>
+</ul>
+<h4>Claude prepares first</h4>
+<ul><li>A query that lists every distinct location and title in your DB with counts, so the word lists come from real data.</li>
+<li>Default word lists in <code>config.yaml</code> (commented, like the poll keys); failing table tests; stage test fixture.</li></ul>
+<h4>Hints (plain English)</h4>
+<ol>
+  <li>Write the decide function first, with no DB. Input: title, location, offices, employment type. Output: keep or drop, plus a short reason.</li>
+  <li>Check in this order: employment type (drop only types on the drop list; <code>Contract</code> is never on it), then title deny words, then location.</li>
+  <li>Location: lower-case it. If it names any keep word (an EU country or city, "europe", "emea", plain "remote") → keep. If it names only deny words ("united states", US state codes, "remote - us") → drop with reason <code>location: &lt;word&gt;</code>. Nothing matched → keep.</li>
+  <li>The stage: load jobs in state <code>new</code> (join jobs and companies), decide each, update its row.</li>
+  <li>For now, "keep" means go to <code>detailed</code>. Issue 4 later puts the Greenhouse fetch in between.</li>
+  <li>End with one summary line: checked, dropped (top 3 reasons), kept.</li>
+</ol>
+<h4>Pitfalls</h4>
+<ul>
+  <li>Substring traps: "us" is inside "Russia" and "business"; "CA" is California or Canada. Match whole words.</li>
+  <li>"London; New York" has one good location → keep.</li>
+  <li>Never drop because data is missing.</li>
+</ul>
+</div>
+
+<!-- Issue 3 -->
+<div class="card issue" id="issue3">
+<h3>Issue 3 · Score with the LLM <span class="tag">L · 3–4 sessions</span> <span class="tag grey">can split: 3a stage with a fake, 3b real API</span></h3>
+<p><strong>Why it matters:</strong> this is the main value of Phase 2: a ranked list with reasons you can check.</p>
+<div class="grid2">
+  <div class="box"><h4>You learn</h4><ul>
+    <li><strong>Agentic AI:</strong> structured output with a JSON Schema; prompt caching; prompt versioning; checking the model's output (quotes must really be in the text); cost control.</li>
+    <li><strong>Go:</strong> a small interface so tests use a fake; <code>context</code> deadlines; <code>encoding/json</code>; reuse your worker pool.</li>
+    <li><strong>System design:</strong> failure isolation (a failure never changes a decision); budgets as a guard against unknown bugs; systemic vs per-job errors.</li>
+  </ul></div>
+  <div class="box"><h4>Scope</h4>
+    <p><strong>In:</strong> a scorer interface (job in → result + token usage out); the Anthropic implementation; the stage (pick, cap, validate, save, retry rule); token counts in the summary.</p>
+    <p><strong>Out:</strong> company info, Telegram, a re-score command, the Batch API.</p>
+  </div>
+</div>
+<h4>Acceptance criteria</h4>
+<ul>
+  <li>Fake scorer, success → one <code>scores</code> row, state <code>scored</code>, in one transaction.</li>
+  <li>Fake scorer, error → state stays <code>detailed</code>, attempts 1, error saved. After 3 attempts the job is skipped.</li>
+  <li>A score outside 0–10, or JSON that does not parse → treated as an error.</li>
+  <li>A quote not found in the job text is removed and counted in the log.</li>
+  <li>Per-poll cap and per-day cap respected.</li>
+  <li>A "bad request" error (HTTP 400) stops the stage after the first job, since every job would fail the same way.</li>
+  <li>One live test against the real API, run only when you set an env var (costs a few cents).</li>
+</ul>
+<h4>Claude prepares first</h4>
+<ul>
+  <li>Prompt draft <code>score_v1</code> (embedded in the binary) and the JSON Schema (<a href="#llm">see below</a>).</li>
+  <li>A <code>profile/profile.md</code> template (git-ignored) for you to fill: what you want, what you have done.</li>
+  <li>Migration 004: <code>scores.result_json</code>, <code>input_tokens</code>, <code>cached_tokens</code>, <code>output_tokens</code>.</li>
+  <li>A fake scorer, a recorded API reply as a fixture, failing stage tests.</li>
+</ul>
+<h4>Hints (plain English)</h4>
+<ol>
+  <li>Define the interface first: "given a job, return a result or an error". The stage only knows this interface.</li>
+  <li>Count today's scores. Allowed this poll = the smaller of the per-poll cap and what is left of the daily cap.</li>
+  <li>Load that many <code>detailed</code> jobs, newest first, skipping attempts ≥ 3. (Newest first: fresh jobs get scored fast; the backlog drains over a few polls.)</li>
+  <li>Run 2 workers, like the poller. Each call gets its own deadline.</li>
+  <li>On error: save the error, attempts + 1, keep the state. If it is a 400, stop the stage.</li>
+  <li>On success: check each score is 0–10; remove quotes that are not in the text; compute <code>overall</code> in Go from weights in config; then one transaction: insert the scores row, set state <code>scored</code>.</li>
+  <li>Anthropic side: system prompt = instructions + profile, marked for caching. User message = company, title, location, employment type, hidden flag, job text. Output format = the schema. Check the stop reason (<code>refusal</code>, <code>max_tokens</code>) before parsing.</li>
+</ol>
+<h4>Pitfalls</h4>
+<ul>
+  <li>Claude Opus 5.5 cannot turn thinking off. Control cost with <code>effort: low</code> (its default is <code>medium</code>, so set it).</li>
+  <li>Forcing a tool call (<code>tool_choice</code> any/tool) returns a 400 on Opus 5.5. Use the output format, not a fake tool.</li>
+  <li>The schema cannot say "minimum 0, maximum 10". Check the range in Go.</li>
+  <li>Anything that changes per job (job text, time) must come after the cached part, or caching silently stops.</li>
+  <li>The SDK already retries 429 and 5xx errors twice. Do not add a second retry loop on top.</li>
+  <li>The API key comes from an environment variable on the VM. Never put it in <code>config.yaml</code>: that file is committed.</li>
+</ul>
+</div>
+
+<!-- Issue 4 -->
+<div class="card issue" id="issue4">
+<h3>Issue 4 · Greenhouse detail fetch + strict filter <span class="tag">M · 2 sessions</span></h3>
+<p><strong>Why it matters:</strong> Greenhouse application questions ("Are you a U.S. citizen…") reveal US-only jobs that the list hides. Catching them saves LLM calls and wrong alerts.</p>
+<div class="grid2">
+  <div class="box"><h4>You learn</h4><ul>
+    <li><strong>Go:</strong> an <em>optional</em> interface checked with a type assertion: only Greenhouse implements "fetch details", Ashby and Lever don't need to.</li>
+    <li><strong>System design:</strong> fetch once per job, not per poll; the same failure rule for a second network step.</li>
+  </ul></div>
+  <div class="box"><h4>Scope</h4>
+    <p><strong>In:</strong> the optional interface in <code>internal/source</code>; Greenhouse single-job fetch (<code>?questions=true&amp;pay_transparency=true</code>); store detail JSON + time; strict rules; pass a short question summary to the LLM.</p>
+    <p><strong>Out:</strong> Lever and Ashby (their list has everything); using the questions to apply (Phase 5).</p>
+  </div>
+</div>
+<h4>Acceptance criteria</h4>
+<ul>
+  <li>Fixture with a citizenship question → <code>filtered_out</code>, reason <code>strict: US citizenship question</code>.</li>
+  <li>Fixture with only a sponsorship question → kept (many EU jobs ask this).</li>
+  <li>Server error → state stays <code>new</code>, attempts + 1.</li>
+  <li>A job is fetched once: a second poll makes no request (test server counts requests).</li>
+</ul>
+<h4>Claude prepares first</h4>
+<ul><li>2–3 recorded Greenhouse detail replies as fixtures; migration 005 (<code>detail_json</code>, <code>detail_fetched_at</code>); failing tests with a test HTTP server.</li></ul>
+<h4>Hints (plain English)</h4>
+<ol>
+  <li>Add a second, small interface in <code>source</code> with one method: fetch one job's details.</li>
+  <li>After a pre-filter "keep": ask whether this job's source also has that method (type assertion). No → straight to <code>detailed</code>.</li>
+  <li>Yes, and no details saved yet → fetch with its own deadline. Error → stays <code>new</code>, attempts + 1. Success → save details and the time.</li>
+  <li>Strict filter: look for citizenship or security-clearance phrases in the questions. Found → <code>filtered_out</code> with reason. Otherwise → <code>detailed</code>.</li>
+</ol>
+<h4>Pitfalls</h4>
+<ul>
+  <li>Sponsorship question ≠ US-only. Stay loose; let the LLM see the rest as a red flag.</li>
+  <li>Fetch details only for pre-filter survivors, at most 2 at a time, to avoid 429.</li>
+  <li>When content changes, clear <code>detail_fetched_at</code> so the questions are fetched again.</li>
+</ul>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="swimlane">6. Who does what</h2>
+<p>Same rhythm for every issue: Claude writes the migration and failing tests → you make them pass → Claude reviews with <code>go vet</code> and <code>go test</code>, then lists must-fix / should-fix / style.</p>
+
+<figure>
+<svg class="diagram" viewBox="0 0 880 270" role="img" aria-label="Swimlane of owner and Claude per issue">
+  <defs>
+    <marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker>
+  </defs>
+  <rect x="80" y="40" width="795" height="90" rx="8" class="s-lane"/>
+  <rect x="80" y="150" width="795" height="90" rx="8" class="s-lane"/>
+  <text x="12" y="90" class="t t-b">Claude</text>
+  <text x="12" y="200" class="t t-b">You</text>
+
+  <!-- column headers -->
+  <text x="185" y="28" class="t t-b" text-anchor="middle">Issue 1</text>
+  <text x="382" y="28" class="t t-b" text-anchor="middle">Issue 2</text>
+  <text x="579" y="28" class="t t-b" text-anchor="middle">Issue 3</text>
+  <text x="776" y="28" class="t t-b" text-anchor="middle">Issue 4</text>
+
+  <!-- col 1 x0=90 -->
+  <rect x="94" y="55" width="86" height="60" rx="6" class="s-box"/>
+  <text x="137" y="81" class="t t-xs" text-anchor="middle">migration 003</text>
+  <text x="137" y="96" class="t t-xs" text-anchor="middle">failing tests</text>
+  <rect x="190" y="55" width="86" height="60" rx="6" class="s-ok"/>
+  <text x="233" y="81" class="t t-xs" text-anchor="middle">review</text>
+  <text x="233" y="96" class="t t-xs" text-anchor="middle">vet + test</text>
+  <rect x="115" y="165" width="140" height="60" rx="6" class="s-accent"/>
+  <text x="185" y="191" class="t t-xs" text-anchor="middle">upsert RETURNING</text>
+  <text x="185" y="206" class="t t-xs" text-anchor="middle">mark new / changed</text>
+  <line x1="137" y1="115" x2="150" y2="163" class="s-line" marker-end="url(#ah4)"/>
+  <line x1="220" y1="165" x2="233" y2="117" class="s-line" marker-end="url(#ah4)"/>
+
+  <!-- col 2 x0=287 -->
+  <rect x="291" y="55" width="86" height="60" rx="6" class="s-box"/>
+  <text x="334" y="81" class="t t-xs" text-anchor="middle">word lists</text>
+  <text x="334" y="96" class="t t-xs" text-anchor="middle">table tests</text>
+  <rect x="387" y="55" width="86" height="60" rx="6" class="s-ok"/>
+  <text x="430" y="81" class="t t-xs" text-anchor="middle">review</text>
+  <text x="430" y="96" class="t t-xs" text-anchor="middle">vet + test</text>
+  <rect x="312" y="165" width="140" height="60" rx="6" class="s-accent"/>
+  <text x="382" y="191" class="t t-xs" text-anchor="middle">decide function</text>
+  <text x="382" y="206" class="t t-xs" text-anchor="middle">+ stage loop, logs</text>
+  <line x1="334" y1="115" x2="347" y2="163" class="s-line" marker-end="url(#ah4)"/>
+  <line x1="417" y1="165" x2="430" y2="117" class="s-line" marker-end="url(#ah4)"/>
+
+  <!-- col 3 x0=484 -->
+  <rect x="488" y="55" width="86" height="60" rx="6" class="s-box"/>
+  <text x="531" y="74" class="t t-xs" text-anchor="middle">prompt, schema</text>
+  <text x="531" y="89" class="t t-xs" text-anchor="middle">fake scorer</text>
+  <text x="531" y="104" class="t t-xs" text-anchor="middle">migration 004</text>
+  <rect x="584" y="55" width="86" height="60" rx="6" class="s-ok"/>
+  <text x="627" y="81" class="t t-xs" text-anchor="middle">review</text>
+  <text x="627" y="96" class="t t-xs" text-anchor="middle">vet + test</text>
+  <rect x="509" y="165" width="140" height="60" rx="6" class="s-accent"/>
+  <text x="579" y="191" class="t t-xs" text-anchor="middle">scorer + stage</text>
+  <text x="579" y="206" class="t t-xs" text-anchor="middle">caps, retry rule</text>
+  <line x1="531" y1="115" x2="544" y2="163" class="s-line" marker-end="url(#ah4)"/>
+  <line x1="614" y1="165" x2="627" y2="117" class="s-line" marker-end="url(#ah4)"/>
+
+  <!-- col 4 x0=681 -->
+  <rect x="685" y="55" width="86" height="60" rx="6" class="s-box"/>
+  <text x="728" y="74" class="t t-xs" text-anchor="middle">GH fixtures</text>
+  <text x="728" y="89" class="t t-xs" text-anchor="middle">failing tests</text>
+  <text x="728" y="104" class="t t-xs" text-anchor="middle">migration 005</text>
+  <rect x="781" y="55" width="86" height="60" rx="6" class="s-ok"/>
+  <text x="824" y="81" class="t t-xs" text-anchor="middle">review</text>
+  <text x="824" y="96" class="t t-xs" text-anchor="middle">vet + test</text>
+  <rect x="706" y="165" width="140" height="60" rx="6" class="s-accent"/>
+  <text x="776" y="191" class="t t-xs" text-anchor="middle">detail interface</text>
+  <text x="776" y="206" class="t t-xs" text-anchor="middle">+ strict filter</text>
+  <line x1="728" y1="115" x2="741" y2="163" class="s-line" marker-end="url(#ah4)"/>
+  <line x1="811" y1="165" x2="824" y2="117" class="s-line" marker-end="url(#ah4)"/>
+
+  <text x="80" y="260" class="t t-xs">Time runs left to right. Each issue ends with a deploy to the VM (Claude may deploy; you approve).</text>
+</svg>
+<figcaption>Blue = core code you write. Grey = Claude's preparation. Green = Claude's review.</figcaption>
+</figure>
+<p class="small">Also Claude's, outside the issues: the Lever client (in progress), deploys, the prompt text, and, if you ask, the thin Anthropic SDK adapter (see open question 6).</p>
+
+<!-- ============================================================ -->
+<h2 id="decisions">7. Design decisions</h2>
+<div class="tablewrap">
+<table>
+<tr><th>Decision</th><th>Recommendation</th><th>Trade-off</th></tr>
+<tr><td>Where matching runs</td><td>A separate stage after <code>poller.Run</code>, reading <code>applications</code> from the DB.</td><td>One extra query. Gains: retries for free, a backlog that drains, each part testable alone. Inline in the poller workers would lose all three.</td></tr>
+<tr><td>How to find new / changed jobs</td><td><code>RETURNING first_seen_at, content_changed_at</code>; equal to now → new / changed.</td><td>Needs one new column. A "select before upsert" works too but costs a query per job.</td></tr>
+<tr><td>Re-score when content changes?</td><td>Yes, for states up to <code>scored</code>. Later states untouched.</td><td>Costs one LLM call per change. Hash flapping is caught by the daily cap.</td></tr>
+<tr><td>Filter rules: code or config</td><td>Logic in Go; word lists in <code>config.yaml</code>.</td><td>Tune on the VM without a rebuild. All-in-code is simpler but needs a deploy per word. A rule language is overkill.</td></tr>
+<tr><td>Pre-filter style</td><td>Deny lists; unknown → keep.</td><td>More jobs reach the LLM (cost) but none is lost by mistake.</td></tr>
+<tr><td>New states</td><td>Add <code>filtered_out</code>, <code>detailed</code> by rebuilding the table (migration 003). Add <code>reason</code>, <code>attempts</code>.</td><td>Rebuild is a few lines of SQL and safe in one transaction.</td></tr>
+<tr><td>Who computes <code>overall</code></td><td>Go, from category scores × weights in config. "Not eligible" location caps it at 3.</td><td>Change weights without paying to re-score. The LLM is not asked to do arithmetic.</td></tr>
+<tr><td>Prompt versioning</td><td><code>prompt_version = "score-v1-" + first 8 hex of sha256(profile)</code>.</td><td>Editing your profile changes the version automatically. Old rows stay; a re-score command can come later.</td></tr>
+<tr><td>company_info (30-day cache)</td><td>Later (Phase 3 or 6). Phase 2 sends the company name only.</td><td>Scores ignore company stage/size for now. Keeps Phase 2 small; needs a data source (web search) we have not chosen.</td></tr>
+<tr><td>LLM failure</td><td>State unchanged, error + attempts saved, retried next poll; skipped after 3. A 400 stops the stage.</td><td>Same spirit as the delisting rule: a failure never changes a decision.</td></tr>
+<tr><td>Limits</td><td>2 workers; 120 s per call; SDK retries 2× (default); stage deadline 10 min; cap 25 per poll and 150 per day. Set a spend limit in the Anthropic Console as a last guard (you set it).</td><td>Backlog of ~300 takes ~12 polls (~6 h) at 25 per poll. Raise the cap once for the first run if you want it faster.</td></tr>
+<tr><td>Batch API (50% cheaper)</td><td>Not in Phase 2.</td><td>Results can take hours; <code>poll</code> exits after each run, so it would need to pick results up next poll. Maybe for a one-time backlog.</td></tr>
+<tr><td>Raw API JSON</td><td>Store it (<code>jobs.raw_json</code>, ~10 KB × 1,700 ≈ 17 MB) next to typed columns.</td><td>No field is ever lost (fits "keep all ATS fields"). Typed columns stay for filters and queries.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="llm">8. LLM: model, cost, schema</h2>
+
+<h3>Model</h3>
+<p><strong>Recommendation:</strong> <code>claude-opus-5-5</code> (the current default Claude model) with <code>effort: low</code>, non-streaming, <code>max_tokens</code> ~16000. Model name and effort live in <code>config.yaml</code>, so switching later is one line. This is your call; the table shows what cheaper models would cost.</p>
+<ul>
+  <li>Called with the Anthropic Go SDK. Current module path: <code>github.com/anthropics/anthropic-sdk-go/v2</code>.</li>
+  <li>Structured output through <code>output_config.format</code> (a JSON Schema). Every object needs <code>additionalProperties: false</code>.</li>
+  <li>Prompt caching: system prompt (instructions + profile) marked with <code>cache_control</code>. Minimum cacheable size on Opus 5.5 is 512 tokens; ours is ~2,500. The 5-minute cache lives long enough for one poll's burst of calls.</li>
+  <li>Refusal fallback: enable the server-side fallback (<code>fallbacks: "default"</code>, beta <code>server-side-fallback-2026-07-01</code>) so a rare safety decline is re-served by another model in the same call. Still check <code>stop_reason</code>.</li>
+</ul>
+
+<h3>Cost estimate</h3>
+<p class="small">Assumptions (guesses until we measure): per scored job ~3,000 uncached input tokens (job text + facts), ~2,500 cached tokens (instructions + profile), ~1,500 output tokens (thinking + JSON). ~20 jobs pass the filter per day (out of maybe 40–80 new). Prices are Anthropic list prices per million tokens.</p>
+<div class="tablewrap">
+<table>
+<tr><th>Model</th><th>Input / output / cache read</th><th>Per job</th><th>Per month (~600 jobs)</th><th>First backlog (~300 jobs)</th></tr>
+<tr><td><strong>Opus 5.5</strong> (recommended)</td><td>$4 / $20 / $0.20</td><td>~$0.043</td><td>~$26</td><td>~$13 once</td></tr>
+<tr><td>Sonnet 5.5</td><td>$2 / $10 / $0.10</td><td>~$0.021</td><td>~$13</td><td>~$6 once</td></tr>
+<tr><td>Haiku 5.5</td><td>$0.10 / $0.50 / –</td><td>~$0.0013</td><td>~$0.80</td><td>~$0.40 once</td></tr>
+</table>
+</div>
+<p class="small">Per poll: usually 0–3 jobs, so a few cents. Worst case with the caps: 150 jobs/day × $0.043 ≈ $6.50/day on Opus 5.5. Formula: <code>(uncached × in + cached × cache_read + output × out) / 1,000,000</code>. The summary line logs real token counts, so after a week we replace the guesses with numbers.</p>
+<p class="small">A fair test before switching to a cheaper model: score the same 30 jobs (ones you liked and disliked) with both and compare the ranking.</p>
+
+<h3>Proposed output schema</h3>
+<p>The LLM returns <em>categories</em>, not <code>overall</code>. Go computes <code>overall</code>.</p>
+<pre><code>{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"],
+  "properties": {
+    "categories": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tech_fit", "role_fit", "seniority_fit", "location_fit"],
+      "properties": {
+        "tech_fit":      { "$ref": "#/$defs/category" },   // GPU, HPC, InfiniBand, NCCL, K8s, Slurm ...
+        "role_fit":      { "$ref": "#/$defs/category" },   // infra engineer vs research vs sales engineer
+        "seniority_fit": { "$ref": "#/$defs/category" },
+        "location_fit":  { "$ref": "#/$defs/category" }    // can he work there (target countries / remote)
+      }
+    },
+    "red_flags": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["flag", "evidence"],
+        "properties": { "flag": { "type": "string" }, "evidence": { "type": "string" } }
+      }
+    },
+    "location_verdict": { "type": "string", "enum": ["eligible", "unclear", "not_eligible"] },
+    "employment_type":  { "type": "string", "enum": ["full_time", "contract", "intern", "part_time", "unknown"] },
+    "salary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "source"],
+      "properties": {
+        "text":   { "anyOf": [ { "type": "string" }, { "type": "null" } ] },
+        "source": { "type": "string", "enum": ["job_text", "none"] }
+      }
+    },
+    "summary": { "type": "string", "description": "1-2 lines for the alert" }
+  },
+  "$defs": {
+    "category": {
+      "type": "object", "additionalProperties": false,
+      "required": ["score", "evidence", "reason"],
+      "properties": {
+        "score":    { "type": "integer", "description": "0 to 10 (range checked in Go)" },
+        "evidence": { "type": "array", "items": { "type": "string" },
+                      "description": "exact quotes from the job text" },
+        "reason":   { "type": "string" }
+      }
+    }
+  }
+}</code></pre>
+<p class="small">The <code>//</code> comments are for this page only; the real schema file has none. Default weights (config): tech 0.40, role 0.25, seniority 0.20, location 0.15.</p>
+<p class="small">Where it is stored: <code>scores.categories</code> = the categories object; <code>reasoning</code> = summary; <code>salary_estimate</code> = salary.text; <code>result_json</code> = the whole reply; plus model, prompt_version, token counts.</p>
+
+<!-- ============================================================ -->
+<h2 id="example">9. Example: one job, end to end</h2>
+<p class="small">A made-up company and job, shaped like the real Ashby data.</p>
+
+<figure>
+<div class="flow">
+  <div class="step">
+    <span class="tag grey">poller · upsert</span>
+    <div class="kv" style="margin-top:6px">
+      <span>Company</span><span>ExampleCloud (Ashby)</span>
+      <span>Title</span><span>Senior Infrastructure Engineer, GPU Clusters</span>
+      <span>Location</span><span>Amsterdam, Netherlands</span>
+      <span>Employment type</span><span>FullTime</span>
+      <span>Result</span><span>first_seen_at = now → <code>applications</code> row, state <code>new</code></span>
+    </div>
+  </div>
+  <div class="arrow">↓</div>
+  <div class="step">
+    <span class="tag">match · pre-filter</span> same poll, four jobs from this company:
+<pre><code>match: prefilter keep job=4812 title="Senior Infrastructure Engineer, GPU Clusters" reason="location: netherlands"
+match: prefilter drop job=4813 title="Account Executive, Enterprise" reason="title: account executive"
+match: prefilter drop job=4814 title="Site Reliability Engineer" reason="location: remote - us"
+match: prefilter keep job=4815 title="HPC Engineer (Contract)" reason="type: contract kept; location: remote"
+match: prefilter checked=4 dropped=2 kept=2</code></pre>
+    <span class="small">Job 4812: Ashby → no detail fetch → state <code>detailed</code>.</span>
+  </div>
+  <div class="arrow">↓</div>
+  <div class="step">
+    <span class="tag ok">match · LLM score</span> reply for job 4812 (shortened):
+<pre><code>{
+  "categories": {
+    "tech_fit":      { "score": 9, "evidence": ["operate multi-thousand GPU clusters",
+                       "InfiniBand fabric and NCCL performance tuning"],
+                       "reason": "Core overlap: GPU clusters, InfiniBand, NCCL." },
+    "role_fit":      { "score": 9, "evidence": ["own the reliability of our training clusters"],
+                       "reason": "Hands-on infra role, not research." },
+    "seniority_fit": { "score": 7, "evidence": ["5+ years in infrastructure engineering"],
+                       "reason": "Senior level; no lead duties asked." },
+    "location_fit":  { "score": 10, "evidence": ["based in our Amsterdam office"],
+                       "reason": "EU office in a target country." }
+  },
+  "red_flags": [],
+  "location_verdict": "eligible",
+  "employment_type": "full_time",
+  "salary": { "text": null, "source": "none" },
+  "summary": "GPU cluster infra role in Amsterdam: InfiniBand + NCCL tuning, strong match."
+}</code></pre>
+  </div>
+  <div class="arrow">↓</div>
+  <div class="step">
+    <span class="tag ok">match · save</span>
+    <div class="kv" style="margin-top:6px">
+      <span>Quotes check</span><span>4 of 4 found in the job text</span>
+      <span>overall</span><span>0.40×9 + 0.25×9 + 0.20×7 + 0.15×10 = <strong>8.8</strong></span>
+      <span>scores row</span><span>model <code>claude-opus-5-5</code>, prompt_version <code>score-v1-3fa2c9e1</code>, tokens in 5,412 (2,488 cached) / out 1,301</span>
+      <span>applications</span><span>state <code>detailed → scored</code></span>
+      <span>Log</span><span><code>match: scored=1 failed=0 skipped=0 tokens_in=5412 tokens_out=1301</code></span>
+    </div>
+  </div>
+</div>
+<figcaption>Job 4815 (contract) goes the same way. Jobs 4813 and 4814 stay in the DB as <code>filtered_out</code> with their reasons, so a later rule change can re-check them.</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="questions">10. Open questions for you</h2>
+<ol>
+  <li><strong>Interns:</strong> drop them in the pre-filter, or keep them? (Contracts are always kept.)</li>
+  <li><strong>Backlog:</strong> score the ~1,700 jobs already in the DB (≈300 after the filter, ≈$13 once on Opus 5.5), or only jobs that appear from now on?</li>
+  <li><strong>Model:</strong> Opus 5.5 (≈$26/month), Sonnet 5.5 (≈$13), or Haiku 5.5 (≈$1)?</li>
+  <li><strong>Job data:</strong> add <code>EmploymentType</code> to <code>source.Job</code> (Lever <code>commitment</code>, Ashby <code>employmentType</code>), and store raw JSON as well? (Both recommended.)</li>
+  <li><strong>Categories and weights:</strong> are tech / role / seniority / location the right four? Anything missing, for example "growth" or "company stage"?</li>
+  <li><strong>Anthropic adapter:</strong> do you write the SDK call yourself (good agentic-AI practice), or should Claude write that thin adapter while you write the stage?</li>
+  <li><strong>Strict filter:</strong> drop on a US-citizenship question, or only flag it for the LLM?</li>
+  <li><strong>Filter word lists:</strong> fine in the committed <code>config.yaml</code>, or private in the git-ignored <code>profile/</code>?</li>
+</ol>
+
+<p class="small" style="margin-top:32px">Sources: docs/design.md (matching draft, 2026-11-28), docs/todo.md, internal/store/migrations, internal/poller, internal/source, and Claude API reference (models, pricing, structured output, caching) as of 2026-11.</p>
+</div>
+<a class="top-link" href="#top">↑ Contents</a>
+</body>
+</html>
