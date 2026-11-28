@@ -80,6 +80,9 @@ func TestAshbyFetch_ParsesJobs(t *testing.T) {
 	if j.PostedAt != "2026-11-05T06:04:14.588+00:00" {
 		t.Errorf("PostedAt = %q", j.PostedAt)
 	}
+	if j.EmploymentType != "FullTime" {
+		t.Errorf("EmploymentType = %q, want Ashby's employmentType as sent", j.EmploymentType)
+	}
 
 	r := jobs[1]
 	// Remote job: "Remote" is already in the location name, so not added again.

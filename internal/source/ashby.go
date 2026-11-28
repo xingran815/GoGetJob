@@ -37,8 +37,9 @@ type ashbyJob struct {
 	SecondaryLocations []ashbyLocation `json:"secondaryLocations"`
 	PublishedAt        string          `json:"publishedAt"`
 	IsListed           bool            `json:"isListed"`
-	IsRemote           bool            `json:"isRemote"`      // true for Hybrid too; kept for analysis
-	WorkplaceType      string          `json:"workplaceType"` // "OnSite", "Hybrid", "Remote", or "" (missing)
+	IsRemote           bool            `json:"isRemote"`       // true for Hybrid too; kept for analysis
+	WorkplaceType      string          `json:"workplaceType"`  // "OnSite", "Hybrid", "Remote", or "" (missing)
+	EmploymentType     string          `json:"employmentType"` // "FullTime", "PartTime", "Contract", "Intern", ...
 	JobURL             string          `json:"jobUrl"`
 	DescriptionHTML    string          `json:"descriptionHtml"`
 	DescriptionPlain   string          `json:"descriptionPlain"`
@@ -173,6 +174,8 @@ func (aj ashbyJob) toJob() Job {
 		Description: desc,
 		PostedAt:    aj.PublishedAt,
 		Hidden:      !aj.IsListed,
+
+		EmploymentType: strings.TrimSpace(aj.EmploymentType),
 	}
 }
 
