@@ -48,6 +48,63 @@ type Source interface {
 }
 ```
 
+## Matching pipeline (Phase 2, draft)
+
+Agreed 2026-11-28. Each poll narrows ~1,700 jobs down to the few worth an
+LLM call; extra requests go only to jobs that survive the cheap filter.
+
+```
+1. board list fetch        all jobs, one request per company (exists today)
+        │
+2. loose pre-filter        location, title, employment type
+        │                  no network, no LLM; logs why a job is dropped
+        │
+3. single-job fetch        survivors only, once per new or changed job
+        │                  Greenhouse only (Ashby's list already has everything)
+        │
+4. strict filters + score  may use the detail data; then the LLM
+        │
+5. Telegram alert          Phase 3
+```
+
+Rules:
+
+- **Pre-filter is loose.** A wrongly dropped job is lost for good; a wrongly
+  kept one costs one request and one LLM call. Every drop is logged with
+  its reason (e.g. `location: US only`) so the filter can be tuned.
+- **Contracts are kept.** Ashby `employmentType` is `FullTime`, `Contract`
+  or `Intern`; the pre-filter never drops `Contract`.
+- **Detail fetch once per job, not per poll.** Fetch only when a job is new
+  or changed (`content_hash` or Greenhouse `updated_at` moved), and record
+  that it was fetched. Fits the `applications` state machine, e.g.
+  `new → filtered_out` or `new → detailed → scored`.
+- **A failed detail fetch loses nothing.** The job stays waiting and is
+  retried next poll, like the delisting rule: a failure never changes a
+  decision.
+
+What the single-job endpoint adds (Greenhouse,
+`/v1/boards/{slug}/jobs/{id}?questions=true&pay_transparency=true`):
+
+- `questions`: the application form. Eligibility questions ("Are you a
+  U.S. citizen or lawful permanent resident…", "Will you require
+  sponsorship?") hint that a job is US-only — useful for step 4, and
+  later for the apply agent (Phase 5).
+- `pay_input_ranges`: empty in 28 of 28 sampled jobs; salaries appear in
+  the description text instead (517 Greenhouse jobs), left to the LLM.
+
+Fields worth adding to the list fetch (survey 2026-11-28):
+
+| Field | Source | Coverage | Use |
+|---|---|---|---|
+| `employmentType` | Ashby | all jobs | pre-filter (keep `Contract`; `Intern` undecided) |
+| `offices[].location` | Greenhouse | all jobs | country for the location filter |
+| `metadata` "Career Page - Remote/Local" | Greenhouse (DigitalOcean) | 121/121 | only remote signal on Greenhouse |
+| `compensation` (`?includeCompensation=true`) | Ashby | 121/731 | salary min/max for scoring |
+| `updated_at` | Greenhouse | all jobs | detect changes (rule above) |
+
+Open: store each job's raw API JSON in one column (~10 KB per job) so no
+field is ever lost, instead of picking fields one by one.
+
 ## Layout
 
 ```
