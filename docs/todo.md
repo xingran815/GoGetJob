@@ -61,3 +61,12 @@ Possible fixes, depending on what we find:
 - Fewer workers per ATS, or a short pause between requests to one ATS.
 - Counting rate-limited runs per company (rejected for now: needs a new
   column, and `last_success_at` already gives the signal).
+
+## Smaller items
+
+- **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
+  (404) tells which one it is not.
+- **Nightly DB backup** on the VM.
+- **`PostedAt` is a string** for now; may switch to `time.Time`.
+- **Ashby location quirk** (harmless): the country is appended when the name
+  lacks it, so `San Francisco, CA - US` becomes `San Francisco, CA - US, USA`.
