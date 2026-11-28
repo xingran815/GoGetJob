@@ -14,6 +14,10 @@ type Job struct {
 	Description string
 	PostedAt    string
 	Hidden      bool // Ashby has non-public jobs; zero value = shown on the board
+	// EmploymentType is the ATS's own value, as sent: Lever "Full-time",
+	// "Internship"...; Ashby "FullTime", "Contract"... "" = unknown
+	// (Greenhouse's job list has none).
+	EmploymentType string
 }
 
 // Source is one ATS's public job board API.

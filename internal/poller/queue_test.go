@@ -229,7 +229,8 @@ func TestQueue_FailedSaveLeavesNoRows(t *testing.T) {
 }
 
 // Fields the fetchers already return are stored: departments and offices
-// as JSON arrays, posted_at as the ATS sends it. No departments → '[]'.
+// as JSON arrays, posted_at and employment_type as the ATS sends them.
+// No departments → '[]'; no employment type → NULL (unknown).
 func TestQueue_StoresJobFields(t *testing.T) {
 	db := newTestDB(t)
 	acme := addCompany(t, db, "acme", "greenhouse", true)
@@ -238,25 +239,30 @@ func TestQueue_StoresJobFields(t *testing.T) {
 	j.Departments = []string{"Engineering", "Infra"}
 	j.Offices = []string{"Munich, Germany"}
 	j.PostedAt = "2026-11-01T09:00:00Z"
+	j.EmploymentType = "Contract"
 	src.set("acme", j, job("2", "No departments"))
 
 	run(t, db, src, t1)
 
-	get := func(id string) (depts, offices, posted sql.NullString) {
+	get := func(id string) (depts, offices, posted, empType sql.NullString) {
 		t.Helper()
-		if err := db.QueryRow(`SELECT departments, offices, posted_at FROM jobs WHERE company_id = ? AND source_job_id = ?`,
-			acme, id).Scan(&depts, &offices, &posted); err != nil {
+		if err := db.QueryRow(`SELECT departments, offices, posted_at, employment_type FROM jobs
+			WHERE company_id = ? AND source_job_id = ?`, acme, id).Scan(&depts, &offices, &posted, &empType); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	d, o, p := get("1")
-	if d.String != `["Engineering","Infra"]` || o.String != `["Munich, Germany"]` || p.String != "2026-11-01T09:00:00Z" {
-		t.Errorf("job 1: departments=%q offices=%q posted_at=%q", d.String, o.String, p.String)
+	d, o, p, e := get("1")
+	if d.String != `["Engineering","Infra"]` || o.String != `["Munich, Germany"]` || p.String != "2026-11-01T09:00:00Z" ||
+		e.String != "Contract" {
+		t.Errorf("job 1: departments=%q offices=%q posted_at=%q employment_type=%q", d.String, o.String, p.String, e.String)
 	}
-	d, o, _ = get("2")
+	d, o, _, e = get("2")
 	if d.String != "[]" || o.String != "[]" {
 		t.Errorf("job 2: departments=%q offices=%q, want [] and [] (not null)", d.String, o.String)
+	}
+	if e.Valid {
+		t.Errorf("job 2: employment_type = %q, want NULL (unknown)", e.String)
 	}
 }
 

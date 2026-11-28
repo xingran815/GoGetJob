@@ -15,7 +15,8 @@ import (
 // last_seen_at = now, and a job that comes back is listed again
 // (delisted_at = NULL). first_seen_at is set only on insert. is_listed
 // follows the ATS (0 = hidden on the board, still open). departments and
-// offices are stored as JSON arrays, posted_at as the ATS sends it.
+// offices are stored as JSON arrays, posted_at and employment_type as the
+// ATS sends them (employment_type NULL when unknown).
 //
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
@@ -44,8 +45,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 		const queryJob = `
 			INSERT INTO jobs (company_id, source_job_id, title, location, url,
 			                  description, content_hash, first_seen_at, last_seen_at,
-			                  content_changed_at, is_listed, departments, offices, posted_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                  content_changed_at, is_listed, departments, offices, posted_at,
+			                  employment_type)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (company_id, source_job_id) DO UPDATE SET
 			    title        = excluded.title,
 			    location     = excluded.location,
@@ -60,6 +62,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    departments  = excluded.departments,
 			    offices      = excluded.offices,
 			    posted_at    = excluded.posted_at,
+			    employment_type = excluded.employment_type,
 			    delisted_at  = NULL
 			RETURNING id, first_seen_at, content_changed_at`
 
@@ -67,6 +70,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			job.Description, contentHash(job), now, now, now,
 			!job.Hidden, // column is_listed: 1 = shown on the board
 			depts, offices, job.PostedAt,
+			nullIfEmpty(job.EmploymentType), // NULL = unknown
 		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
@@ -118,6 +122,15 @@ type upsertCounts struct {
 func contentHash(job source.Job) string {
 	sum := sha256.Sum256([]byte(job.Title + "\x00" + job.Description + "\x00" + job.Location))
 	return hex.EncodeToString(sum[:])
+}
+
+// nullIfEmpty turns "" into a SQL NULL, so "unknown" is not stored as an
+// empty string.
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // jsonList encodes a list for a TEXT column as a JSON array. A nil slice

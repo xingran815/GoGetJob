@@ -35,7 +35,7 @@ type leverJob struct {
 		AllLocations []string `json:"allLocations"`
 		Department   string   `json:"department"`
 		Team         string   `json:"team"`
-		Commitment   string   `json:"commitment"` // "Full-time", "Internship", ...; for EmploymentType later
+		Commitment   string   `json:"commitment"` // "Full-time", "Internship", ...; becomes Job.EmploymentType
 	} `json:"categories"`
 	Country          string      `json:"country"`       // ISO code of the primary location, e.g. "FR"
 	WorkplaceType    string      `json:"workplaceType"` // "onsite", "hybrid", "remote", "unspecified"
@@ -201,6 +201,8 @@ func (lj leverJob) toJob() Job {
 		URL:         lj.HostedURL,
 		Description: lj.fullDescription(),
 		PostedAt:    postedAt,
+
+		EmploymentType: strings.TrimSpace(lj.Categories.Commitment),
 	}
 }
 

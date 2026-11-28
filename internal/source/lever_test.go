@@ -83,6 +83,9 @@ func TestLeverFetch_ParsesJobs(t *testing.T) {
 	if j.Hidden {
 		t.Error("Hidden = true; Lever only returns published jobs")
 	}
+	if j.EmploymentType != "Full-time" {
+		t.Errorf("EmploymentType = %q, want categories.commitment as sent", j.EmploymentType)
+	}
 	// Description = descriptionPlain + each list (heading + bullets) +
 	// additionalPlain, sections separated by a blank line. The lists are
 	// not in descriptionPlain, so they must be added. "&lt;1ms" stays text.
