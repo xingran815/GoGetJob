@@ -6,9 +6,16 @@ import (
 	"strings"
 )
 
-// htmlTag matches one HTML tag: "<", then anything except ">", then ">".
+// tagInside is what may stand between "<" and ">" in a tag: any mix of
+// "double-quoted" values, 'single-quoted' values, and single characters
+// that are not a quote or ">". A quoted value is matched whole, so a ">"
+// inside it (class="[&_>_*]:min-w-0", pasted from AI chat apps) does not
+// end the tag. Go's regexp (RE2) never backtracks, so this loop is safe.
+const tagInside = `(?:"[^"]*"|'[^']*'|[^"'>])*`
+
+// htmlTag matches one HTML tag: "<", tagInside, ">".
 // Compiled once at program start, not on every call.
-var htmlTag = regexp.MustCompile(`<[^>]*>`)
+var htmlTag = regexp.MustCompile(`<` + tagInside + `>`)
 
 // htmlToText turns Greenhouse's escaped HTML into plain text.
 //
@@ -24,8 +31,10 @@ func htmlToText(s string) string {
 }
 
 var (
-	htmlLI    = regexp.MustCompile(`(?i)<li[^>]*>`)
-	htmlBlock = regexp.MustCompile(`(?i)<br\s*/?>|</?(p|div|ul|ol|li|h[1-6]|tr|table)(\s[^>]*)?>`)
+	// "<li", then optional (whitespace + attributes), then ">". The
+	// whitespace also keeps <link> from counting as <li>.
+	htmlLI    = regexp.MustCompile(`(?i)<li(?:\s` + tagInside + `)?>`)
+	htmlBlock = regexp.MustCompile(`(?i)<br\s*/?>|</?(?:p|div|ul|ol|li|h[1-6]|tr|table)(?:\s` + tagInside + `)?>`)
 )
 
 // htmlToLines turns normal (escaped once) HTML, as Lever sends it, into
