@@ -128,6 +128,7 @@ func job(id, title string) source.Job {
 		Location:    "Berlin",
 		URL:         "https://example.com/jobs/" + id,
 		Description: "Build GPU clusters.",
+		IsListed:    true,
 	}
 }
 
@@ -416,6 +417,52 @@ func TestRun_RelistedJobClearsDelistedAt(t *testing.T) {
 	}
 	if j.LastSeenAt != ts(t3) {
 		t.Errorf("last_seen_at = %s, want %s", j.LastSeenAt, ts(t3))
+	}
+}
+
+// is_listed is saved on insert and follows the ATS on update. A hidden
+// (unlisted) job is still open: it is never delisted for being hidden.
+func TestRun_SavesIsListed(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+
+	hidden := job("2", "B")
+	hidden.IsListed = false
+	src.set("acme", job("1", "A"), hidden)
+	run(t, db, src, t1)
+
+	isListed := func(id string) int {
+		t.Helper()
+		var v int
+		if err := db.QueryRow(`SELECT is_listed FROM jobs WHERE company_id = ? AND source_job_id = ?`,
+			acme, id).Scan(&v); err != nil {
+			t.Fatalf("job %s: %v", id, err)
+		}
+		return v
+	}
+	if got := isListed("1"); got != 1 {
+		t.Errorf("listed job: is_listed = %d, want 1", got)
+	}
+	if got := isListed("2"); got != 0 {
+		t.Errorf("hidden job: is_listed = %d, want 0", got)
+	}
+	if j := getJob(t, db, acme, "2"); j.DelistedAt.Valid {
+		t.Errorf("hidden job was delisted at %s; hidden is not gone", j.DelistedAt.String)
+	}
+
+	// The company flips both jobs; the next poll must save the new values.
+	shown := job("2", "B")
+	nowHidden := job("1", "A")
+	nowHidden.IsListed = false
+	src.set("acme", nowHidden, shown)
+	run(t, db, src, t2)
+
+	if got := isListed("1"); got != 0 {
+		t.Errorf("after hiding: is_listed = %d, want 0", got)
+	}
+	if got := isListed("2"); got != 1 {
+		t.Errorf("after showing: is_listed = %d, want 1", got)
 	}
 }
 

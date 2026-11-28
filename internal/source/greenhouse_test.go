@@ -53,6 +53,11 @@ func TestGreenhouseFetch_ParsesJobs(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("got %d jobs, want 2", len(jobs))
 	}
+	for i, j := range jobs {
+		if !j.IsListed {
+			t.Errorf("jobs[%d] IsListed = false; the public board only has listed jobs", i)
+		}
+	}
 
 	j := jobs[0]
 	if j.SourceJobID != "101" {

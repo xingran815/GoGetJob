@@ -12,7 +12,8 @@ import (
 // upsert inserts each job of one company, or updates it if
 // (company_id, source_job_id) already exists. Every job it sees gets
 // last_seen_at = now, and a job that comes back is listed again
-// (delisted_at = NULL). first_seen_at is set only on insert.
+// (delisted_at = NULL). first_seen_at is set only on insert. is_listed
+// follows the ATS (0 = hidden on the board, still open).
 func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, now string) error {
 	seen := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
@@ -23,8 +24,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 
 		_, err := db.ExecContext(ctx, `
 			INSERT INTO jobs (company_id, source_job_id, title, location, url,
-			                  description, content_hash, first_seen_at, last_seen_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			                  description, content_hash, first_seen_at, last_seen_at,
+			                  is_listed)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (company_id, source_job_id) DO UPDATE SET
 			    title        = excluded.title,
 			    location     = excluded.location,
@@ -32,9 +34,11 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    description  = excluded.description,
 			    content_hash = excluded.content_hash,
 			    last_seen_at = excluded.last_seen_at,
+			    is_listed    = excluded.is_listed,
 			    delisted_at  = NULL`,
 			companyID, job.SourceJobID, job.Title, job.Location, job.URL,
 			job.Description, contentHash(job), now, now,
+			job.IsListed,
 		)
 		if err != nil {
 			return fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)

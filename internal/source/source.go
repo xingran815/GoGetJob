@@ -12,6 +12,7 @@ type Job struct {
 	URL         string
 	Description string
 	PostedAt    string
+	IsListed    bool // Ashby has non-public jobs
 }
 
 type Source interface {
