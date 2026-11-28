@@ -18,8 +18,10 @@ import (
 // offices are stored as JSON arrays, posted_at as the ATS sends it.
 //
 // The job's applications row (the work queue) is written in the same
-// transaction, right after the job.
-func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, now string) error {
+// transaction, right after the job. It returns how many jobs were new and
+// how many changed, for the run summary.
+func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, now string) (upsertCounts, error) {
+	var counts upsertCounts
 	seen := make(map[string]bool, len(jobs))
 	for _, job := range jobs {
 		if seen[job.SourceJobID] {
@@ -29,11 +31,11 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 
 		depts, err := jsonList(job.Departments)
 		if err != nil {
-			return fmt.Errorf("upsert job %s for company %d: departments: %w", job.SourceJobID, companyID, err)
+			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: departments: %w", job.SourceJobID, companyID, err)
 		}
 		offices, err := jsonList(job.Offices)
 		if err != nil {
-			return fmt.Errorf("upsert job %s for company %d: offices: %w", job.SourceJobID, companyID, err)
+			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: offices: %w", job.SourceJobID, companyID, err)
 		}
 
 		var jobID int64 // jobs.id: our row number, what applications.job_id points to
@@ -67,7 +69,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			depts, offices, job.PostedAt,
 		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
-			return fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
+			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
 		}
 		// update new jobs
 		// Work queue, one statement:
@@ -91,10 +93,23 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			jobID, now, changed,
 		)
 		if err != nil {
-			return fmt.Errorf("queue job %d for company %d: %w", jobID, companyID, err)
+			return upsertCounts{}, fmt.Errorf("queue job %d for company %d: %w", jobID, companyID, err)
+		}
+
+		switch {
+		case firstSeenAt == now:
+			counts.new++
+		case changed:
+			counts.changed++
 		}
 	}
-	return nil
+	return counts, nil
+}
+
+// upsertCounts counts what upsert saw: new = first seen in this run,
+// changed = seen before, content changed in this run.
+type upsertCounts struct {
+	new, changed int
 }
 
 // contentHash is a fingerprint of the parts of a job a person reads:

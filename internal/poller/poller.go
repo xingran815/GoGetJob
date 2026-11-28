@@ -64,6 +64,8 @@ type runStats struct {
 	failed      int // fetch failed, or the save failed
 	rateLimited int // got a 429; not counted as failed
 	jobs        int // jobs fetched by the ok companies
+	newJobs     int // first seen in this run
+	changedJobs int // seen before, content changed in this run
 }
 
 func (s *runStats) add(o runStats) {
@@ -71,6 +73,8 @@ func (s *runStats) add(o runStats) {
 	s.failed += o.failed
 	s.rateLimited += o.rateLimited
 	s.jobs += o.jobs
+	s.newJobs += o.newJobs
+	s.changedJobs += o.changedJobs
 }
 
 type company struct {
@@ -154,8 +158,8 @@ func (p *Poller) Run(ctx context.Context) error {
 	wg.Wait()
 
 	// After Wait every worker is done, so stats can be read without the lock.
-	log.Printf("poll: %d companies: %d ok, %d failed, %d rate limited, %d jobs fetched",
-		len(companies), stats.ok, stats.failed, stats.rateLimited, stats.jobs)
+	log.Printf("poll: %d companies: %d ok, %d failed, %d rate limited, %d jobs fetched, %d new, %d changed",
+		len(companies), stats.ok, stats.failed, stats.rateLimited, stats.jobs, stats.newJobs, stats.changedJobs)
 	return errors.Join(errs...) // nil when there were no errors
 }
 
@@ -227,7 +231,7 @@ func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error
 		return markFailure(ctx, p.db, comp.ID, p.now)
 	}
 
-	err = saveFetch(ctx, p.db, comp.ID, jobs, p.now)
+	counts, err := saveFetch(ctx, p.db, comp.ID, jobs, p.now)
 	if err != nil {
 		st.failed++
 		// err already names the company id, e.g.
@@ -236,6 +240,8 @@ func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error
 	}
 	st.ok++
 	st.jobs += len(jobs)
+	st.newJobs += counts.new
+	st.changedJobs += counts.changed
 	return nil
 }
 

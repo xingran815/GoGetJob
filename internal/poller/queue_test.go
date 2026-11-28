@@ -16,10 +16,13 @@ package poller
 //   - departments, offices (JSON arrays) and posted_at are stored.
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
 	"time"
+
+	"gogetjob/internal/source"
 )
 
 type appRow struct {
@@ -287,5 +290,31 @@ func TestQueue_JobWithoutQueueRowIsQueued(t *testing.T) {
 				t.Errorf("got %+v, want %+v", a, want)
 			}
 		})
+	}
+}
+
+// saveFetch reports how many jobs were new and how many changed, for the
+// run summary. A first-seen job counts as new, not as changed.
+func TestSaveFetch_CountsNewAndChanged(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	ctx := context.Background()
+
+	got, err := saveFetch(ctx, db, acme, []source.Job{job("1", "A"), job("2", "B")}, ts(t1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (upsertCounts{new: 2}); got != want {
+		t.Errorf("first save: %+v, want %+v", got, want)
+	}
+
+	edited := job("2", "B")
+	edited.Description = "Build bigger GPU clusters."
+	got, err = saveFetch(ctx, db, acme, []source.Job{job("1", "A"), edited, job("3", "C")}, ts(t2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (upsertCounts{new: 1, changed: 1}); got != want {
+		t.Errorf("second save: %+v, want %+v (1 unchanged, 1 edited, 1 new)", got, want)
 	}
 }
