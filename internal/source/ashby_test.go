@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -58,7 +59,8 @@ func TestAshbyFetch_ParsesJobs(t *testing.T) {
 	}
 	// Primary "Munich" gets its country from the address; the secondary
 	// location already names its country, so it is not added twice.
-	if want := "Munich, Germany; Amsterdam, Netherlands"; j.Location != want {
+	// workplaceType "OnSite" adds "Onsite".
+	if want := "Munich, Germany; Amsterdam, Netherlands; Onsite"; j.Location != want {
 		t.Errorf("Location = %q, want %q", j.Location, want)
 	}
 	if want := []string{"Munich, Germany", "Amsterdam, Netherlands"}; !slices.Equal(j.Offices, want) {
@@ -93,7 +95,7 @@ func TestAshbyFetch_ParsesJobs(t *testing.T) {
 func TestAshbyFetch_RemoteAdded(t *testing.T) {
 	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"jobs":[{"id":"x","title":"T","location":"Germany",
-			"secondaryLocations":[],"isListed":true,"isRemote":true,
+			"secondaryLocations":[],"isListed":true,"isRemote":true,"workplaceType":"Remote",
 			"jobUrl":"https://jobs.ashbyhq.com/acme/x","descriptionPlain":"d"}]}`))
 	})
 	jobs, err := a.Fetch(context.Background(), "acme")
@@ -102,6 +104,56 @@ func TestAshbyFetch_RemoteAdded(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].Location != "Germany; Remote" {
 		t.Fatalf("jobs = %+v, want one job with Location %q", jobs, "Germany; Remote")
+	}
+}
+
+// workplaceType decides the suffix, not isRemote: Ashby sets isRemote=true
+// for Hybrid jobs too (137 of 732 real jobs on 2026-11-28).
+func TestAshbyFetch_WorkplaceType(t *testing.T) {
+	tests := []struct {
+		name          string
+		location      string
+		isRemote      any // true, false, or nil (key absent)
+		workplaceType any // "Remote", "Hybrid", "OnSite", or nil (key absent)
+		wantLocation  string
+	}{
+		{name: "hybrid", location: "Berlin", isRemote: true, workplaceType: "Hybrid", wantLocation: "Berlin; Hybrid"},
+		{name: "remote", location: "Germany", isRemote: true, workplaceType: "Remote", wantLocation: "Germany; Remote"},
+		{name: "on-site", location: "Berlin", isRemote: false, workplaceType: "OnSite", wantLocation: "Berlin; Onsite"},
+		{name: "both missing: unknown, no suffix", location: "San Francisco", wantLocation: "San Francisco"},
+		{name: "remote, already in name", location: "Remote - Europe", isRemote: true, workplaceType: "Remote", wantLocation: "Remote - Europe"},
+		{name: "hybrid, already in name", location: "Berlin (Hybrid)", isRemote: true, workplaceType: "Hybrid", wantLocation: "Berlin (Hybrid)"},
+		{name: "hybrid, no location", location: "", isRemote: true, workplaceType: "Hybrid", wantLocation: "Hybrid"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := map[string]any{
+				"id": "x", "title": "T", "location": tt.location, "isListed": true,
+				"jobUrl": "https://jobs.ashbyhq.com/acme/x", "descriptionPlain": "d",
+			}
+			if tt.isRemote != nil {
+				job["isRemote"] = tt.isRemote
+			}
+			if tt.workplaceType != nil {
+				job["workplaceType"] = tt.workplaceType
+			}
+			body, err := json.Marshal(map[string]any{"jobs": []any{job}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) { w.Write(body) })
+
+			jobs, err := a.Fetch(context.Background(), "acme")
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if len(jobs) != 1 {
+				t.Fatalf("got %d jobs, want 1", len(jobs))
+			}
+			if jobs[0].Location != tt.wantLocation {
+				t.Errorf("Location = %q, want %q", jobs[0].Location, tt.wantLocation)
+			}
+		})
 	}
 }
 
@@ -116,7 +168,7 @@ func TestAshbyToJob_EmptyPrimaryLocation(t *testing.T) {
 	}{
 		{
 			name:         "remote, nothing else",
-			job:          ashbyJob{IsRemote: true},
+			job:          ashbyJob{IsRemote: true, WorkplaceType: "Remote"},
 			wantLocation: "Remote",
 			wantOffices:  nil,
 		},
@@ -136,7 +188,7 @@ func TestAshbyToJob_EmptyPrimaryLocation(t *testing.T) {
 		},
 		{
 			name: "secondary location only, remote",
-			job: ashbyJob{IsRemote: true, SecondaryLocations: []ashbyLocation{
+			job: ashbyJob{IsRemote: true, WorkplaceType: "Remote", SecondaryLocations: []ashbyLocation{
 				{Location: "Berlin, Germany"},
 			}},
 			wantLocation: "Berlin, Germany; Remote",

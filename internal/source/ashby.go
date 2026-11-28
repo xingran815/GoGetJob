@@ -37,7 +37,8 @@ type ashbyJob struct {
 	SecondaryLocations []ashbyLocation `json:"secondaryLocations"`
 	PublishedAt        string          `json:"publishedAt"`
 	IsListed           bool            `json:"isListed"`
-	IsRemote           bool            `json:"isRemote"`
+	IsRemote           bool            `json:"isRemote"`      // true for Hybrid too; kept for analysis
+	WorkplaceType      string          `json:"workplaceType"` // "OnSite", "Hybrid", "Remote", or "" (missing)
 	JobURL             string          `json:"jobUrl"`
 	DescriptionHTML    string          `json:"descriptionHtml"`
 	DescriptionPlain   string          `json:"descriptionPlain"`
@@ -132,12 +133,21 @@ func (aj ashbyJob) toJob() Job {
 		}
 	}
 
+	// Suffix from workplaceType, not isRemote: Ashby sets isRemote=true for
+	// Hybrid jobs too. A missing workplaceType adds nothing (unknown).
 	location := strings.Join(offices, "; ")
-	if aj.IsRemote && !strings.Contains(strings.ToLower(location), "remote") {
+	var suffix string
+	switch aj.WorkplaceType {
+	case "Remote", "Hybrid":
+		suffix = aj.WorkplaceType
+	case "OnSite":
+		suffix = "Onsite"
+	}
+	if suffix != "" && !strings.Contains(strings.ToLower(location), strings.ToLower(suffix)) {
 		if location == "" {
-			location = "Remote"
+			location = suffix
 		} else {
-			location += "; Remote"
+			location += "; " + suffix
 		}
 	}
 
