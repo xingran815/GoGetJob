@@ -1,0 +1,48 @@
+[
+  {
+    "id": "aaaa-1111",
+    "text": "  GPU Cluster Engineer ",
+    "categories": {
+      "location": "Munich",
+      "allLocations": ["Munich", "Berlin", "Munich", " "],
+      "department": "Infrastructure",
+      "team": "HPC",
+      "commitment": "Full-time"
+    },
+    "country": "DE",
+    "workplaceType": "hybrid",
+    "createdAt": 1788447503954,
+    "hostedUrl": "https://jobs.lever.co/acme/aaaa-1111",
+    "applyUrl": "https://jobs.lever.co/acme/aaaa-1111/apply",
+    "description": "<div><b>About us</b></div><div>We build GPU clusters.</div>",
+    "descriptionPlain": "About us\n \nWe build GPU clusters.\n",
+    "lists": [
+      {"text": "What You'll Do", "content": "<li>Run NCCL tests</li><li>Tune InfiniBand &amp; RoCE</li>"},
+      {"text": "What We Require", "content": "<li>&lt;1ms tail latency mindset</li>"}
+    ],
+    "additional": "<div>Equal opportunity employer.</div>",
+    "additionalPlain": "Equal opportunity employer.",
+    "salaryRange": {"currency": "EUR", "interval": "per-year-salary", "min": 80000, "max": 110000}
+  },
+  {
+    "id": "bbbb-2222",
+    "text": "Remote SRE",
+    "categories": {
+      "location": "Remote - US",
+      "allLocations": [],
+      "department": "Infrastructure",
+      "team": "Infrastructure",
+      "commitment": "Contract"
+    },
+    "country": "US",
+    "workplaceType": "remote",
+    "createdAt": 1788447503954,
+    "hostedUrl": "https://jobs.lever.co/acme/bbbb-2222",
+    "description": "<div>Keep &lt;b&gt; things running &amp; on call.</div>",
+    "descriptionPlain": "",
+    "lists": [],
+    "additional": "",
+    "additionalPlain": "",
+    "salaryRange": null
+  }
+]

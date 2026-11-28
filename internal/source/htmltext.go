@@ -22,3 +22,37 @@ func htmlToText(s string) string {
 	s = html.UnescapeString(s)                  // 3. "&amp;" -> "&"
 	return strings.Join(strings.Fields(s), " ") // 4. collapse whitespace, trim ends
 }
+
+var (
+	htmlLI    = regexp.MustCompile(`(?i)<li[^>]*>`)
+	htmlBlock = regexp.MustCompile(`(?i)<br\s*/?>|</?(p|div|ul|ol|li|h[1-6]|tr|table)(\s[^>]*)?>`)
+)
+
+// htmlToLines turns normal (escaped once) HTML, as Lever sends it, into
+// plain text that keeps its lines: each block (<p>, <div>, <br>, ...) is
+// its own line and each <li> becomes a "• " line.
+//
+//	"<ul><li>Go &amp; C++</li><li>&lt;1ms latency</li></ul>"  ->  "• Go & C++\n• <1ms latency"
+//
+// Unlike htmlToText it unescapes only once, AFTER removing tags: a text
+// "&lt;1ms" must stay "<1ms", not be taken for the start of a tag.
+func htmlToLines(s string) string {
+	s = htmlLI.ReplaceAllString(s, "\n• ")  // 1. list item -> new line with a bullet
+	s = htmlBlock.ReplaceAllString(s, "\n") // 2. other block tags -> new line
+	s = htmlTag.ReplaceAllString(s, "")     // 3. inline tags (<b>, <span>, <a>) -> nothing
+	s = html.UnescapeString(s)              // 4. "&amp;" -> "&", "&nbsp;" -> no-break space
+	return cleanLines(s)
+}
+
+// cleanLines collapses the spaces inside each line (no-break spaces too)
+// and drops empty lines and lone bullets.
+func cleanLines(s string) string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.Join(strings.Fields(line), " ")
+		if line != "" && line != "•" {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}

@@ -36,7 +36,7 @@ go build ./cmd/gogetjob          # build the binary
 go vet ./...                     # static checks
 go test ./...                    # all tests
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
-go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby
+go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever
 go run ./cmd/gogetjob company list
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o gogetjob-linux-arm64 ./cmd/gogetjob  # VM build
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
@@ -86,7 +86,8 @@ run `migrate` by hand to check it at once).
 ```
 cmd/gogetjob/             entry point, subcommands
 internal/source/          source.go (Source interface, Job), errors.go (sentinels),
-                          greenhouse.go, ashby.go, htmltext.go, doc.go (+ tests, testdata/)
+                          greenhouse.go, ashby.go, lever.go, htmltext.go, body.go
+                          (+ tests, testdata/)
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded),
                           companies.go (AddCompany, ListCompanies)
 internal/poller/          poll run, worker pool, upsert, delisting, run summary
@@ -111,8 +112,11 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
   - Ashby client — **done**. 19 companies (ClusterMAX 3.0 tiers Platinum →
     Participation): 7 Greenhouse, 12 Ashby; ~1,700 jobs per poll
   - VM deploy + cron every 30 min — **done** (cron running since 2026-11-27)
-  - **Phase 1 done.** Can wait: Lever client + ATS auto-detection (Claude),
-    nightly DB backup on the VM
+  - Lever client — **done**, deployed 2026-11-28. Description includes the
+    `lists[]` requirement sections; a 404 on api.lever.co retries
+    api.eu.lever.co. Only ClusterMAX company on Lever: Scaleway (company 20)
+  - **Phase 1 done.** Can wait: ATS auto-detection (Claude), nightly DB
+    backup on the VM
   - **Next:** decide how matching finds new jobs (recommended: poller inserts
     `applications` rows with state `new`), then Phase 2
 - Phase 2 Matching · Phase 3 Alerts + web UI · Phase 4 tailored CV/cover letter
