@@ -7,18 +7,7 @@ import (
 	"testing"
 )
 
-// setMaxBodyBytes lowers the body limit for one test and restores it after.
-// Tests that call it must not run in parallel (they share maxBodyBytes).
-func setMaxBodyBytes(t *testing.T, n int64) {
-	t.Helper()
-	old := maxBodyBytes
-	maxBodyBytes = n
-	t.Cleanup(func() { maxBodyBytes = old })
-}
-
 func TestDecodeBody(t *testing.T) {
-	setMaxBodyBytes(t, 10)
-
 	tests := []struct {
 		name    string
 		body    string
@@ -32,7 +21,7 @@ func TestDecodeBody(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var v map[string]int
-			err := decodeBody(strings.NewReader(tt.body), &v)
+			err := decodeBody(strings.NewReader(tt.body), &v, 10)
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Fatalf("decodeBody: %v", err)
@@ -46,12 +35,15 @@ func TestDecodeBody(t *testing.T) {
 // An oversized body is a failed fetch: nil jobs and an error, so the poller
 // delists nothing.
 func TestFetch_BodyTooLarge(t *testing.T) {
-	setMaxBodyBytes(t, 50)
 	big := `{"jobs":[],"padding":"` + strings.Repeat("x", 100) + `"}`
 	handler := func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(big)) }
 
-	sources := []Source{newFakeGreenhouse(t, handler), newFakeAshby(t, handler)}
-	for _, src := range sources {
+	gh := newFakeGreenhouse(t, handler)
+	gh.maxBodyBytes = 50 // same package, like baseURL in the helpers
+	ab := newFakeAshby(t, handler)
+	ab.maxBodyBytes = 50
+
+	for _, src := range []Source{gh, ab} {
 		t.Run(src.Name(), func(t *testing.T) {
 			jobs, err := src.Fetch(context.Background(), "acme")
 			if err == nil || !strings.Contains(err.Error(), "larger than 50 bytes") {

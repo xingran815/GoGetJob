@@ -44,11 +44,11 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
-		cfg, err := loadPollConfig(*configPath)
+		cfg, maxBodyBytes, err := loadPollConfig(*configPath)
 		if err != nil {
 			log.Fatal(err)
 		}
-		p := poller.New(db, initSources(), cfg)
+		p := poller.New(db, initSources(maxBodyBytes), cfg)
 		if err := p.Run(context.Background()); err != nil {
 			log.Fatal(err)
 		}
@@ -65,9 +65,11 @@ func main() {
 	}
 }
 
-func initSources() map[string]source.Source {
-	gh := source.NewGreenhouse(nil)
-	ab := source.NewAshby(nil)
+// initSources builds one client per ATS. maxBodyBytes <= 0 means
+// source.DefaultMaxBodyBytes.
+func initSources(maxBodyBytes int64) map[string]source.Source {
+	gh := source.NewGreenhouse(nil, maxBodyBytes)
+	ab := source.NewAshby(nil, maxBodyBytes)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
 		ab.Name(): ab,

@@ -1,0 +1,77 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoadPollConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		wantWorkers int
+		wantTimeout time.Duration
+		wantMaxBody int64
+		wantErr     string // "" means no error
+	}{
+		{name: "missing file: all defaults", noFile: true},
+		{name: "empty file: all defaults", content: ""},
+		{name: "only comments: all defaults", content: "# nothing set\n# poll:\n"},
+		{name: "keys commented out: all defaults", content: "poll:\n  # workers: 3\n"},
+		{
+			name:        "every key set",
+			content:     "poll:\n  workers: 5\n  fetch_timeout: 1m30s\n  max_body_mb: 30\n",
+			wantWorkers: 5,
+			wantTimeout: 90 * time.Second,
+			wantMaxBody: 30 << 20,
+		},
+		{name: "bad duration", content: "poll:\n  fetch_timeout: 8\n", wantErr: "poll.fetch_timeout"},
+		{name: "unknown key in poll (typo)", content: "poll:\n  worker: 5\n", wantErr: "field worker not found"},
+		{name: "unknown top-level key", content: "pol:\n  workers: 5\n", wantErr: "field pol not found"},
+		{name: "negative max_body_mb", content: "poll:\n  max_body_mb: -1\n", wantErr: "poll.max_body_mb"},
+		{name: "not a number", content: "poll:\n  max_body_mb: abc\n", wantErr: "parse config"},
+		{name: "broken YAML", content: "poll: [unclosed\n", wantErr: "parse config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, maxBody, err := loadPollConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadPollConfig: %v", err)
+			}
+			if cfg.Workers != tt.wantWorkers {
+				t.Errorf("Workers = %d, want %d", cfg.Workers, tt.wantWorkers)
+			}
+			if cfg.FetchTimeout != tt.wantTimeout {
+				t.Errorf("FetchTimeout = %v, want %v", cfg.FetchTimeout, tt.wantTimeout)
+			}
+			if maxBody != tt.wantMaxBody {
+				t.Errorf("maxBodyBytes = %d, want %d", maxBody, tt.wantMaxBody)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load.
+func TestLoadPollConfig_RepoFile(t *testing.T) {
+	if _, _, err := loadPollConfig("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}

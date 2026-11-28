@@ -49,22 +49,27 @@ type ashbyResponse struct {
 
 // Ashby fetches jobs from Ashby job boards. It follows the Greenhouse client.
 type Ashby struct {
-	httpClient *http.Client
-	baseURL    string
+	httpClient   *http.Client
+	baseURL      string
+	maxBodyBytes int64
 }
 
 // compile-time interface check: ensure Ashby implements Source
 var _ Source = (*Ashby)(nil)
 
 // NewAshby returns an Ashby client. A nil httpClient gets one with a
-// 10 second timeout.
-func NewAshby(httpClient *http.Client) *Ashby {
+// 10 second timeout; maxBodyBytes <= 0 means DefaultMaxBodyBytes.
+func NewAshby(httpClient *http.Client, maxBodyBytes int64) *Ashby {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = DefaultMaxBodyBytes
+	}
 	return &Ashby{
-		httpClient: httpClient,
-		baseURL:    "https://api.ashbyhq.com",
+		httpClient:   httpClient,
+		baseURL:      "https://api.ashbyhq.com",
+		maxBodyBytes: maxBodyBytes,
 	}
 }
 
@@ -101,7 +106,7 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	}
 
 	var ar ashbyResponse
-	if err := decodeBody(resp.Body, &ar); err != nil {
+	if err := decodeBody(resp.Body, &ar, a.maxBodyBytes); err != nil {
 		return nil, fmt.Errorf("ashby %s: %w", slug, err)
 	}
 

@@ -36,24 +36,30 @@ type ghResponse struct {
 }
 
 type Greenhouse struct {
-	httpClient *http.Client
-	baseURL    string
+	httpClient   *http.Client
+	baseURL      string
+	maxBodyBytes int64
 }
 
 // compile-time interface check: ensure Greenhouse implements Source
 var _ Source = (*Greenhouse)(nil)
 
 // add a constructor for Greenhouse, initialize baseURL and httpClient
-func NewGreenhouse(httpClient *http.Client) *Greenhouse {
+// maxBodyBytes <= 0 means DefaultMaxBodyBytes.
+func NewGreenhouse(httpClient *http.Client, maxBodyBytes int64) *Greenhouse {
 	if httpClient == nil {
 		// initialize httpclient with a timeout of 10 seconds
 		httpClient = &http.Client{
 			Timeout: 10 * time.Second,
 		}
 	}
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = DefaultMaxBodyBytes
+	}
 	return &Greenhouse{
-		httpClient: httpClient,
-		baseURL:    "https://boards-api.greenhouse.io",
+		httpClient:   httpClient,
+		baseURL:      "https://boards-api.greenhouse.io",
+		maxBodyBytes: maxBodyBytes,
 	}
 }
 
@@ -91,7 +97,7 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	var ghResp ghResponse
 	// convert json object to greenhouse object
-	if err := decodeBody(resp.Body, &ghResp); err != nil {
+	if err := decodeBody(resp.Body, &ghResp, g.maxBodyBytes); err != nil {
 		return nil, fmt.Errorf("greenhouse %s: %w", slug, err)
 	}
 

@@ -18,14 +18,14 @@ func newFakeAshby(t *testing.T, handler http.HandlerFunc) *Ashby {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	a := NewAshby(srv.Client())
+	a := NewAshby(srv.Client(), DefaultMaxBodyBytes)
 	a.baseURL = srv.URL
 	return a
 }
 
 func TestAshbyName(t *testing.T) {
 	// Must match companies.ats in the database and the key in initSources.
-	if got := NewAshby(nil).Name(); got != "ashby" {
+	if got := NewAshby(nil, 0).Name(); got != "ashby" {
 		t.Errorf("Name() = %q, want %q", got, "ashby")
 	}
 }

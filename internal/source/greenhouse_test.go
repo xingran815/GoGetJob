@@ -21,7 +21,7 @@ func newFakeGreenhouse(t *testing.T, handler http.HandlerFunc) *Greenhouse {
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
-	g := NewGreenhouse(srv.Client())
+	g := NewGreenhouse(srv.Client(), DefaultMaxBodyBytes)
 	g.baseURL = srv.URL // possible because the test is in the same package
 	return g
 }
