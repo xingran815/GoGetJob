@@ -3,9 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Phase 2 plan</title>
+<script>
+// Theme: "auto" follows the system setting; "light"/"dark" are set by the
+// switch and remembered in this browser. Runs before paint: no flash.
+try {
+  var saved = localStorage.getItem("theme");
+  if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+} catch (e) {}
+</script>
 <style>
 :root {
+  color-scheme: light dark;
   --bg: #fafaf8;
   --surface: #ffffff;
   --surface-2: #f2f1ec;
@@ -25,6 +35,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #161615;
     --surface: #1f1f1d;
     --surface-2: #282826;
@@ -44,6 +55,7 @@
   }
 }
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #161615; --surface: #1f1f1d; --surface-2: #282826; --text: #ecebe6;
   --muted: #a3a29b; --border: #3a3a36; --accent: #6f9ff0; --accent-soft: #1e2b45;
   --ok: #4cc27f; --ok-soft: #173225; --warn: #e3a04f; --warn-soft: #3a2a15;
@@ -72,6 +84,9 @@ pre code { background: none; padding: 0; }
 .toc { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; }
 .toc ol { margin: 4px 0; columns: 2; column-gap: 28px; }
 @media (max-width: 600px) { .toc ol { columns: 1; } }
+.theme-switch { position: fixed; right: 14px; top: 14px; z-index: 10; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 20px; padding: 6px 12px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+.theme-switch:hover { border-color: var(--accent); }
 .top-link { position: fixed; right: 14px; bottom: 14px; background: var(--surface); border: 1px solid var(--border);
   border-radius: 20px; padding: 6px 12px; font-size: 0.85rem; text-decoration: none; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin: 16px 0; }
@@ -845,5 +860,23 @@ match: prefilter checked=4 dropped=2 kept=2</code></pre>
 <p class="small" style="margin-top:32px">Sources: docs/design.md (matching draft, 2026-11-28), docs/todo.md, internal/store/migrations, internal/poller, internal/source, and Claude API reference (models, pricing, structured output, caching) as of 2026-11.</p>
 </div>
 <a class="top-link" href="#top">↑ Contents</a>
+<button class="theme-switch" id="theme-switch" type="button" title="Day/night scheme: auto follows the system"></button>
+<script>
+(function () {
+  var order = ["auto", "light", "dark"];
+  var label = { auto: "◐ Auto", light: "☀ Day", dark: "☾ Night" };
+  var btn = document.getElementById("theme-switch");
+  var root = document.documentElement;
+  function current() { return root.dataset.theme || "auto"; }
+  function show() { btn.textContent = label[current()]; btn.setAttribute("aria-label", "Color scheme: " + current()); }
+  btn.addEventListener("click", function () {
+    var next = order[(order.indexOf(current()) + 1) % order.length];
+    if (next === "auto") delete root.dataset.theme; else root.dataset.theme = next;
+    try { if (next === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", next); } catch (e) {}
+    show();
+  });
+  show();
+})();
+</script>
 </body>
 </html>
