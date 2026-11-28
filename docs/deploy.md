@@ -1,0 +1,32 @@
+# Deploy to the VM
+
+The VM is an always-on Linux ARM64 machine (host and SSH alias are in the
+git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
+
+## Layout on the VM
+
+```
+~/gogetjob/
+  bin/gogetjob        the binary (bin/gogetjob.prev = the one before)
+  config.yaml         settings
+  data/gogetjob.db    SQLite DB (WAL)
+  logs/poll.log       poll output
+  poll.sh             what cron calls every 30 min
+```
+
+`poll.sh`: `cd` to the folder, take `flock -n data/poll.lock` (no two polls
+at once), run `migrate && poll`, append to `logs/poll.log`.
+
+`migrate` runs before every poll (a no-op when the schema is current), so a
+new binary never polls against an old schema.
+
+## Steps
+
+```bash
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o gogetjob-linux-arm64 ./cmd/gogetjob
+scp gogetjob-linux-arm64 <vm>:gogetjob/bin/gogetjob.new
+ssh <vm> 'cd gogetjob/bin && cp gogetjob gogetjob.prev && mv gogetjob.new gogetjob'
+```
+
+The next cron poll migrates. To check at once: `ssh <vm> 'cd gogetjob && ./poll.sh'`
+and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.
