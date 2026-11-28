@@ -1,3 +1,4 @@
+// Package poller fetches ATS job postings concurrently, and save the results in DB.
 package poller
 
 import (
