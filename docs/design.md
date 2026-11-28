@@ -81,6 +81,11 @@ Rules:
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a
   decision.
+- **Hidden jobs are evaluated and alerted like any other job**, and the
+  Telegram alert marks them as hidden (e.g. a `hidden job` tag). Hidden =
+  the company took it off its public board (Ashby `isListed: false`,
+  `jobs.is_listed = 0`); it is still open and its link still works. Not
+  the same as delisted (gone from the API).
 
 What the single-job endpoint adds (Greenhouse,
 `/v1/boards/{slug}/jobs/{id}?questions=true&pay_transparency=true`):

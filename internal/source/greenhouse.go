@@ -110,7 +110,6 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		jobs[i].URL = gj.AbsoluteURL
 		jobs[i].Description = htmlToText(gj.Content)
 		jobs[i].PostedAt = gj.FirstPublished
-		jobs[i].IsListed = true // the public board API only returns listed jobs
 		for _, dept := range gj.Departments {
 			jobs[i].Departments = append(jobs[i].Departments, strings.TrimSpace(dept.Name))
 		}

@@ -54,8 +54,8 @@ func TestGreenhouseFetch_ParsesJobs(t *testing.T) {
 		t.Fatalf("got %d jobs, want 2", len(jobs))
 	}
 	for i, j := range jobs {
-		if !j.IsListed {
-			t.Errorf("jobs[%d] IsListed = false; the public board only has listed jobs", i)
+		if j.Hidden {
+			t.Errorf("jobs[%d] Hidden = true; the public board only has shown jobs", i)
 		}
 	}
 

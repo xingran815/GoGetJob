@@ -12,7 +12,7 @@ type Job struct {
 	URL         string
 	Description string
 	PostedAt    string
-	IsListed    bool // Ashby has non-public jobs
+	Hidden      bool // Ashby has non-public jobs; zero value = shown on the board
 }
 
 type Source interface {

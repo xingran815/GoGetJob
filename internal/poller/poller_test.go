@@ -128,7 +128,6 @@ func job(id, title string) source.Job {
 		Location:    "Berlin",
 		URL:         "https://example.com/jobs/" + id,
 		Description: "Build GPU clusters.",
-		IsListed:    true,
 	}
 }
 
@@ -428,7 +427,7 @@ func TestRun_SavesIsListed(t *testing.T) {
 	src := newFakeSource()
 
 	hidden := job("2", "B")
-	hidden.IsListed = false
+	hidden.Hidden = true
 	src.set("acme", job("1", "A"), hidden)
 	run(t, db, src, t1)
 
@@ -454,7 +453,7 @@ func TestRun_SavesIsListed(t *testing.T) {
 	// The company flips both jobs; the next poll must save the new values.
 	shown := job("2", "B")
 	nowHidden := job("1", "A")
-	nowHidden.IsListed = false
+	nowHidden.Hidden = true
 	src.set("acme", nowHidden, shown)
 	run(t, db, src, t2)
 

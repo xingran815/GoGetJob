@@ -111,7 +111,7 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return nil, fmt.Errorf("ashby %s: %w", slug, err)
 	}
 
-	// Unlisted (hidden) jobs are kept too, with IsListed=false: keep all data.
+	// Unlisted jobs are kept too, with Hidden=true: keep all data.
 	jobs := make([]Job, 0, len(ar.Jobs)) // non-nil even when empty
 	for _, aj := range ar.Jobs {
 		jobs = append(jobs, aj.toJob())
@@ -170,7 +170,7 @@ func (aj ashbyJob) toJob() Job {
 		URL:         aj.JobURL,
 		Description: desc,
 		PostedAt:    aj.PublishedAt,
-		IsListed:    aj.IsListed,
+		Hidden:      !aj.IsListed,
 	}
 }
 

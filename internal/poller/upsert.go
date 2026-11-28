@@ -38,7 +38,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    delisted_at  = NULL`,
 			companyID, job.SourceJobID, job.Title, job.Location, job.URL,
 			job.Description, contentHash(job), now, now,
-			job.IsListed,
+			!job.Hidden, // column is_listed: 1 = shown on the board
 		)
 		if err != nil {
 			return fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)

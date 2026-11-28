@@ -42,13 +42,13 @@ func TestAshbyFetch_ParsesJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fetch returned error: %v", err)
 	}
-	// The third job has isListed=false: kept, with IsListed=false.
+	// The third job has isListed=false: kept, with Hidden=true.
 	if len(jobs) != 3 {
 		t.Fatalf("got %d jobs, want 3 (unlisted job must be kept)", len(jobs))
 	}
-	for i, want := range []bool{true, true, false} {
-		if jobs[i].IsListed != want {
-			t.Errorf("jobs[%d] (%s) IsListed = %t, want %t", i, jobs[i].SourceJobID, jobs[i].IsListed, want)
+	for i, want := range []bool{false, false, true} {
+		if jobs[i].Hidden != want {
+			t.Errorf("jobs[%d] (%s) Hidden = %t, want %t", i, jobs[i].SourceJobID, jobs[i].Hidden, want)
 		}
 	}
 

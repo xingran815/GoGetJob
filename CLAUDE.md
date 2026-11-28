@@ -47,8 +47,11 @@ Requires Go ≥ 1.26 (set by `modernc.org/sqlite`); the VM needs a matching
 
 VM deployment (host and SSH alias in `CLAUDE.local.md`): `~/gogetjob/` with
 `bin/gogetjob`, `config.yaml`, `data/gogetjob.db`, `logs/poll.log`, and
-`poll.sh` (cd + `flock -n data/poll.lock` + poll, appends to the log), which
-cron calls. Deploy = cross-compile, `scp` the binary to `bin/`, run `migrate`.
+`poll.sh` (cd + `flock -n data/poll.lock` + `migrate && poll`, appends to
+the log), which cron calls. `migrate` runs before every poll (a no-op when
+the schema is current), so a new binary never polls against an old schema.
+Deploy = cross-compile, `scp` the binary to `bin/` (the next poll migrates;
+run `migrate` by hand to check it at once).
 
 ## Architecture decisions (agreed)
 
