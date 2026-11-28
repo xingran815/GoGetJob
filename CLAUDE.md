@@ -22,7 +22,7 @@ git-ignored file `CLAUDE.local.md`, imported here:
   types, unless he asks.
 - **Explanations: diagrams(svg) and figures when applicable, short text.** Long text is hard for him to
   read. Define terms; don't use ambiguous shorthand.
-- Reviews: run `go vet` and `go test ./...` yourself, then list must-fix
+- Reviews: run `go vet`, `staticcheck ./...` and `go test ./...` yourself, then list must-fix
   vs. should-fix vs. style, short. Point out Go conventions (initialisms
   `ID`/`URL`, camelCase, `err` naming, lowercase error strings, no trailing period).
 - Talk to him in the language he writes in (Chinese or English).
@@ -33,13 +33,24 @@ git-ignored file `CLAUDE.local.md`, imported here:
 
 ```bash
 go build ./cmd/gogetjob          # build the binary
-go vet ./...                     # static checks
+gofmt -l .                       # layout: lists files that need gofmt -w
+go vet ./...                     # likely bugs
+staticcheck ./...                # bugs + style; all checks via staticcheck.conf
 go test ./...                    # all tests
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever
 go run ./cmd/gogetjob company list
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o gogetjob-linux-arm64 ./cmd/gogetjob  # VM build
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
+```
+
+Pre-commit hook (`.githooks/pre-commit`): runs `gofmt -l`, `go vet` and
+`staticcheck` before every commit that touches Go files and cancels the
+commit if one fails. One-time setup per clone:
+
+```bash
+go install honnef.co/go/tools/cmd/staticcheck@latest
+git config core.hooksPath .githooks
 ```
 
 Requires Go ≥ 1.26 (set by `modernc.org/sqlite`); the VM needs a matching

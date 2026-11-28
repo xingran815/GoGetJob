@@ -47,7 +47,7 @@ type Greenhouse struct {
 // compile-time interface check: ensure Greenhouse implements Source
 var _ Source = (*Greenhouse)(nil)
 
-// NewGreenhouse returns a intialized Greenhouse object
+// NewGreenhouse returns an initialized Greenhouse client.
 // maxBodyBytes <= 0 means DefaultMaxBodyBytes.
 func NewGreenhouse(httpClient *http.Client, maxBodyBytes int64) *Greenhouse {
 	if httpClient == nil {
