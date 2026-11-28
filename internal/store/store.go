@@ -52,25 +52,25 @@ func Migrate(db *sql.DB) error {
 
 	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
 	if err != nil {
-		return err
+		return fmt.Errorf("list migrations: %w", err)
 	}
 	sort.Strings(names)
 
 	for _, name := range names {
 		var done int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&done); err != nil {
-			return err
+			return fmt.Errorf("check %s: %w", name, err)
 		}
 		if done > 0 {
 			continue
 		}
 		body, err := migrationFiles.ReadFile(name)
 		if err != nil {
-			return err
+			return fmt.Errorf("read %s: %w", name, err)
 		}
 		tx, err := db.Begin()
 		if err != nil {
-			return err
+			return fmt.Errorf("begin %s: %w", name, err)
 		}
 		if _, err := tx.Exec(string(body)); err != nil {
 			tx.Rollback()
@@ -78,10 +78,10 @@ func Migrate(db *sql.DB) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO schema_migrations (name) VALUES (?)`, name); err != nil {
 			tx.Rollback()
-			return err
+			return fmt.Errorf("record %s: %w", name, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			return fmt.Errorf("commit %s: %w", name, err)
 		}
 	}
 	return nil

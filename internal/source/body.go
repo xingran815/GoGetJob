@@ -11,6 +11,10 @@ import (
 // (Greenhouse nebius, with content=true) is about 6 MB.
 const DefaultMaxBodyBytes int64 = 20 << 20 // 20 MiB
 
+// userAgent names this tool in every ATS request, instead of Go's default
+// "Go-http-client/1.1", which some APIs throttle sooner. No personal data.
+const userAgent = "gogetjob/1.0 (personal job search tool)"
+
 // decodeBody decodes the JSON in r into v. A body larger than maxBodyBytes
 // is an error of its own, not a JSON error from a cut-off read.
 func decodeBody(r io.Reader, v any, maxBodyBytes int64) error {

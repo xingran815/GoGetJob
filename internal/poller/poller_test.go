@@ -397,6 +397,27 @@ func TestRun_DelistingIsPerCompany(t *testing.T) {
 	}
 }
 
+// If the clock steps back between runs (e.g. an NTP correction), a job
+// missing from the later run is still delisted, even though its old
+// last_seen_at is later than the new run's time.
+func TestRun_DelistsWhenClockGoesBack(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.set("acme", job("1", "Stays"), job("2", "Goes away"))
+	run(t, db, src, t2)
+
+	src.set("acme", job("1", "Stays"))
+	run(t, db, src, t1) // earlier than the first run
+
+	if d := getJob(t, db, acme, "1").DelistedAt; d.Valid {
+		t.Errorf("job 1 still listed but delisted_at = %s", d.String)
+	}
+	if d := getJob(t, db, acme, "2").DelistedAt; !d.Valid || d.String != ts(t1) {
+		t.Errorf("job 2 delisted_at = %v, want %s", d, ts(t1))
+	}
+}
+
 // A delisted job that shows up again is listed again.
 func TestRun_RelistedJobClearsDelistedAt(t *testing.T) {
 	db := newTestDB(t)

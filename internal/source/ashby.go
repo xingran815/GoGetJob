@@ -74,6 +74,7 @@ func NewAshby(httpClient *http.Client, maxBodyBytes int64) *Ashby {
 	}
 }
 
+// Name returns "ashby", the companies.ats value for this source.
 func (a *Ashby) Name() string {
 	return "ashby"
 }
@@ -84,10 +85,11 @@ func (a *Ashby) Name() string {
 func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	boardURL := a.baseURL + "/posting-api/job-board/" + url.PathEscape(slug)
 
-	req, err := http.NewRequestWithContext(ctx, "GET", boardURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, boardURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("ashby %s: build request: %w", slug, err)
 	}
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {

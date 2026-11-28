@@ -214,9 +214,10 @@ func TestAshbyToJob_EmptyPrimaryLocation(t *testing.T) {
 }
 
 func TestAshbyFetch_RequestURL(t *testing.T) {
-	var gotPath string
+	var gotPath, gotUA string
 	a := newFakeAshby(t, func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
+		gotUA = r.UserAgent()
 		w.Write([]byte(`{"jobs":[]}`))
 	})
 	if _, err := a.Fetch(context.Background(), "vessl-ai"); err != nil {
@@ -224,6 +225,9 @@ func TestAshbyFetch_RequestURL(t *testing.T) {
 	}
 	if want := "/posting-api/job-board/vessl-ai"; gotPath != want {
 		t.Errorf("request path = %q, want %q", gotPath, want)
+	}
+	if gotUA != userAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUA, userAgent)
 	}
 }
 

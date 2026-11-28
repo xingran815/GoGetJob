@@ -35,6 +35,9 @@ type ghResponse struct {
 	Meta ghMeta  `json:"meta"`
 }
 
+// Greenhouse fetches jobs from Greenhouse job boards. Public API, no auth:
+//
+//	GET https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true
 type Greenhouse struct {
 	httpClient   *http.Client
 	baseURL      string
@@ -63,6 +66,7 @@ func NewGreenhouse(httpClient *http.Client, maxBodyBytes int64) *Greenhouse {
 	}
 }
 
+// Name returns "greenhouse", the companies.ats value for this source.
 func (g *Greenhouse) Name() string {
 	return "greenhouse"
 }
@@ -73,10 +77,11 @@ func (g *Greenhouse) Name() string {
 func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	jobURL := g.baseURL + "/v1/boards/" + url.PathEscape(slug) + "/jobs?content=true"
 
-	req, err := http.NewRequestWithContext(ctx, "GET", jobURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jobURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("greenhouse %s: build request: %w", slug, err)
 	}
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {

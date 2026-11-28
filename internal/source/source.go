@@ -1,3 +1,4 @@
+// Package source fetches job postings from applicant tracking systems (ATS).
 package source
 
 import "context"
@@ -15,7 +16,12 @@ type Job struct {
 	Hidden      bool // Ashby has non-public jobs; zero value = shown on the board
 }
 
+// Source is one ATS's public job board API.
 type Source interface {
+	// Name is the ATS name, the same as companies.ats in the DB (e.g. "greenhouse").
 	Name() string
+	// Fetch returns every job on the board of the company with this slug.
+	// Any failure returns (nil, err); an empty board returns (empty, nil).
+	// The poller relies on this: only a successful fetch delists jobs.
 	Fetch(ctx context.Context, slug string) ([]Job, error)
 }

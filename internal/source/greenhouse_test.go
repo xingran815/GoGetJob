@@ -97,10 +97,11 @@ func TestGreenhouseFetch_ParsesJobs(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGreenhouseFetch_RequestURL(t *testing.T) {
-	var gotPath, gotContent string
+	var gotPath, gotContent, gotUA string
 	g := newFakeGreenhouse(t, func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotContent = r.URL.Query().Get("content")
+		gotUA = r.UserAgent()
 		w.Write([]byte(`{"jobs":[],"meta":{"total":0}}`))
 	})
 
@@ -112,6 +113,9 @@ func TestGreenhouseFetch_RequestURL(t *testing.T) {
 	}
 	if gotContent != "true" {
 		t.Errorf("content query = %q, want true", gotContent)
+	}
+	if gotUA != userAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUA, userAgent)
 	}
 }
 
