@@ -106,6 +106,18 @@ Seen but not worth a client yet (one small company each): Gem (shaped
 like Greenhouse; cheap if needed), SAP SuccessFactors, rexx, Rippling,
 HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
 
+## Pre-filter: German job boards
+
+The pre-filter word lists are English. Personio boards are often German,
+so a German title passes the title lists unseen.
+
+- Seen in the first Personio dev poll (2026-11-29): an accounting clerk job
+  ("Sachbearbeiter ... Buchhaltung") was dropped only because its
+  department is "Finance", not because of its title.
+- Fix: add German words to the lists in `profile/` (title deny list first:
+  Buchhaltung, Vertrieb, Werkstudent, Praktikum, ...), with golden cases.
+- Check `(m/w/d)` and `(all genders)` in titles: they must not match a word.
+
 ## Smaller items
 
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
