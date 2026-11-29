@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,8 +26,9 @@ import (
 //  2. An unknown board looks like an empty one: the list answers 200 with
 //     {"totalFound":0,"content":[]}. So after an empty list, Fetch asks the
 //     careers page https://careers.smartrecruiters.com/{slug} (without
-//     following redirects): 200 for a real board, a redirect for an unknown
-//     one.
+//     following redirects): an unknown board redirects to the start page
+//     https://jobs.smartrecruiters.com/. A real board answers 200, or
+//     redirects to the company's own career site.
 //  3. A list page holds at most 100 jobs, so a board needs several requests.
 //
 // A job's public page needs no request: https://jobs.smartrecruiters.com/
@@ -34,6 +36,9 @@ import (
 
 // maxSmartRecruitersPages stops the page loop even if the API keeps
 // answering with new items. At 100 jobs per page it is far above any board.
+// The real limit is lower: the pages are read one after another inside the
+// poller's fetch deadline (8 s by default, about 0.3 s per page), so a board
+// above roughly 2,500 jobs fails every poll until that deadline is raised.
 const maxSmartRecruitersPages = 1000
 
 // smartRecruitersLabel is the {id, label} pair that the API uses for
@@ -188,6 +193,7 @@ func (s *SmartRecruiters) Fetch(ctx context.Context, slug string) ([]Job, error)
 	jobs := make([]Job, 0) // non-nil even when empty
 	seenIDs := make(map[string]bool)
 	offset := 0
+	totalFoundOnFirstPage := 0
 
 	for pageNumber := 1; ; pageNumber++ {
 		if pageNumber > maxSmartRecruitersPages {
@@ -197,6 +203,17 @@ func (s *SmartRecruiters) Fetch(ctx context.Context, slug string) ([]Job, error)
 		page, err := s.fetchListPage(ctx, slug, offset)
 		if err != nil {
 			return nil, fmt.Errorf("smartrecruiters %s: %w", slug, err)
+		}
+
+		// The board changed while we were reading it (a job was published
+		// or removed). That shifts items between pages, so a job that is
+		// still listed can fall into the gap and be missing from the
+		// result. Fail instead; the next poll reads the board again.
+		if pageNumber == 1 {
+			totalFoundOnFirstPage = page.TotalFound
+		} else if page.TotalFound != totalFoundOnFirstPage {
+			return nil, fmt.Errorf("smartrecruiters %s: board changed while reading (totalFound %d, then %d at offset %d)",
+				slug, totalFoundOnFirstPage, page.TotalFound, offset)
 		}
 
 		// A page that ends the loop early would be a half-read board, and a
@@ -211,8 +228,8 @@ func (s *SmartRecruiters) Fetch(ctx context.Context, slug string) ([]Job, error)
 			if job.SourceJobID == "" {
 				return nil, fmt.Errorf("smartrecruiters %s: item %d on the page at offset %d has no id", slug, i+1, offset)
 			}
-			// totalFound can change while we page, which shifts items from
-			// one page to the next: keep the first copy of an id.
+			// One job removed and one added during the read keep totalFound
+			// equal but still shift items: keep the first copy of an id.
 			if seenIDs[job.SourceJobID] {
 				continue
 			}
@@ -247,7 +264,12 @@ func (s *SmartRecruiters) FetchDetail(ctx context.Context, slug string, ref JobR
 
 	var posting smartRecruitersPostingDetail
 	detailURL := s.postingsURL(slug) + "/" + url.PathEscape(jobID)
-	if err := s.getJSON(ctx, detailURL, &posting); err != nil {
+	err := s.getJSON(ctx, detailURL, &posting)
+	if errors.Is(err, ErrNotFound) {
+		// ErrNotFound's own text says "board not found"; here it is the job.
+		return Detail{}, fmt.Errorf("smartrecruiters %s: job %s is gone: %w", slug, jobID, err)
+	}
+	if err != nil {
 		return Detail{}, fmt.Errorf("smartrecruiters %s: job %s: %w", slug, jobID, err)
 	}
 
@@ -318,7 +340,7 @@ func (s *SmartRecruiters) checkBoardExists(ctx context.Context, slug string) err
 	req.Header.Set("User-Agent", userAgent)
 
 	// A shallow copy keeps the caller's client (timeout, transport) but
-	// stops at the first answer: a redirect is the sign of an unknown board.
+	// stops at the first answer, so the redirect target can be read.
 	clientWithoutRedirects := *s.httpClient
 	clientWithoutRedirects.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -331,56 +353,78 @@ func (s *SmartRecruiters) checkBoardExists(ctx context.Context, slug string) err
 	defer resp.Body.Close()
 
 	statusCode := resp.StatusCode
+	isRedirect := statusCode >= 300 && statusCode < 400
 	switch {
 	case statusCode == http.StatusOK:
 		return nil
 	case statusCode == http.StatusTooManyRequests:
 		return fmt.Errorf("careers page: status %d: %w", statusCode, ErrRateLimited)
-	case statusCode == http.StatusNotFound || (statusCode >= 300 && statusCode < 400):
+	case statusCode == http.StatusNotFound:
 		return fmt.Errorf("empty list and careers page: status %d: %w", statusCode, ErrNotFound)
+	case isRedirect:
+		if s.isJobsStartPage(resp.Header.Get("Location")) {
+			return fmt.Errorf("empty list and careers page redirects to the start page: status %d: %w", statusCode, ErrNotFound)
+		}
+		return nil // the company's own career site: the board exists
 	default:
 		return fmt.Errorf("careers page: unexpected status %d", statusCode)
 	}
 }
 
+// isJobsStartPage reports whether redirectTarget is the start page of the
+// job pages host (https://jobs.smartrecruiters.com/), where the careers page
+// sends every unknown board. A target that cannot be read counts as the
+// start page too: "unknown board" is the answer that never delists a job.
+func (s *SmartRecruiters) isJobsStartPage(redirectTarget string) bool {
+	target, err := url.Parse(redirectTarget)
+	if err != nil || target.Host == "" {
+		return true
+	}
+	jobPages, err := url.Parse(s.jobPageURL)
+	if err != nil {
+		return true
+	}
+	return strings.EqualFold(target.Host, jobPages.Host) && (target.Path == "" || target.Path == "/")
+}
+
 // toJob converts one list item to our Job. Description stays empty.
-func (sp smartRecruitersPosting) toJob(jobPageURL, slug string) Job {
-	office := sp.officeName()
+func (posting smartRecruitersPosting) toJob(jobPageURL, slug string) Job {
+	office := posting.officeName()
 	var offices []string
 	if office != "" {
 		offices = []string{office}
 	}
 
-	id := strings.TrimSpace(sp.ID)
-	companyIdentifier := strings.TrimSpace(sp.Company.Identifier)
+	id := strings.TrimSpace(posting.ID)
+	companyIdentifier := strings.TrimSpace(posting.Company.Identifier)
 	if companyIdentifier == "" {
 		companyIdentifier = slug
 	}
 
 	return Job{
 		SourceJobID: id,
-		Title:       strings.TrimSpace(sp.Name),
-		Location:    sp.locationWithWorkplace(office),
-		Departments: nonEmptyUniqueNames(sp.Department.Label, sp.Function.Label),
+		Title:       strings.TrimSpace(posting.Name),
+		Location:    posting.locationWithWorkplace(office),
+		Departments: nonEmptyUniqueNames(posting.Department.Label, posting.Function.Label),
 		Offices:     offices,
 		URL:         jobPageURL + "/" + url.PathEscape(companyIdentifier) + "/" + url.PathEscape(id),
-		PostedAt:    releasedDateInUTC(sp.ReleasedDate),
-		Hidden:      sp.Visibility != "PUBLIC",
+		PostedAt:    releasedDateInUTC(posting.ReleasedDate),
+		Hidden:      posting.Visibility != "PUBLIC",
 
-		EmploymentType: strings.TrimSpace(sp.TypeOfEmployment.Label),
+		EmploymentType: strings.TrimSpace(posting.TypeOfEmployment.Label),
 	}
 }
 
 // officeName returns the cleaned place of the job: fullLocation, or when
 // nothing is left of it, city, region and country code.
-func (sp smartRecruitersPosting) officeName() string {
-	if office := cleanLocationParts(strings.Split(sp.Location.FullLocation, ",")); office != "" {
+func (posting smartRecruitersPosting) officeName() string {
+	if office := cleanLocationParts(strings.Split(posting.Location.FullLocation, ",")); office != "" {
 		return office
 	}
 	return cleanLocationParts([]string{
-		sp.Location.City,
-		sp.Location.Region,
-		strings.ToUpper(sp.Location.Country),
+		posting.Location.City,
+		posting.Location.Region,
+		strings.ToUpper(posting.Location.Country),
 	})
 }
 
@@ -401,25 +445,28 @@ func cleanLocationParts(parts []string) string {
 // locationWithWorkplace adds "; Remote" and "; Hybrid" to the office, each
 // only when the word is not in it yet ("Remote - US"): the same rule as in
 // the Lever client.
-func (sp smartRecruitersPosting) locationWithWorkplace(office string) string {
+func (posting smartRecruitersPosting) locationWithWorkplace(office string) string {
 	location := office
-	addWord := func(word string) {
-		if strings.Contains(strings.ToLower(location), strings.ToLower(word)) {
-			return
-		}
-		if location == "" {
-			location = word
-		} else {
-			location += "; " + word
-		}
+	if posting.Location.Remote {
+		location = appendWorkplace(location, "Remote")
 	}
-	if sp.Location.Remote {
-		addWord("Remote")
-	}
-	if sp.Location.Hybrid {
-		addWord("Hybrid")
+	if posting.Location.Hybrid {
+		location = appendWorkplace(location, "Hybrid")
 	}
 	return location
+}
+
+// appendWorkplace returns location with "; word" added, or location as it
+// is when the word is already in it. An empty location becomes the word.
+func appendWorkplace(location, word string) string {
+	switch {
+	case strings.Contains(strings.ToLower(location), strings.ToLower(word)):
+		return location
+	case location == "":
+		return word
+	default:
+		return location + "; " + word
+	}
 }
 
 // nonEmptyUniqueNames trims the names and drops empty ones and repeats.

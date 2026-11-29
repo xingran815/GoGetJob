@@ -670,13 +670,37 @@ func TestSmartRecruitersFetch_EmptyPageBeforeTheEndIsAnError(t *testing.T) {
 	}
 }
 
-// totalFound moves while the board is read: the fetch uses the totalFound of
-// the page it just got, never returns an id twice, and ends.
-func TestSmartRecruitersFetch_TotalFoundChanges(t *testing.T) {
+// A short page in the middle of the list is fine: the next request starts
+// after the items received, not after the page size, and the fetch goes on
+// until totalFound is reached.
+func TestSmartRecruitersFetch_ShortPageBeforeTheEnd(t *testing.T) {
+	f := newFakeSR(t, srScript(t, map[string]string{
+		"0": srPage(0, 3, 5, srItems([]string{"a", "b"})...), // 2 items although the page size is 3
+		"2": srPage(2, 3, 5, srItems([]string{"c", "d"})...),
+		"4": srPage(4, 3, 5, srItems([]string{"e"})...),
+	}), nil)
+	f.pageSize = 3
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if want := []string{"a", "b", "c", "d", "e"}; !slices.Equal(srJobIDs(jobs), want) {
+		t.Errorf("ids = %v, want %v", srJobIDs(jobs), want)
+	}
+	if want := []string{"0", "2", "4"}; !slices.Equal(f.api.offsets(), want) {
+		t.Errorf("offsets = %v, want %v", f.api.offsets(), want)
+	}
+}
+
+// totalFound moves while the board is read: a job was published or removed,
+// which shifts items between pages, so a job that is still listed can be
+// missing from the pages we read. The fetch fails (the next poll reads the
+// board again) instead of returning a list that would delist that job.
+func TestSmartRecruitersFetch_TotalFoundChangesIsAnError(t *testing.T) {
 	tests := []struct {
 		name        string
 		pages       map[string]string
-		wantIDs     []string
 		wantOffsets []string
 	}{
 		{
@@ -686,25 +710,16 @@ func TestSmartRecruitersFetch_TotalFoundChanges(t *testing.T) {
 				"2": srPage(2, 2, 5, srItems([]string{"c", "d"})...),
 				"4": srPage(4, 2, 5, srItems([]string{"e"})...),
 			},
-			wantIDs:     []string{"a", "b", "c", "d", "e"},
-			wantOffsets: []string{"0", "2", "4"},
-		},
-		{
-			name: "shrinks",
-			pages: map[string]string{
-				"0": srPage(0, 2, 6, srItems([]string{"a", "b"})...),
-				"2": srPage(2, 2, 3, srItems([]string{"c", "d"})...),
-			},
-			wantIDs:     []string{"a", "b", "c", "d"},
 			wantOffsets: []string{"0", "2"},
 		},
 		{
-			name: "a job shifted onto the next page",
+			// "a" was removed after page 1: "c" moved to page 1 and is in
+			// neither page we read.
+			name: "shrinks",
 			pages: map[string]string{
-				"0": srPage(0, 2, 4, srItems([]string{"a", "b"})...),
-				"2": srPage(2, 2, 4, srItems([]string{"b", "c"})...),
+				"0": srPage(0, 2, 5, srItems([]string{"a", "b"})...),
+				"2": srPage(2, 2, 4, srItems([]string{"d", "e"})...),
 			},
-			wantIDs:     []string{"a", "b", "c"},
 			wantOffsets: []string{"0", "2"},
 		},
 		{
@@ -713,8 +728,6 @@ func TestSmartRecruitersFetch_TotalFoundChanges(t *testing.T) {
 				"0": srPage(0, 2, 3, srItems([]string{"a", "b"})...),
 				"2": srPage(2, 2, 4, srItems([]string{"b", "c"})...),
 			},
-			// Offset 2 + 2 items received = 4 >= totalFound 4: stop.
-			wantIDs:     []string{"a", "b", "c"},
 			wantOffsets: []string{"0", "2"},
 		},
 	}
@@ -724,17 +737,41 @@ func TestSmartRecruitersFetch_TotalFoundChanges(t *testing.T) {
 			f.pageSize = 2
 
 			jobs, err := f.Fetch(context.Background(), "acme")
-			if err != nil {
-				t.Fatalf("Fetch: %v", err)
+			if err == nil {
+				t.Fatalf("expected an error, got nil (ids %v)", srJobIDs(jobs))
 			}
-			srNoDuplicates(t, jobs)
-			if !slices.Equal(srJobIDs(jobs), tc.wantIDs) {
-				t.Errorf("ids = %v, want %v", srJobIDs(jobs), tc.wantIDs)
+			if jobs != nil {
+				t.Errorf("jobs = %v, want nil", srJobIDs(jobs))
+			}
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrRateLimited) {
+				t.Errorf("err = %v, want a plain error", err)
 			}
 			if !slices.Equal(f.api.offsets(), tc.wantOffsets) {
-				t.Errorf("offsets = %v, want %v", f.api.offsets(), tc.wantOffsets)
+				t.Errorf("offsets = %v, want %v (stop at the first page that differs)", f.api.offsets(), tc.wantOffsets)
+			}
+			if n := f.careers.count(); n != 0 {
+				t.Errorf("%d careers requests, want 0", n)
 			}
 		})
+	}
+}
+
+// One job removed and one published during the read: totalFound stays the
+// same, but an item appears on two pages. No id is returned twice.
+func TestSmartRecruitersFetch_RepeatedIDAcrossPages(t *testing.T) {
+	f := newFakeSR(t, srScript(t, map[string]string{
+		"0": srPage(0, 2, 4, srItems([]string{"a", "b"})...),
+		"2": srPage(2, 2, 4, srItems([]string{"b", "c"})...),
+	}), nil)
+	f.pageSize = 2
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	srNoDuplicates(t, jobs)
+	if want := []string{"a", "b", "c"}; !slices.Equal(srJobIDs(jobs), want) {
+		t.Errorf("ids = %v, want %v", srJobIDs(jobs), want)
 	}
 }
 
@@ -1008,34 +1045,63 @@ func TestSmartRecruitersFetch_EmptyBoard_CareersCheck(t *testing.T) {
 	}
 }
 
-// A 302 means "no such board". The redirect is not followed: the careers
-// server sees one request and the redirect target none.
-func TestSmartRecruitersFetch_EmptyBoard_RedirectIsNotFollowed(t *testing.T) {
-	target := &srLog{}
-	targetSrv := httptest.NewServer(target.wrap(srStatus(200)))
-	t.Cleanup(targetSrv.Close)
+// Where the careers page redirects to tells an unknown board from a real
+// one. Unknown boards go to the start page of the job pages host; a company
+// with its own career site goes there. The redirect is never followed: the
+// careers server sees one request and the redirect target none.
+func TestSmartRecruitersFetch_EmptyBoard_Redirects(t *testing.T) {
+	ownSite := &srLog{}
+	ownSiteSrv := httptest.NewServer(ownSite.wrap(srStatus(200)))
+	t.Cleanup(ownSiteSrv.Close)
 
+	tests := []struct {
+		name         string
+		location     string // Location header; "" sends none
+		wantNotFound bool
+	}{
+		{"start page with slash", jobPageTest + "/", true},
+		{"start page without slash", jobPageTest, true},
+		{"start page, host in capitals", strings.ToUpper(jobPageTest) + "/", true},
+		{"no Location header", "", true},
+		{"relative target", "/somewhere", true},
+		{"the company's own career site", ownSiteSrv.URL + "/en", false},
+		{"a page below the job pages host", jobPageTest + "/Acme", false},
+	}
 	for _, code := range []int{http.StatusFound, http.StatusMovedPermanently, http.StatusSeeOther} {
-		t.Run(strconv.Itoa(code), func(t *testing.T) {
-			before := target.count()
-			f := newFakeSR(t, nil, func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, targetSrv.URL+"/elsewhere", code)
-			})
+		for _, tc := range tests {
+			t.Run(strconv.Itoa(code)+" "+tc.name, func(t *testing.T) {
+				before := ownSite.count()
+				f := newFakeSR(t, nil, func(w http.ResponseWriter, r *http.Request) {
+					if tc.location != "" {
+						w.Header().Set("Location", tc.location)
+					}
+					w.WriteHeader(code)
+				})
 
-			jobs, err := f.Fetch(context.Background(), "acme")
-			if !errors.Is(err, ErrNotFound) {
-				t.Fatalf("err = %v, want ErrNotFound", err)
-			}
-			if jobs != nil {
-				t.Errorf("jobs = %v, want nil", jobs)
-			}
-			if n := f.careers.count(); n != 1 {
-				t.Errorf("%d careers requests, want exactly 1", n)
-			}
-			if n := target.count() - before; n != 0 {
-				t.Errorf("redirect target got %d requests, want 0 (redirects must not be followed)", n)
-			}
-		})
+				jobs, err := f.Fetch(context.Background(), "acme")
+				if tc.wantNotFound {
+					if !errors.Is(err, ErrNotFound) {
+						t.Fatalf("err = %v, want ErrNotFound", err)
+					}
+					if jobs != nil {
+						t.Errorf("jobs = %v, want nil", jobs)
+					}
+				} else {
+					if err != nil {
+						t.Fatalf("Fetch: %v, want an empty board (the board exists)", err)
+					}
+					if jobs == nil || len(jobs) != 0 {
+						t.Errorf("jobs = %#v, want an empty, non-nil slice", jobs)
+					}
+				}
+				if n := f.careers.count(); n != 1 {
+					t.Errorf("%d careers requests, want exactly 1", n)
+				}
+				if n := ownSite.count() - before; n != 0 {
+					t.Errorf("redirect target got %d requests, want 0 (redirects must not be followed)", n)
+				}
+			})
+		}
 	}
 }
 
@@ -1051,8 +1117,8 @@ func TestSmartRecruitersFetch_NoCareersCheckWithJobs(t *testing.T) {
 	}
 }
 
-// totalFound 0 with an empty content, and also content missing or null, is an
-// empty list: one list request, one careers request.
+// totalFound 0 with an empty content is an empty list: one list request,
+// one careers request.
 func TestSmartRecruitersFetch_EmptyListShapes(t *testing.T) {
 	// A real empty list: one list request, one careers request, empty board.
 	for _, body := range []string{
