@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 )
 
@@ -65,4 +66,32 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 		return cfg, 0, fmt.Errorf("config %s: poll.max_body_mb: must not be negative, got %d", path, fc.Poll.MaxBodyMB)
 	}
 	return cfg, fc.Poll.MaxBodyMB << 20, nil
+}
+
+// loadPrefilter reads the pre-filter word lists from the YAML file at path
+// (the private profile/prefilter.yaml). ok is false when the file does not
+// exist: the caller then skips the pre-filter. A file that can't be read
+// or parsed is an error, and so is a file with no words at all (empty,
+// only comments, or cut off while copying): with empty lists every job
+// would be kept and marked as filtered, and that cannot be undone.
+func loadPrefilter(path string) (cfg match.PrefilterConfig, ok bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, false, nil
+	}
+	if err != nil {
+		return cfg, false, fmt.Errorf("read prefilter %s: %w", path, err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true) // a typo like "title_dropp:" is an error
+	// io.EOF means the file is empty or only comments: caught by IsEmpty below.
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return cfg, false, fmt.Errorf("parse prefilter %s: %w", path, err)
+	}
+	if cfg.IsEmpty() {
+		return cfg, false, fmt.Errorf("prefilter %s: every word list is empty, so no job would be dropped; "+
+			"fill the lists (an AI agent can build them with you from docs/queries/prefilter-words.sql), "+
+			"or remove the file to skip the pre-filter", path)
+	}
+	return cfg, true, nil
 }

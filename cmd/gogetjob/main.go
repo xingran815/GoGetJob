@@ -21,8 +21,9 @@ import (
 func main() {
 	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
+	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] <migrate|poll|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] <migrate|poll|company|serve>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -44,12 +45,13 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
-		cfg, maxBodyBytes, err := loadPollConfig(*configPath)
+		pollCfg, maxBodyBytes, err := loadPollConfig(*configPath)
 		if err != nil {
 			log.Fatal(err)
 		}
-		p := poller.New(db, initSources(maxBodyBytes), cfg)
-		if err := p.Run(context.Background()); err != nil {
+		companyPoller := poller.New(db, initSources(maxBodyBytes), pollCfg)
+		// A non-zero exit tells cron, or an agent, that someone must look.
+		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

@@ -9,6 +9,7 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
 ~/gogetjob/
   bin/gogetjob        the binary (bin/gogetjob.prev = the one before)
   config.yaml         settings
+  profile/prefilter.yaml   pre-filter word lists (private, not in git)
   data/gogetjob.db    SQLite DB (WAL)
   logs/poll.log       poll output
   poll.sh             what cron calls every 30 min
@@ -27,6 +28,21 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o gogetjob-linux-arm64 ./cmd/gog
 scp gogetjob-linux-arm64 <vm>:gogetjob/bin/gogetjob.new
 ssh <vm> 'cd gogetjob/bin && cp gogetjob gogetjob.prev && mv gogetjob.new gogetjob'
 ```
+
+The pre-filter word lists are private, so they are copied by hand, once
+and after every change (`mkdir` is only needed the first time):
+
+```bash
+ssh <vm> 'mkdir -p gogetjob/profile'
+scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
+```
+
+- Without that file `poll` still fetches, logs `match: prefilter skipped`,
+  and the jobs wait in state `new`.
+- With an empty or broken file `poll` stops before fetching and says why.
+- A changed list only applies to jobs that are still `new`. Jobs already
+  `filtered_out` or `detailed` keep their state; re-judging them is not
+  built yet.
 
 The next cron poll migrates. To check at once: `ssh <vm> 'cd gogetjob && ./poll.sh'`
 and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.
