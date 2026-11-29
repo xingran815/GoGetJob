@@ -16,19 +16,23 @@ import (
 // company. Test for it with errors.Is.
 var errSavesFailed = errors.New("poll finished, but not everything was saved")
 
-// runPoll is one poll run, in three steps:
+// runPoll is one poll run, in four steps:
 //
 //  1. load the pre-filter word lists (a broken or empty file stops the
 //     run here, before any fetch)
 //  2. fetch and save every company
 //  3. pre-filter the jobs in state 'new'
+//  4. detail stage: the jobs in state 'kept' get their description
 //
-// Step 3 also runs when step 2 could not save some companies: the others
-// are saved and should not wait. In that case runPoll returns an error
-// that wraps errSavesFailed, names the failed saves and says what to
-// decide. If step 3 fails too, both errors are returned together.
-// A missing word list file skips step 3; that is not an error.
-func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string) error {
+// Steps 3 and 4 also run when an earlier step failed: step 3 when step 2
+// could not save some companies (the others are saved and should not
+// wait), step 4 when step 3 failed or was skipped (jobs kept by an earlier
+// run may still be waiting). All errors are returned together. An error
+// from step 2 wraps errSavesFailed, names the failed saves and says what
+// to decide. A missing word list file skips step 3; that is not an error.
+//
+// detailCfg.Sources are the same clients the poller fetches with.
+func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig) error {
 	prefilterCfg, prefilterFound, err := loadPrefilter(prefilterPath)
 	if err != nil {
 		return err
@@ -41,15 +45,16 @@ func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, pref
 			errSavesFailed, savesErr)
 	}
 
+	var prefilterErr error
 	if prefilterFound {
-		if err := match.RunPrefilter(ctx, db, prefilterCfg, time.Now()); err != nil {
-			return errors.Join(savesErr, err)
-		}
+		prefilterErr = match.RunPrefilter(ctx, db, prefilterCfg, time.Now())
 	} else {
 		// Without word lists every job would be kept, so skip the stage:
 		// the jobs wait in state 'new' until the file is there.
 		log.Printf("match: prefilter skipped: %s not found", prefilterPath)
 	}
 
-	return savesErr // nil when every company was saved
+	detailErr := match.RunDetail(ctx, db, detailCfg, time.Now())
+
+	return errors.Join(savesErr, prefilterErr, detailErr) // nil when all three are nil
 }

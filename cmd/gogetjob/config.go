@@ -21,6 +21,9 @@ import (
 //	  workers: 3
 //	  fetch_timeout: 8s
 //	  max_body_mb: 20
+//	detail:
+//	  max_per_run: 50
+//	  request_timeout: 8s
 //
 // Every key is optional.
 type fileConfig struct {
@@ -29,29 +32,43 @@ type fileConfig struct {
 		FetchTimeout string `yaml:"fetch_timeout"` // a Go duration: "8s", "1m30s"
 		MaxBodyMB    int64  `yaml:"max_body_mb"`   // 1 MB = 1<<20 bytes
 	} `yaml:"poll"`
+	Detail struct {
+		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
+		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
+	} `yaml:"detail"`
+}
+
+// readFileConfig reads and parses the YAML config file at path.
+// A missing file gives an empty fileConfig: all defaults. A file that
+// exists but can't be read or parsed is an error: a typo should not be
+// silently ignored.
+func readFileConfig(path string) (fileConfig, error) {
+	var fc fileConfig
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fc, nil // no file: all defaults
+	}
+	if err != nil {
+		return fc, fmt.Errorf("read config %s: %w", path, err)
+	}
+
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true) // a key not in fileConfig (a typo like "worker:") is an error
+	// io.EOF means the file is empty or only comments: all defaults.
+	if err := dec.Decode(&fc); err != nil && !errors.Is(err, io.EOF) {
+		return fc, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return fc, nil
 }
 
 // loadPollConfig reads the poll settings from the YAML file at path, and
 // the response size cap for the ATS clients (maxBodyBytes).
 // A missing file or a missing key leaves that field at zero, so its
-// default is used (poller.New, source.DefaultMaxBodyBytes). A file that
-// exists but can't be read or parsed is an error: a typo should not be
-// silently ignored.
+// default is used (poller.New, source.DefaultMaxBodyBytes).
 func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return cfg, 0, nil // no file: all defaults
-	}
+	fc, err := readFileConfig(path)
 	if err != nil {
-		return cfg, 0, fmt.Errorf("read config %s: %w", path, err)
-	}
-
-	var fc fileConfig
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true) // a key not in fileConfig (a typo like "worker:") is an error
-	// io.EOF means the file is empty or only comments: all defaults.
-	if err := dec.Decode(&fc); err != nil && !errors.Is(err, io.EOF) {
-		return cfg, 0, fmt.Errorf("parse config %s: %w", path, err)
+		return cfg, 0, err
 	}
 
 	cfg.Workers = fc.Poll.Workers
@@ -66,6 +83,49 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 		return cfg, 0, fmt.Errorf("config %s: poll.max_body_mb: must not be negative, got %d", path, fc.Poll.MaxBodyMB)
 	}
 	return cfg, fc.Poll.MaxBodyMB << 20, nil
+}
+
+// loadDetailConfig reads the detail stage settings from the YAML file at
+// path. A missing file or a missing key gives the default:
+//
+//	detail.max_per_run      match.DefaultDetailMaxPerRun
+//	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
+//	                        when that is not set either
+//
+// The caller fills in cfg.Sources.
+func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+
+	cfg.MaxPerRun = match.DefaultDetailMaxPerRun
+	if fc.Detail.MaxPerRun != nil {
+		cfg.MaxPerRun = *fc.Detail.MaxPerRun
+	}
+	if cfg.MaxPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: detail.max_per_run: must not be negative, got %d", path, cfg.MaxPerRun)
+	}
+
+	// One detail request is one HTTP call, like one company's fetch, so it
+	// gets the same deadline unless the file says otherwise.
+	timeoutKey, timeoutText := "detail.request_timeout", fc.Detail.RequestTimeout
+	if timeoutText == "" {
+		timeoutKey, timeoutText = "poll.fetch_timeout", fc.Poll.FetchTimeout
+	}
+	cfg.RequestTimeout = poller.DefaultFetchTimeout
+	if timeoutText != "" {
+		d, err := time.ParseDuration(timeoutText)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: %s: %w", path, timeoutKey, err)
+		}
+		cfg.RequestTimeout = d
+	}
+	if cfg.RequestTimeout <= 0 {
+		// 0 would expire every request at once.
+		return cfg, fmt.Errorf("config %s: %s: must be greater than 0 for detail requests, got %s", path, timeoutKey, cfg.RequestTimeout)
+	}
+	return cfg, nil
 }
 
 // loadPrefilter reads the pre-filter word lists from the YAML file at path

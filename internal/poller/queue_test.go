@@ -7,11 +7,16 @@ package poller
 //   - A first-seen job gets an applications row: state 'new'.
 //   - jobs.content_changed_at = now on insert, and on update only when the
 //     content_hash changed; otherwise it keeps its old value.
-//   - Changed content while new, detailed, filtered_out or scored → back to
+//   - Changed content while new, kept, detailed, filtered_out or scored → back to
 //     'new': state_changed_at = now, attempts = 0, error and reason NULL.
 //   - Changed content while notified or later → applications row untouched.
 //   - Unchanged content → applications row untouched.
 //   - A seen job with no applications row gets one (state new).
+//   - An empty description from the source (a list-only source) never
+//     overwrites a stored one: the description stays, the job does not count
+//     as changed, content_changed_at and the applications row stay.
+//   - A non-empty description still overwrites the stored one, and the job
+//     counts as changed.
 //   - All of it in the company's transaction: a failed save leaves no rows.
 //   - departments, offices (JSON arrays) and posted_at are stored.
 
@@ -129,6 +134,7 @@ func TestQueue_ChangedContent(t *testing.T) {
 		reset bool
 	}{
 		{"new", true},
+		{"kept", true},
 		{"detailed", true},
 		{"filtered_out", true},
 		{"scored", true},
@@ -322,5 +328,84 @@ func TestSaveFetch_CountsNewAndChanged(t *testing.T) {
 	}
 	if want := (upsertCounts{new: 1, changed: 1}); got != want {
 		t.Errorf("second save: %+v, want %+v (1 unchanged, 1 edited, 1 new)", got, want)
+	}
+}
+
+// storedDescription returns jobs.description and jobs.detail_fetched_at of a job.
+func storedDescription(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (description, detailFetchedAt sql.NullString) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT description, detail_fetched_at FROM jobs
+		WHERE company_id = ? AND source_job_id = ?`, companyID, sourceJobID).
+		Scan(&description, &detailFetchedAt); err != nil {
+		t.Fatal(err)
+	}
+	return description, detailFetchedAt
+}
+
+// A list-only source sends no description. The description the detail stage
+// saved must survive the next poll, and the job must not count as changed
+// (otherwise it would go back to 'new' and be fetched again every poll).
+func TestQueue_EmptyDescriptionKeepsStoredOne(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	ctx := context.Background()
+	listOnly := job("1", "GPU Engineer")
+	listOnly.Description = "" // a list-only source
+	if _, err := saveFetch(ctx, db, acme, []source.Job{listOnly}, ts(t1)); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the detail stage would have done.
+	const stored = "We run GPU clusters."
+	if _, err := db.Exec(`UPDATE jobs SET description = ?, detail_fetched_at = ?
+		WHERE company_id = ? AND source_job_id = '1'`, stored, ts(t1), acme); err != nil {
+		t.Fatal(err)
+	}
+	setApp(t, db, acme, "1", "detailed")
+	before, _ := getApp(t, db, acme, "1")
+
+	got, err := saveFetch(ctx, db, acme, []source.Job{listOnly}, ts(t2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if description, _ := storedDescription(t, db, acme, "1"); description.String != stored {
+		t.Errorf("description = %q after a poll with an empty one, want the stored %q", description.String, stored)
+	}
+	if want := (upsertCounts{}); got != want {
+		t.Errorf("counts = %+v, want %+v (nothing changed)", got, want)
+	}
+	if changedAt := contentChangedAt(t, db, acme, "1"); changedAt != ts(t1) {
+		t.Errorf("content_changed_at = %q, want unchanged %s", changedAt, ts(t1))
+	}
+	if after, _ := getApp(t, db, acme, "1"); after != before {
+		t.Errorf("applications row changed:\n before %+v\n after  %+v", before, after)
+	}
+}
+
+// A source that sends descriptions (like Greenhouse) stays the truth: a new
+// text replaces the stored one. Guards against over-fixing the empty case.
+func TestQueue_NonEmptyDescriptionStillOverwrites(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	ctx := context.Background()
+	first := job("1", "GPU Engineer")
+	first.Description = "Old text."
+	if _, err := saveFetch(ctx, db, acme, []source.Job{first}, ts(t1)); err != nil {
+		t.Fatal(err)
+	}
+
+	edited := job("1", "GPU Engineer")
+	edited.Description = "New text."
+	got, err := saveFetch(ctx, db, acme, []source.Job{edited}, ts(t2))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if description, _ := storedDescription(t, db, acme, "1"); description.String != "New text." {
+		t.Errorf("description = %q, want %q", description.String, "New text.")
+	}
+	if want := (upsertCounts{changed: 1}); got != want {
+		t.Errorf("counts = %+v, want %+v", got, want)
 	}
 }

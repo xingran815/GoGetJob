@@ -14,7 +14,8 @@ func migrateUpTo(t *testing.T, db *sql.DB, stop string) {
 	if _, err := db.Exec(`CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"migrations/001_init.sql", "migrations/002_is_listed.sql"} {
+	for _, name := range []string{"migrations/001_init.sql", "migrations/002_is_listed.sql",
+		"migrations/003_match_states.sql"} {
 		if name >= stop {
 			break
 		}

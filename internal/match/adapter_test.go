@@ -11,6 +11,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"gogetjob/internal/source"
 )
 
 // testWords are word lists for the tests. TestDecide and TestStage use
@@ -62,4 +64,46 @@ func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 // and now as the run's clock (written to state_changed_at, UTC RFC 3339).
 func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) error {
 	return RunPrefilter(ctx, db, toConfig(w), now)
+}
+
+// callDetailStage runs your detail stage once on db.
+//
+//   - sources is keyed by companies.ats. For each entry, build a source.Source
+//     whose Name and Fetch come from entry.fake.
+//   - When entry.hasDetail is true, wrap the fake in a type of yours that
+//     implements your DetailFetcher by calling entry.fake.detail(ctx, slug,
+//     ref.SourceJobID, ref.URL); wrap its description in your Detail.
+//     When it is false, pass a plain source.Source (no detail support).
+//   - maxRequests is the cap of detail requests for this run; now is the
+//     run's clock. If your stage takes a per-request timeout, pass
+//     testDetailTimeout.
+//   - Then call your stage and return its error.
+func callDetailStage(ctx context.Context, db *sql.DB, sources map[string]testDetailSource, maxRequests int, now time.Time) error {
+	cfg := DetailConfig{
+		Sources:        map[string]source.Source{},
+		MaxPerRun:      maxRequests,
+		RequestTimeout: testDetailTimeout,
+	}
+	for ats, entry := range sources {
+		if entry.hasDetail {
+			cfg.Sources[ats] = fakeWithDetail{entry.fake}
+		} else {
+			cfg.Sources[ats] = entry.fake // Name and Fetch only
+		}
+	}
+	return RunDetail(ctx, db, cfg, now)
+}
+
+// fakeWithDetail adds FetchDetail to a fake, so it is a source.DetailFetcher.
+// Name and Fetch come from the embedded fake.
+type fakeWithDetail struct {
+	*fakeDetailSource
+}
+
+func (f fakeWithDetail) FetchDetail(ctx context.Context, slug string, ref source.JobRef) (source.Detail, error) {
+	description, err := f.detail(ctx, slug, ref.SourceJobID, ref.URL)
+	if err != nil {
+		return source.Detail{}, err
+	}
+	return source.Detail{Description: description}, nil
 }

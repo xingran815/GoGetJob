@@ -77,7 +77,8 @@ Rules:
 - **Detail fetch once per job, not per poll.** Fetch only when a job is new
   or changed (`content_hash` or Greenhouse `updated_at` moved), and record
   that it was fetched. Fits the `applications` state machine, e.g.
-  `new → filtered_out` or `new → detailed → scored`.
+  `new → filtered_out` or `new → kept → detailed → scored`
+  (`kept`: passed the pre-filter, waits for its description).
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a
   decision.

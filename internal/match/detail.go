@@ -1,0 +1,266 @@
+package match
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"gogetjob/internal/source"
+)
+
+// DefaultDetailMaxPerRun is the cap of detail requests in one run, used
+// when the config file does not set detail.max_per_run.
+const DefaultDetailMaxPerRun = 50
+
+// maxDetailAttempts is how many failed requests a job gets. After that the
+// stage leaves it 'kept' and counts it as stuck, until its content changes
+// (the upsert then sets attempts back to 0).
+const maxDetailAttempts = 3
+
+// DetailConfig is what the detail stage needs for one run.
+type DetailConfig struct {
+	Sources        map[string]source.Source // keyed by companies.ats, e.g. "greenhouse"
+	MaxPerRun      int                      // most detail requests in one run; 0 = none
+	RequestTimeout time.Duration            // deadline of one detail request; must be > 0
+}
+
+// keptJob is one job waiting in state 'kept', with what the stage needs
+// to decide about a request and to make it.
+type keptJob struct {
+	ID               int64  // jobs.id
+	ATS              string // companies.ats: the key into DetailConfig.Sources
+	Slug             string // companies.ats_slug: the board name
+	SourceJobID      string // the job's id inside the ATS
+	URL              string // the job's public page
+	Attempts         int    // failed detail requests so far
+	ContentChangedAt string // UTC RFC 3339
+	DetailFetchedAt  string // UTC RFC 3339; "" = never fetched
+}
+
+// detailCounts are the numbers of the summary log line (see RunDetail).
+type detailCounts struct {
+	fetched int
+	failed  int
+	waiting int
+	stuck   int
+}
+
+// loadKeptJobs returns every listed job waiting in state 'kept', in id order.
+// A delisted job (delisted_at set) is left alone: nobody can apply to it.
+func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
+	// COALESCE: a NULL detail_fetched_at means "never fetched", read as "".
+	// A NULL content_changed_at (no row has one today) is read as "" too.
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.id, c.ats, c.ats_slug, j.source_job_id, j.url,
+		       a.attempts, COALESCE(j.content_changed_at, ''), COALESCE(j.detail_fetched_at, '')
+		FROM applications a
+		JOIN jobs j      ON j.id = a.job_id
+		JOIN companies c ON c.id = j.company_id
+		WHERE a.state = ?
+		  AND j.delisted_at IS NULL
+		ORDER BY j.id`, stateKept)
+	if err != nil {
+		return nil, fmt.Errorf("detail: load kept jobs: %w", err)
+	}
+	defer rows.Close()
+
+	var jobs []keptJob
+	for rows.Next() {
+		var job keptJob
+		if err := rows.Scan(&job.ID, &job.ATS, &job.Slug, &job.SourceJobID, &job.URL,
+			&job.Attempts, &job.ContentChangedAt, &job.DetailFetchedAt); err != nil {
+			return nil, fmt.Errorf("detail: load kept jobs: scan: %w", err)
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("detail: load kept jobs: %w", err)
+	}
+	return jobs, nil
+}
+
+// splitByNeedsRequest sorts the jobs into two lists, each still in id order.
+// A job needs no request when
+//
+//   - its source has no FetchDetail: the list already had the description; or
+//   - its detail is fresh: fetched at or after the last content change.
+func splitByNeedsRequest(jobs []keptJob, sources map[string]source.Source) (jobsToFetch, jobsReady []keptJob) {
+	for _, job := range jobs {
+		_, hasDetail := detailFetcherFor(sources, job.ATS)
+		// Both times are UTC RFC 3339 text, so they compare correctly as strings.
+		isFresh := job.DetailFetchedAt != "" && job.DetailFetchedAt >= job.ContentChangedAt
+		if !hasDetail || isFresh {
+			jobsReady = append(jobsReady, job)
+			continue
+		}
+		jobsToFetch = append(jobsToFetch, job)
+	}
+	return jobsToFetch, jobsReady
+}
+
+// detailFetcherFor returns the source of ats as a DetailFetcher.
+// ok is false when the source has no FetchDetail, and also when ats is not
+// in sources: a missing map entry is a nil Source, and the type assertion
+// on nil is false.
+func detailFetcherFor(sources map[string]source.Source, ats string) (fetcher source.DetailFetcher, ok bool) {
+	fetcher, ok = sources[ats].(source.DetailFetcher)
+	return fetcher, ok
+}
+
+// markDetailed moves the jobs from 'kept' to 'detailed' without touching
+// their descriptions. attempts and error are cleared, like after a
+// successful request: an old failure must not travel on to scoring.
+// One transaction: no request happens in between, and one commit is much
+// cheaper than one per job.
+func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt string) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("detail: mark detailed: begin: %w", err)
+	}
+	defer tx.Rollback() // does nothing after a successful Commit
+
+	for _, job := range jobs {
+		// "AND state = stateKept": never overwrite a state set since the load.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE applications
+			SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+			WHERE job_id = ? AND state = ?`,
+			stateDetailed, changedAt, job.ID, stateKept); err != nil {
+			return fmt.Errorf("detail: mark job %d detailed: %w", job.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("detail: mark detailed: commit: %w", err)
+	}
+	return nil
+}
+
+// fetchDetails asks for the detail of each job, in the order given. For
+// one job, the first line that fits wins:
+//
+//	attempts >= maxDetailAttempts → no request, counted stuck
+//	its ATS said slow down        → no request, counted waiting
+//	the cap is used up            → no request, counted waiting
+//	request works                 → description saved, 'detailed', counted fetched
+//	request: ErrRateLimited       → row unchanged; no more requests to that ATS
+//	request: any other error      → stays 'kept', attempts + 1, error saved, counted failed
+//
+// Every request sent lowers the cap, also a rate-limited one. The loop
+// never stops early at cap 0, so every job gets its line. The one job
+// whose request was rate limited is in no counter: it was asked, so it is
+// not waiting, and the ATS refused, so it is neither fetched nor failed.
+func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
+	var counts detailCounts
+	requestsLeft := cfg.MaxPerRun
+	rateLimitedATS := map[string]bool{} // ATS names that said slow down in this run
+
+	for _, job := range jobs {
+		// A cancelled run is not the jobs' fault: stop before blaming them.
+		if err := ctx.Err(); err != nil {
+			return counts, fmt.Errorf("detail: stopped: %w", err)
+		}
+		if job.Attempts >= maxDetailAttempts {
+			counts.stuck++
+			continue
+		}
+		if rateLimitedATS[job.ATS] || requestsLeft <= 0 {
+			counts.waiting++
+			continue
+		}
+
+		fetcher, _ := detailFetcherFor(cfg.Sources, job.ATS) // ok: checked in splitByNeedsRequest
+		requestsLeft--
+		detail, err := fetchOneDetail(ctx, fetcher, job, cfg.RequestTimeout)
+
+		// The special error first: errors.Is also sees it inside a wrapped error.
+		switch {
+		case errors.Is(err, source.ErrRateLimited):
+			rateLimitedATS[job.ATS] = true
+			log.Printf("match: detail rate limited ats=%s job=%d: no more requests to this ATS in this run", job.ATS, job.ID)
+		case err != nil && ctx.Err() != nil:
+			return counts, fmt.Errorf("detail: stopped: %w", ctx.Err())
+		case err != nil:
+			if err := saveDetailFailure(ctx, db, job.ID, err); err != nil {
+				return counts, err
+			}
+			counts.failed++
+			log.Printf("match: detail failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxDetailAttempts, err)
+		default:
+			if err := saveDetail(ctx, db, job.ID, detail.Description, changedAt); err != nil {
+				return counts, err
+			}
+			counts.fetched++
+		}
+	}
+	return counts, nil
+}
+
+// fetchOneDetail makes one detail request with its own deadline. It is a
+// function of its own so that defer cancel() runs after each request, not
+// at the end of the whole loop. An empty description is an error: saving
+// it would mark the job 'detailed' with nothing to score.
+func fetchOneDetail(ctx context.Context, fetcher source.DetailFetcher, job keptJob, timeout time.Duration) (source.Detail, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	detail, err := fetcher.FetchDetail(requestCtx, job.Slug, source.JobRef{SourceJobID: job.SourceJobID, URL: job.URL})
+	if err != nil {
+		return source.Detail{}, err
+	}
+	if strings.TrimSpace(detail.Description) == "" {
+		return source.Detail{}, errors.New("the source returned an empty description")
+	}
+	return detail, nil
+}
+
+// saveDetail stores a fetched description and moves the job to 'detailed'.
+// The two rows change together, in one small transaction, opened only
+// after the request has answered.
+func saveDetail(ctx context.Context, db *sql.DB, jobID int64, description, changedAt string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("detail: save job %d: begin: %w", jobID, err)
+	}
+	defer tx.Rollback() // does nothing after a successful Commit
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE jobs
+		SET description = ?, detail_fetched_at = ?
+		WHERE id = ?`,
+		description, changedAt, jobID); err != nil {
+		return fmt.Errorf("detail: save job %d: description: %w", jobID, err)
+	}
+	// "AND state = stateKept": never overwrite a state set since the load.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE applications
+		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+		WHERE job_id = ? AND state = ?`,
+		stateDetailed, changedAt, jobID, stateKept); err != nil {
+		return fmt.Errorf("detail: save job %d: state: %w", jobID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("detail: save job %d: commit: %w", jobID, err)
+	}
+	return nil
+}
+
+// saveDetailFailure records one failed request on the job's row. The job
+// stays 'kept' and state_changed_at stays: nothing about its state changed.
+func saveDetailFailure(ctx context.Context, db *sql.DB, jobID int64, requestErr error) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE applications
+		SET attempts = attempts + 1, error = ?
+		WHERE job_id = ? AND state = ?`,
+		requestErr.Error(), jobID, stateKept)
+	if err != nil {
+		return fmt.Errorf("detail: save failure of job %d: %w", jobID, err)
+	}
+	return nil
+}
