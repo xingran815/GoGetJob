@@ -25,16 +25,6 @@ import (
 // profileDir is the repo's profile/ folder, seen from this package.
 var profileDir = filepath.Join("..", "..", "profile")
 
-// fileWords is the layout of profile/prefilter.yaml.
-type fileWords struct {
-	TypeDrop           []string `yaml:"type_drop"`
-	TitleDeny          []string `yaml:"title_deny"`
-	LocationKeep       []string `yaml:"location_keep"`
-	LocationRemoteOnly []string `yaml:"location_remote_only"`
-	LocationDeny       []string `yaml:"location_deny"`
-	LocationCodes      []string `yaml:"location_codes"`
-}
-
 // goldenJob is one labelled job in profile/prefilter-golden.yaml.
 type goldenJob struct {
 	Title    string `yaml:"title"`
@@ -56,7 +46,7 @@ func readProfileYAML(t *testing.T, name string, out any) (ok bool) {
 		t.Fatal(err)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true) // a typo like "title_denny:" is an error
+	dec.KnownFields(true) // a typo like "title_dropp:" is an error
 	if err := dec.Decode(out); err != nil {
 		t.Fatalf("parse profile/%s: %v", name, err)
 	}
@@ -64,17 +54,16 @@ func readProfileYAML(t *testing.T, name string, out any) (ok bool) {
 }
 
 func TestDecideGolden(t *testing.T) {
-	var fw fileWords
+	var w testWords // its yaml tags are the layout of profile/prefilter.yaml
 	var golden struct {
 		Jobs []goldenJob `yaml:"jobs"`
 	}
-	if !readProfileYAML(t, "prefilter.yaml", &fw) || !readProfileYAML(t, "prefilter-golden.yaml", &golden) {
+	if !readProfileYAML(t, "prefilter.yaml", &w) || !readProfileYAML(t, "prefilter-golden.yaml", &golden) {
 		t.Skip("profile/prefilter.yaml or profile/prefilter-golden.yaml missing (private files)")
 	}
 	if len(golden.Jobs) == 0 {
 		t.Fatal("profile/prefilter-golden.yaml has no jobs")
 	}
-	w := testWords(fw) // same fields, same order: a plain conversion
 
 	for i, g := range golden.Jobs {
 		if g.Want != "keep" && g.Want != "drop" {

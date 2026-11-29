@@ -13,12 +13,18 @@ import (
 // profile/prefilter.yaml (see the comments there for the rules).
 // Words and phrases match whole words, ignoring case.
 type PrefilterConfig struct {
-	TypeDrop           []string `yaml:"type_drop"`            // employment types to drop
-	TitleDeny          []string `yaml:"title_deny"`           // a match in the title drops the job
-	LocationKeep       []string `yaml:"location_keep"`        // makes a location part good
-	LocationRemoteOnly []string `yaml:"location_remote_only"` // makes a part bad unless it says "remote"
-	LocationDeny       []string `yaml:"location_deny"`        // makes a part bad, whatever else it names
-	LocationCodes      []string `yaml:"location_codes"`       // US state codes: weaker than keep words
+	EmploymentTypeDrop []string      `yaml:"employment_type_drop"` // employment types to drop
+	TitleDrop          []string      `yaml:"title_drop"`           // a match in the title drops the job
+	Location           LocationWords `yaml:"location"`
+}
+
+// LocationWords are the word lists for one location part
+// (see judgeLocPart for which list wins).
+type LocationWords struct {
+	Keep        []string `yaml:"keep"`          // keeps the part
+	Drop        []string `yaml:"drop"`          // drops the part, whatever else it names
+	RemoteKeep  []string `yaml:"remote_keep"`   // keeps the part only when it also says "remote"
+	USCodesDrop []string `yaml:"us_codes_drop"` // US state codes: drop the part, but weaker than Keep
 }
 
 // Job is what the pre-filter knows about one job. Empty means unknown.
@@ -35,17 +41,17 @@ type Job struct {
 func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 	// 1. Employment type: drop only types on the drop list. Contract is
 	// never on it; an unknown type ("") matches nothing, so it is kept.
-	for _, t := range cfg.TypeDrop {
+	for _, t := range cfg.EmploymentTypeDrop {
 		if strings.EqualFold(j.EmploymentType, t) {
 			return false, "type: " + t
 		}
 	}
 
-	// 2. Title: a deny phrase as whole words drops the job, even a contract
+	// 2. Title: a drop phrase as whole words drops the job, even a contract
 	// ("Recruiter, GTM (Contract)"). Whole words: "sales" is not in
 	// "Salesforce", "manager" is not in "Management".
 	titleWords := splitWords(j.Title)
-	for _, w := range cfg.TitleDeny {
+	for _, w := range cfg.TitleDrop {
 		if hasPhrase(titleWords, w) {
 			return false, "title: " + w
 		}
@@ -55,7 +61,7 @@ func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 	// job; else the first drop part drops it; else (nothing known) keep.
 	dropReason := ""
 	for _, part := range locationParts(j.Location) {
-		d, r := judgeLocPart(splitWords(part), cfg)
+		d, r := judgeLocPart(splitWords(part), cfg.Location)
 		if d == decisionKeep {
 			return true, ""
 		}
@@ -78,28 +84,28 @@ const (
 	decisionDrop                       // an unwanted place: drops the job, unless another part says keep
 )
 
-// judgeLocPart judges the words of one location part, strongest rule
-// first: deny › remote-only (without "remote") › keep › state code.
+// judgeLocPart judges the words of one location part, strongest list
+// first: Drop › RemoteKeep (without "remote") › Keep › USCodesDrop.
 // reason is the word that matched for decisionDrop, and "" otherwise.
-func judgeLocPart(ws []string, cfg PrefilterConfig) (decision locDecision, reason string) {
-	for _, w := range cfg.LocationDeny {
+func judgeLocPart(ws []string, loc LocationWords) (decision locDecision, reason string) {
+	for _, w := range loc.Drop {
 		if hasPhrase(ws, w) {
 			return decisionDrop, w
 		}
 	}
 	if !hasPhrase(ws, "remote") {
-		for _, w := range cfg.LocationRemoteOnly {
+		for _, w := range loc.RemoteKeep {
 			if hasPhrase(ws, w) {
 				return decisionDrop, w
 			}
 		}
 	}
-	for _, w := range cfg.LocationKeep {
+	for _, w := range loc.Keep {
 		if hasPhrase(ws, w) {
 			return decisionKeep, ""
 		}
 	}
-	for _, w := range cfg.LocationCodes {
+	for _, w := range loc.USCodesDrop {
 		if hasPhrase(ws, w) {
 			return decisionDrop, w
 		}

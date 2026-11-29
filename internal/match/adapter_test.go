@@ -17,12 +17,31 @@ import (
 // neutral test data, so tuning the real lists never breaks them;
 // TestDecideGolden fills it from the private profile/prefilter.yaml.
 type testWords struct {
-	TypeDrop           []string // employment types to drop, e.g. "Temporary Mission"
-	TitleDeny          []string // whole words or phrases; a match drops the job
-	LocationKeep       []string // makes a location part good
-	LocationRemoteOnly []string // makes a part bad, unless it also says "remote"
-	LocationDeny       []string // makes a part bad, whatever else it names
-	LocationCodes      []string // short codes (US states): weaker than keep words
+	EmploymentTypeDrop []string          `yaml:"employment_type_drop"` // e.g. "Temporary Mission"
+	TitleDrop          []string          `yaml:"title_drop"`           // whole words or phrases; a match drops the job
+	Location           testLocationWords `yaml:"location"`
+}
+
+// testLocationWords are the lists for one location part.
+type testLocationWords struct {
+	Keep        []string `yaml:"keep"`          // keeps the part
+	Drop        []string `yaml:"drop"`          // drops the part, whatever else it names
+	RemoteKeep  []string `yaml:"remote_keep"`   // keeps the part only when it also says "remote"
+	USCodesDrop []string `yaml:"us_codes_drop"` // US state codes: weaker than keep words
+}
+
+// toConfig copies the test word lists into the real config, field by field.
+func toConfig(w testWords) PrefilterConfig {
+	return PrefilterConfig{
+		EmploymentTypeDrop: w.EmploymentTypeDrop,
+		TitleDrop:          w.TitleDrop,
+		Location: LocationWords{
+			Keep:        w.Location.Keep,
+			Drop:        w.Location.Drop,
+			RemoteKeep:  w.Location.RemoteKeep,
+			USCodesDrop: w.Location.USCodesDrop,
+		},
+	}
 }
 
 // callDecide runs your decide function on one job with the word lists w.
@@ -32,13 +51,11 @@ func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 		Location:       c.location,
 		EmploymentType: c.employmentType,
 	}
-	// Same field names, types and order: Go allows the conversion
-	// (struct tags are ignored for it).
-	return decide(j, PrefilterConfig(w))
+	return decide(j, toConfig(w))
 }
 
 // callStage runs your pre-filter stage once on db, with the word lists w
 // and now as the run's clock (written to state_changed_at, UTC RFC 3339).
 func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) error {
-	return RunPrefilter(ctx, db, PrefilterConfig(w), now)
+	return RunPrefilter(ctx, db, toConfig(w), now)
 }

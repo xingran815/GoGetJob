@@ -19,25 +19,26 @@ func TestLoadPrefilter(t *testing.T) {
 
 	t.Run("reads the lists", func(t *testing.T) {
 		cfg, ok, err := loadPrefilter(write(t, `
-type_drop: [Intern]
-title_deny:
+employment_type_drop: [Intern]
+title_drop:
   - recruiter
   - head of
-location_keep: [remote]
-location_remote_only: [freedonia]
-location_deny: [united states]
-location_codes: [tx]
+location:
+  keep: [remote]
+  drop: [united states]
+  remote_keep: [freedonia]
+  us_codes_drop: [tx]
 `))
 		if err != nil || !ok {
 			t.Fatalf("ok = %v, err = %v, want true, nil", ok, err)
 		}
-		if !slices.Equal(cfg.TitleDeny, []string{"recruiter", "head of"}) {
-			t.Errorf("TitleDeny = %q", cfg.TitleDeny)
+		if !slices.Equal(cfg.TitleDrop, []string{"recruiter", "head of"}) {
+			t.Errorf("TitleDeny = %q", cfg.TitleDrop)
 		}
 		for name, got := range map[string][]string{
-			"TypeDrop": cfg.TypeDrop, "LocationKeep": cfg.LocationKeep,
-			"LocationRemoteOnly": cfg.LocationRemoteOnly,
-			"LocationDeny":       cfg.LocationDeny, "LocationCodes": cfg.LocationCodes,
+			"EmploymentTypeDrop": cfg.EmploymentTypeDrop, "Location.Keep": cfg.Location.Keep,
+			"Location.Drop": cfg.Location.Drop, "Location.RemoteKeep": cfg.Location.RemoteKeep,
+			"Location.USCodesDrop": cfg.Location.USCodesDrop,
 		} {
 			if len(got) != 1 {
 				t.Errorf("%s = %q, want one word", name, got)
@@ -54,14 +55,14 @@ location_codes: [tx]
 
 	t.Run("only comments means empty lists", func(t *testing.T) {
 		cfg, ok, err := loadPrefilter(write(t, "# nothing yet\n"))
-		if !ok || err != nil || len(cfg.TitleDeny) != 0 {
+		if !ok || err != nil || len(cfg.TitleDrop) != 0 {
 			t.Errorf("cfg = %+v, ok = %v, err = %v", cfg, ok, err)
 		}
 	})
 
 	t.Run("unknown key is an error", func(t *testing.T) {
-		if _, _, err := loadPrefilter(write(t, "title_denny: [x]\n")); err == nil {
-			t.Error("err = nil, want an error for the typo title_denny")
+		if _, _, err := loadPrefilter(write(t, "title_dropp: [x]\n")); err == nil {
+			t.Error("err = nil, want an error for the typo title_dropp")
 		}
 	})
 }

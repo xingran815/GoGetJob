@@ -12,14 +12,15 @@ package match
 //     "us" is not inside "russia", "sales" is not inside "salesforce".
 //   - Location is split into parts at ";", "/" and " or ". Inside one
 //     part, strongest first:
-//       1. a LocationDeny word       → bad part ("Remote - United States")
-//       2. a LocationRemoteOnly word → bad part, unless the part also
-//          says "remote" ("Remote - Freedonia" is good)
-//       3. a LocationKeep word       → good part
-//       4. a LocationCodes word      → bad part; a keep word beats a code
-//          ("Utrecht, UT, Netherlands" is good, "Dallas, TX" is bad)
-//     One good part keeps the job ("Remote - Europe; Remote - United
-//     States"); else a bad part drops it; else the job is kept. A US job
+//       1. a Location.Drop word        → drop part ("Remote - United States")
+//       2. a Location.RemoteKeep word  → drop part, unless the part also
+//          says "remote" ("Remote - Freedonia" is a keep part)
+//       3. a Location.Keep word        → keep part
+//       4. a Location.USCodesDrop word → drop part; a keep word beats a code
+//          ("Utrecht, UT, Netherlands" is keep, "Dallas, TX" is drop)
+//       5. none of them                → unknown part ("Onsite")
+//     One keep part keeps the job ("Remote - Europe; Remote - United
+//     States"); else a drop part drops it; else the job is kept. A US job
 //     with a separate "; Remote" part is kept (decided in #5: loose wins).
 //   - Missing data never drops a job.
 //   - A dropped job's reason starts with "type: ", "title: " or "location: ".
@@ -47,20 +48,17 @@ type decideCase struct {
 
 // words are the word lists for every row below.
 var words = testWords{
-	TypeDrop: []string{"Temporary Mission", "Intern", "Internship"},
-	TitleDeny: []string{
+	EmploymentTypeDrop: []string{"Temporary Mission", "Intern", "Internship"},
+	TitleDrop: []string{
 		"recruiter", "recruiting", "account executive", "sales", "intern", "internship",
 		"manager", "technician", "principal", "director", "head of",
 	},
-	LocationKeep: []string{
-		"netherlands", "amsterdam", "utrecht", "europe", "emea", "remote",
+	Location: testLocationWords{
+		Keep:        []string{"netherlands", "amsterdam", "utrecht", "europe", "emea", "remote"},
+		Drop:        []string{"united states", "usa", "us", "san francisco", "seattle"},
+		RemoteKeep:  []string{"freedonia"},
+		USCodesDrop: []string{"ca", "co", "il", "ny", "nj", "tx", "ut", "wa", "mo"},
 	},
-	LocationRemoteOnly: []string{"freedonia"},
-	LocationDeny: []string{
-		"united states", "usa", "us",
-		"san francisco", "seattle",
-	},
-	LocationCodes: []string{"ca", "co", "il", "ny", "nj", "tx", "ut", "wa", "mo"},
 }
 
 const (
@@ -141,7 +139,7 @@ func TestDecide(t *testing.T) {
 		{name: "emea", title: gpuEngineer, location: "Remote - EMEA, UK", wantKeep: keep},
 		{name: "amsterdam", title: gpuEngineer, location: "Amsterdam, Netherlands", wantKeep: keep},
 		{name: "remote europe", title: gpuEngineer, location: "Remote - Europe", wantKeep: keep},
-		{name: "mixed: one good part", title: gpuEngineer,
+		{name: "mixed: one keep part", title: gpuEngineer,
 			location: "Austin, Texas, United States; Remote; Remote - Europe",
 			wantKeep: keep},
 		{name: "mixed: europe and us remote", title: gpuEngineer,
@@ -184,7 +182,7 @@ func TestDecide(t *testing.T) {
 			location: "Dallas, TX", wantKeep: drop, wantReason: byLocation},
 		{name: "remote-only place, on site", title: gpuEngineer,
 			location: "Freedonia City, Freedonia", wantKeep: drop, wantReason: byLocation}, // made up
-		{name: "deny word beats keep word in one part", title: gpuEngineer,
+		{name: "drop word beats keep word in one part", title: gpuEngineer,
 			location: "Amsterdam, United States", wantKeep: drop, wantReason: byLocation}, // made up
 		{name: "location case does not matter", title: gpuEngineer,
 			location: "SEATTLE", wantKeep: drop, wantReason: byLocation},

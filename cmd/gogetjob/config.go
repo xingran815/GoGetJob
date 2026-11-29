@@ -81,7 +81,7 @@ func loadPrefilter(path string) (cfg match.PrefilterConfig, ok bool, err error) 
 		return cfg, false, fmt.Errorf("read prefilter %s: %w", path, err)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true) // a typo like "title_denny:" is an error
+	dec.KnownFields(true) // a typo like "title_dropp:" is an error
 	// io.EOF means the file is empty or only comments: empty lists.
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return cfg, false, fmt.Errorf("parse prefilter %s: %w", path, err)
