@@ -17,6 +17,27 @@ type Job struct {
 	EmploymentType string // "FullTime", "Contract" ...
 }
 
+// JobRef names one job on a board: what a source needs to ask for its detail.
+type JobRef struct {
+	SourceJobID string // the job's id inside the ATS
+	URL         string // the job's public page; some sources fetch the detail from it
+}
+
+// Detail is what a detail request adds to a job from the list.
+// It is a struct, so a later field needs no new method.
+type Detail struct {
+	Description string // plain text, never empty on success
+}
+
+// DetailFetcher is an optional extra of a Source: an ATS whose list has no
+// description implements it. A Source without it already has the whole job.
+type DetailFetcher interface {
+	// FetchDetail fetches the detail of one job on the board named slug.
+	// On any failure it returns a zero Detail and an error: ErrNotFound
+	// when the job is gone, ErrRateLimited when the ATS says slow down.
+	FetchDetail(ctx context.Context, slug string, ref JobRef) (Detail, error)
+}
+
 // Source is one ATS's public job board API.
 type Source interface {
 	// Name is the ATS name, the same as companies.ats in the DB (e.g. "greenhouse").

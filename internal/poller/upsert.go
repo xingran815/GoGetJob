@@ -52,7 +52,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    title        = excluded.title,
 			    location     = excluded.location,
 			    url          = excluded.url,
-			    description  = excluded.description,
+			    description  = CASE WHEN excluded.description = ''
+					THEN description
+					ELSE excluded.description END,
 				content_changed_at = CASE WHEN content_hash <> excluded.content_hash
 					THEN excluded.content_changed_at
 					ELSE content_changed_at END,
@@ -93,7 +95,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    attempts         = 0,
 			    error            = NULL,
 			    reason           = NULL
-			WHERE ? AND state IN ('new', 'detailed', 'filtered_out', 'scored')`,
+			WHERE ? AND state IN ('new', 'kept', 'detailed','filtered_out', 'scored')`,
 			jobID, now, changed,
 		)
 		if err != nil {
@@ -118,6 +120,8 @@ type upsertCounts struct {
 
 // contentHash is a fingerprint of the parts of a job a person reads:
 // it changes when the title, description or location changes.
+// A source whose list has no description sends "" every time, so its
+// hash stays the same until the title or location changes.
 // The "\x00" separators keep ("ab", "c") and ("a", "bc") apart.
 func contentHash(job source.Job) string {
 	sum := sha256.Sum256([]byte(job.Title + "\x00" + job.Description + "\x00" + job.Location))

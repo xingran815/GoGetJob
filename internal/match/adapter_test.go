@@ -10,8 +10,9 @@ package match
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
+
+	"gogetjob/internal/source"
 )
 
 // testWords are word lists for the tests. TestDecide and TestStage use
@@ -78,7 +79,31 @@ func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) erro
 //     testDetailTimeout.
 //   - Then call your stage and return its error.
 func callDetailStage(ctx context.Context, db *sql.DB, sources map[string]testDetailSource, maxRequests int, now time.Time) error {
-	_ = testDetailTimeout          // delete this line when you pass the timeout on
-	_ = (*fakeDetailSource).detail // delete this line when your wrapper calls fake.detail
-	return errors.New("not implemented: connect callDetailStage in adapter_test.go")
+	cfg := DetailConfig{
+		Sources:        map[string]source.Source{},
+		MaxPerRun:      maxRequests,
+		RequestTimeout: testDetailTimeout,
+	}
+	for ats, entry := range sources {
+		if entry.hasDetail {
+			cfg.Sources[ats] = fakeWithDetail{entry.fake}
+		} else {
+			cfg.Sources[ats] = entry.fake // Name and Fetch only
+		}
+	}
+	return RunDetail(ctx, db, cfg, now)
+}
+
+// fakeWithDetail adds FetchDetail to a fake, so it is a source.DetailFetcher.
+// Name and Fetch come from the embedded fake.
+type fakeWithDetail struct {
+	*fakeDetailSource
+}
+
+func (f fakeWithDetail) FetchDetail(ctx context.Context, slug string, ref source.JobRef) (source.Detail, error) {
+	description, err := f.detail(ctx, slug, ref.SourceJobID, ref.URL)
+	if err != nil {
+		return source.Detail{}, err
+	}
+	return source.Detail{Description: description}, nil
 }

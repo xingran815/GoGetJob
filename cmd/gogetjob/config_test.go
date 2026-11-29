@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gogetjob/internal/match"
 )
 
 func TestLoadPollConfig(t *testing.T) {
@@ -72,6 +74,65 @@ func TestLoadPollConfig(t *testing.T) {
 // The config.yaml checked into the repo must always load.
 func TestLoadPollConfig_RepoFile(t *testing.T) {
 	if _, _, err := loadPollConfig("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
+func TestLoadDetailConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		wantMaxPerRun int
+		wantTimeout   time.Duration
+		wantErr       string // "" means no error
+	}{
+		{name: "missing file: defaults", noFile: true,
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: match.DefaultDetailRequestTimeout},
+		{name: "only poll keys: defaults", content: "poll:\n  workers: 5\n",
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: match.DefaultDetailRequestTimeout},
+		{name: "every key set", content: "detail:\n  max_per_run: 7\n  request_timeout: 3s\n",
+			wantMaxPerRun: 7, wantTimeout: 3 * time.Second},
+		{name: "max_per_run 0 means no requests, not the default", content: "detail:\n  max_per_run: 0\n",
+			wantMaxPerRun: 0, wantTimeout: match.DefaultDetailRequestTimeout},
+		{name: "negative max_per_run", content: "detail:\n  max_per_run: -1\n", wantErr: "detail.max_per_run"},
+		{name: "bad duration", content: "detail:\n  request_timeout: 20\n", wantErr: "detail.request_timeout"},
+		{name: "zero timeout", content: "detail:\n  request_timeout: 0s\n", wantErr: "detail.request_timeout"},
+		{name: "unknown key in detail (typo)", content: "detail:\n  max_per_runs: 5\n", wantErr: "field max_per_runs not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadDetailConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadDetailConfig: %v", err)
+			}
+			if cfg.MaxPerRun != tt.wantMaxPerRun {
+				t.Errorf("MaxPerRun = %d, want %d", cfg.MaxPerRun, tt.wantMaxPerRun)
+			}
+			if cfg.RequestTimeout != tt.wantTimeout {
+				t.Errorf("RequestTimeout = %v, want %v", cfg.RequestTimeout, tt.wantTimeout)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load.
+func TestLoadDetailConfig_RepoFile(t *testing.T) {
+	if _, err := loadDetailConfig("../../config.yaml"); err != nil {
 		t.Fatalf("repo config.yaml: %v", err)
 	}
 }

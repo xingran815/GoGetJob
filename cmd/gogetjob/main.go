@@ -49,9 +49,15 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		companyPoller := poller.New(db, initSources(maxBodyBytes), pollCfg)
+		detailCfg, err := loadDetailConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		sources := initSources(maxBodyBytes)
+		detailCfg.Sources = sources // the detail stage asks the same clients
+		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
-		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath); err != nil {
+		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -147,6 +148,17 @@ func newTestPoller(db *sql.DB, fake *fakeSource) *poller.Poller {
 		poller.Config{Workers: 2, FetchTimeout: time.Second})
 }
 
+// testDetailConfig is the detail stage's config for a test run: the same
+// fake the poller fetches from. fakeSource has no FetchDetail, so the
+// stage makes no request.
+func testDetailConfig(fake *fakeSource) match.DetailConfig {
+	return match.DetailConfig{
+		Sources:        map[string]source.Source{fakeATS: fake},
+		MaxPerRun:      10,
+		RequestTimeout: time.Second,
+	}
+}
+
 // writeWordLists writes content as a word list file and returns its path.
 func writeWordLists(t *testing.T, content string) string {
 	t.Helper()
@@ -211,7 +223,7 @@ func TestRunPoll_FetchedJobsArePrefiltered(t *testing.T) {
 	fake.setJobs("exampleco", droppedJob, keptJob)
 	captureLog(t)
 
-	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists))
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake))
 	if err != nil {
 		t.Fatalf("runPoll: %v", err)
 	}
@@ -249,7 +261,7 @@ func TestRunPoll_MissingWordListFileSkipsThePrefilter(t *testing.T) {
 	logOutput := captureLog(t)
 	missingPath := filepath.Join(t.TempDir(), "none.yaml")
 
-	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath); err != nil {
+	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath, testDetailConfig(fake)); err != nil {
 		t.Fatalf("runPoll: err = %v, want nil (a missing file is not an error)", err)
 	}
 
@@ -288,7 +300,7 @@ func TestRunPoll_UnusableWordListFileStopsBeforeAnyFetch(t *testing.T) {
 			fake.setJobs("exampleco", droppedJob, keptJob)
 			captureLog(t)
 
-			err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, content))
+			err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, content), testDetailConfig(fake))
 			if err == nil {
 				t.Fatal("runPoll: err = nil, want an error about the word list file")
 			}
@@ -327,7 +339,7 @@ func TestRunPoll_FailedSaveStillPrefiltersTheOtherCompanies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists))
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake))
 
 	t.Run("the error wraps errSavesFailed", func(t *testing.T) {
 		if !errors.Is(err, errSavesFailed) {
@@ -385,7 +397,7 @@ func TestRunPoll_FailedPrefilterReturnsItsErrorAndJobsStayNew(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists))
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake))
 	if err == nil || !strings.Contains(err.Error(), refused) {
 		t.Fatalf("err = %v, want the pre-filter's error %q", err, refused)
 	}
@@ -416,7 +428,7 @@ func TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists(t *testing.T) {
 
 	// Poll 1 saves the job (no word lists: it stays new). Then act as if an
 	// earlier poll with word lists had kept it.
-	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath); err != nil {
+	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath, testDetailConfig(fake)); err != nil {
 		t.Fatalf("first runPoll: %v", err)
 	}
 	if _, err := db.Exec(`UPDATE applications SET state = ?`, stateKept); err != nil {
@@ -424,7 +436,14 @@ func TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists(t *testing.T) {
 	}
 
 	// Poll 2 sees the same job again: its content is unchanged, so it stays kept.
-	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath); err != nil {
+	// Its clock is 30 minutes later: the upsert reads "content changed in
+	// this run" from content_changed_at == now, and two polls in the same
+	// second would look like a change.
+	laterPoller := poller.New(db, map[string]source.Source{fakeATS: fake}, poller.Config{
+		Workers: 2, FetchTimeout: time.Second,
+		Now: func() time.Time { return time.Now().Add(30 * time.Minute) },
+	})
+	if err := runPoll(context.Background(), db, laterPoller, missingPath, testDetailConfig(fake)); err != nil {
 		t.Fatalf("second runPoll: err = %v, want nil", err)
 	}
 
