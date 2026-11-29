@@ -19,6 +19,14 @@ type PrefilterConfig struct {
 	Location           LocationWords `yaml:"location"`
 }
 
+// IsEmpty reports whether every word list is empty. With such a config
+// decide keeps every job, so the caller should not run the pre-filter.
+func (cfg PrefilterConfig) IsEmpty() bool {
+	loc := cfg.Location
+	return len(cfg.EmploymentTypeDrop)+len(cfg.DepartmentDrop)+len(cfg.TitleDrop)+
+		len(loc.Keep)+len(loc.Drop)+len(loc.RemoteKeep)+len(loc.USCodesDrop) == 0
+}
+
 // LocationWords are the word lists for one location part
 // (see judgeLocPart for which list wins).
 type LocationWords struct {

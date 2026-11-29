@@ -35,16 +35,16 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 	defer tx.Rollback() // does nothing after a successful Commit
 
 	nowStr := now.UTC().Format(time.RFC3339)
-	dropped := 0
+	var dropLines []string      // one log line per drop, printed after Commit
 	reasons := map[string]int{} // reason → number of jobs dropped by it
 	for _, j := range jobs {
 		keep, reason := decide(j, cfg)
 		state := "detailed"
 		if !keep {
 			state = "filtered_out"
-			dropped++
 			reasons[reason]++
-			log.Printf("match: prefilter drop job=%d title=%q reason=%s", j.ID, j.Title, reason)
+			dropLines = append(dropLines,
+				fmt.Sprintf("match: prefilter drop job=%d title=%q reason=%s", j.ID, j.Title, reason))
 		}
 		// "AND state = 'new'": never overwrite a state set since the load.
 		if _, err := tx.ExecContext(ctx, `
@@ -58,6 +58,12 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 		return fmt.Errorf("prefilter: commit: %w", err)
 	}
 
+	// Log only now: after a rollback the log must not show drops that
+	// were never saved.
+	for _, line := range dropLines {
+		log.Print(line)
+	}
+	dropped := len(dropLines)
 	log.Printf("match: prefilter checked=%d dropped=%d kept=%d%s",
 		len(jobs), dropped, len(jobs)-dropped, topReasons(reasons, 3))
 	return nil

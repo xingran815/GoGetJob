@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,12 +56,22 @@ location:
 		}
 	})
 
-	t.Run("only comments means empty lists", func(t *testing.T) {
-		cfg, ok, err := loadPrefilter(write(t, "# nothing yet\n"))
-		if !ok || err != nil || len(cfg.TitleDrop) != 0 {
-			t.Errorf("cfg = %+v, ok = %v, err = %v", cfg, ok, err)
-		}
-	})
+	// An empty file must stop the run: with empty lists every job is kept.
+	for name, content := range map[string]string{
+		"empty file":     "",
+		"only comments":  "# nothing yet\n",
+		"keys, no words": "title_drop: []\nlocation:\n  keep: []\n",
+	} {
+		t.Run(name+" is an error", func(t *testing.T) {
+			_, ok, err := loadPrefilter(write(t, content))
+			if ok || err == nil {
+				t.Fatalf("ok = %v, err = %v, want false and an error", ok, err)
+			}
+			if !strings.Contains(err.Error(), "every word list is empty") {
+				t.Errorf("err = %q, want it to say that every word list is empty", err)
+			}
+		})
+	}
 
 	t.Run("unknown key is an error", func(t *testing.T) {
 		if _, _, err := loadPrefilter(write(t, "title_dropp: [x]\n")); err == nil {

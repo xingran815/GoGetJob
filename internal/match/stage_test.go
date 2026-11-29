@@ -14,6 +14,8 @@ package match
 //   - One log line per drop: match: prefilter drop job=<id> title="<title>" reason=<reason>
 //   - One summary line: match: prefilter checked=N dropped=N kept=N
 //   - A second run finds nothing in state 'new' and changes nothing.
+//   - A run that fails half-way changes nothing and logs no drop.
+//   - Unreadable departments are missing data: the job is still judged.
 
 import (
 	"bytes"
@@ -216,4 +218,77 @@ func TestStage(t *testing.T) {
 			t.Errorf("second run log should say checked=0 dropped=0 kept=0\nlog:\n%s", out)
 		}
 	})
+}
+
+// addCompany inserts one company and returns companies.id.
+func addCompany(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	res, err := db.Exec(`INSERT INTO companies (name, ats, ats_slug) VALUES ('Example', 'ashby', 'example')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// A run that fails on its second update must undo the first one, and
+// must not log a drop that was never saved.
+func TestStage_FailedRunChangesNothing(t *testing.T) {
+	db := newTestDB(t)
+	companyID := addCompany(t, db)
+	first := addJob(t, db, companyID, 1, testJob{
+		title: "GPU Cluster Architect", location: str("Remote - United States"), state: "new"})
+	second := addJob(t, db, companyID, 2, testJob{
+		title: "HPC Engineer", location: str("Remote - Europe"), state: "new"})
+
+	// Make the update of the second job fail inside the transaction.
+	if _, err := db.Exec(fmt.Sprintf(`
+		CREATE TRIGGER fail_second BEFORE UPDATE ON applications
+		WHEN NEW.job_id = %d
+		BEGIN SELECT RAISE(ABORT, 'test: update refused'); END`, second)); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := captureLog(t)
+	now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	if err := callStage(context.Background(), db, words, now); err == nil {
+		t.Fatal("stage: err = nil, want the update error")
+	}
+
+	for _, id := range []int64{first, second} {
+		if r := getStage(t, db, id); r.State != "new" || r.Reason.Valid {
+			t.Errorf("job %d: state %q, reason %v, want new and NULL (rolled back)", id, r.State, r.Reason)
+		}
+	}
+	if out := buf.String(); strings.Contains(out, "match: prefilter drop ") {
+		t.Errorf("log shows a drop that was rolled back:\n%s", out)
+	}
+}
+
+// Broken JSON in jobs.departments is missing data: the job is judged by
+// its other fields, and the run does not fail.
+func TestStage_UnreadableDepartments(t *testing.T) {
+	db := newTestDB(t)
+	companyID := addCompany(t, db)
+	kept := addJob(t, db, companyID, 1, testJob{
+		title: "HPC Engineer", location: str("Remote - Europe"),
+		departments: str(`not json`), state: "new"})
+	droppedByTitle := addJob(t, db, companyID, 2, testJob{
+		title: "Recruiter, Data Center Operations", location: str("Remote - Europe"),
+		departments: str(`{"name": "Finance"}`), state: "new"}) // JSON, but not an array
+
+	captureLog(t)
+	now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	if err := callStage(context.Background(), db, words, now); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+
+	if r := getStage(t, db, kept); r.State != "detailed" {
+		t.Errorf("job with broken departments: state %q, want detailed", r.State)
+	}
+	r := getStage(t, db, droppedByTitle)
+	if r.State != "filtered_out" || !strings.HasPrefix(r.Reason.String, byTitle) {
+		t.Errorf("recruiter with broken departments: state %q, reason %q, want filtered_out by title",
+			r.State, r.Reason.String)
+	}
 }

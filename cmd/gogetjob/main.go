@@ -53,21 +53,28 @@ func main() {
 		}
 		words, ok, err := loadPrefilter(*prefilterPath)
 		if err != nil {
-			log.Fatal(err) // a broken word list stops the run before any fetch
+			log.Fatal(err) // a broken or empty word list stops the run before any fetch
 		}
 		ctx := context.Background()
 		p := poller.New(db, initSources(maxBodyBytes), cfg)
-		if err := p.Run(ctx); err != nil {
-			log.Fatal(err)
-		}
-		// Without word lists every job would be kept, so skip the stage:
-		// the jobs wait in state 'new' until the file is there.
-		if !ok {
+		// A poll error means some companies could not be saved. The others
+		// are saved, so the run goes on and reports the error at the end.
+		pollErr := p.Run(ctx)
+
+		if ok {
+			if err := match.RunPrefilter(ctx, db, words, time.Now()); err != nil {
+				log.Fatal(err)
+			}
+		} else {
+			// Without word lists every job would be kept, so skip the stage:
+			// the jobs wait in state 'new' until the file is there.
 			log.Printf("match: prefilter skipped: %s not found", *prefilterPath)
-			break
 		}
-		if err := match.RunPrefilter(ctx, db, words, time.Now()); err != nil {
-			log.Fatal(err)
+
+		if pollErr != nil {
+			log.Printf("poll: finished, but not everything was saved. Nothing is lost: the next run tries again.\n%v", pollErr)
+			log.Print("poll: decision needed: fix the cause above, or skip the company (set companies.active = 0)")
+			os.Exit(1) // tells cron, or an agent reading the exit code, that someone must look
 		}
 	case "company":
 		if err := runCompany(context.Background(), db, flag.Args()[1:]); err != nil {

@@ -30,14 +30,19 @@ ssh <vm> 'cd gogetjob/bin && cp gogetjob gogetjob.prev && mv gogetjob.new gogetj
 ```
 
 The pre-filter word lists are private, so they are copied by hand, once
-and after every change:
+and after every change (`mkdir` is only needed the first time):
 
 ```bash
+ssh <vm> 'mkdir -p gogetjob/profile'
 scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
 ```
 
-Without that file `poll` still fetches, logs `match: prefilter skipped`,
-and the jobs wait in state `new`.
+- Without that file `poll` still fetches, logs `match: prefilter skipped`,
+  and the jobs wait in state `new`.
+- With an empty or broken file `poll` stops before fetching and says why.
+- A changed list only applies to jobs that are still `new`. Jobs already
+  `filtered_out` or `detailed` keep their state; re-judging them is not
+  built yet.
 
 The next cron poll migrates. To check at once: `ssh <vm> 'cd gogetjob && ./poll.sh'`
 and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.

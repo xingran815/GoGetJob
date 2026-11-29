@@ -225,15 +225,15 @@ func TestDecide(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			keep, reason := callDecide(tt, words)
-			if keep != tt.wantKeep {
+			gotKeep, reason := callDecide(tt, words)
+			if gotKeep != tt.wantKeep {
 				t.Fatalf("title %q, departments %q, location %q, type %q: keep = %v (reason %q), want %v",
-					tt.title, tt.departments, tt.location, tt.employmentType, keep, reason, tt.wantKeep)
+					tt.title, tt.departments, tt.location, tt.employmentType, gotKeep, reason, tt.wantKeep)
 			}
-			if !keep && !strings.HasPrefix(reason, tt.wantReason) {
+			if !gotKeep && !strings.HasPrefix(reason, tt.wantReason) {
 				t.Errorf("reason = %q, want it to start with %q", reason, tt.wantReason)
 			}
-			if !keep && strings.TrimPrefix(reason, tt.wantReason) == "" {
+			if !gotKeep && strings.TrimPrefix(reason, tt.wantReason) == "" {
 				t.Errorf("reason = %q: say which word matched, e.g. %q", reason, tt.wantReason+"word")
 			}
 		})

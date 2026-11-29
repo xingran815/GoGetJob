@@ -62,6 +62,13 @@ func TestDecideGolden(t *testing.T) {
 	if !readProfileYAML(t, "prefilter.yaml", &w) || !readProfileYAML(t, "prefilter-golden.yaml", &golden) {
 		t.Skip("profile/prefilter.yaml or profile/prefilter-golden.yaml missing (private files)")
 	}
+	// The program reads the same file into PrefilterConfig: its yaml tags
+	// must accept every key of the real file too.
+	var cfg PrefilterConfig
+	readProfileYAML(t, "prefilter.yaml", &cfg)
+	if cfg.IsEmpty() {
+		t.Fatal("profile/prefilter.yaml: every word list is empty")
+	}
 	if len(golden.Jobs) == 0 {
 		t.Fatal("profile/prefilter-golden.yaml has no jobs")
 	}
