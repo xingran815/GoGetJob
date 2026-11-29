@@ -6,7 +6,8 @@ package match
 // Rules these tests check:
 //   - Only jobs whose applications row is in state 'new' are read.
 //   - Drop → state 'filtered_out', reason saved, state_changed_at = now.
-//   - Keep → state 'detailed', reason NULL, state_changed_at = now.
+//   - Keep → state 'kept' (the detail stage makes it 'detailed' later), reason NULL,
+//     state_changed_at = now.
 //   - NULL location, departments or employment_type is missing data: never an
 //     error, never a reason to drop.
 //   - A hidden job (is_listed = 0) is treated like any other.
@@ -170,8 +171,8 @@ func TestStage(t *testing.T) {
 			{"all fields NULL", allNull},
 		} {
 			r := getStage(t, db, c.id)
-			if r.State != "detailed" || r.StateChangedAt != nowStr {
-				t.Errorf("%s: state %q at %q, want detailed at %q", c.name, r.State, r.StateChangedAt, nowStr)
+			if r.State != "kept" || r.StateChangedAt != nowStr {
+				t.Errorf("%s: state %q at %q, want kept at %q", c.name, r.State, r.StateChangedAt, nowStr)
 			}
 			if r.Reason.Valid {
 				t.Errorf("%s: reason %q, want NULL", c.name, r.Reason.String)
@@ -283,8 +284,8 @@ func TestStage_UnreadableDepartments(t *testing.T) {
 		t.Fatalf("stage: %v", err)
 	}
 
-	if r := getStage(t, db, kept); r.State != "detailed" {
-		t.Errorf("job with broken departments: state %q, want detailed", r.State)
+	if r := getStage(t, db, kept); r.State != "kept" {
+		t.Errorf("job with broken departments: state %q, want kept", r.State)
 	}
 	r := getStage(t, db, droppedByTitle)
 	if r.State != "filtered_out" || !strings.HasPrefix(r.Reason.String, byTitle) {

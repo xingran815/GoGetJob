@@ -10,6 +10,8 @@ package main
 //   - One company's save fails: the error wraps errSavesFailed and names the
 //     company; the jobs of the other companies are still pre-filtered.
 //   - The pre-filter fails: its error is returned, the jobs stay 'new'.
+//   - The detail stage runs even without word lists: a job already 'kept' by
+//     an earlier poll, on a source with no detail support, becomes 'detailed'.
 //
 // All companies, titles and places here are made up. No network: the ATS
 // is played by fakeSource.
@@ -40,6 +42,7 @@ import (
 // Pipeline states, as stored in applications.state.
 const (
 	stateNew         = "new"
+	stateKept        = "kept"
 	stateDetailed    = "detailed"
 	stateFilteredOut = "filtered_out"
 )
@@ -394,5 +397,39 @@ func TestRunPoll_FailedPrefilterReturnsItsErrorAndJobsStayNew(t *testing.T) {
 		if row := getStage(t, db, exampleCo, job.SourceJobID); row.State != stateNew {
 			t.Errorf("job %s: state = %q, want %q (pre-filter rolled back)", job.SourceJobID, row.State, stateNew)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 6. The detail stage runs even when the pre-filter is skipped
+// ---------------------------------------------------------------------------
+
+// Jobs kept by an earlier poll may still be waiting for the detail stage
+// (a cap, a rate limit). A missing word list file must not leave them there.
+func TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists(t *testing.T) {
+	db := newTestDB(t)
+	exampleCo := addCompany(t, db, "exampleco")
+	fake := newFakeSource()
+	fake.setJobs("exampleco", keptJob)
+	captureLog(t)
+	missingPath := filepath.Join(t.TempDir(), "none.yaml")
+
+	// Poll 1 saves the job (no word lists: it stays new). Then act as if an
+	// earlier poll with word lists had kept it.
+	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath); err != nil {
+		t.Fatalf("first runPoll: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE applications SET state = ?`, stateKept); err != nil {
+		t.Fatal(err)
+	}
+
+	// Poll 2 sees the same job again: its content is unchanged, so it stays kept.
+	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath); err != nil {
+		t.Fatalf("second runPoll: err = %v, want nil", err)
+	}
+
+	// fakeSource has no detail support, so the job needs no request.
+	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateDetailed {
+		t.Errorf("state = %q, want %q (kept, no detail request needed)", row.State, stateDetailed)
 	}
 }

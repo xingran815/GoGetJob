@@ -10,6 +10,7 @@ package match
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -62,4 +63,22 @@ func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 // and now as the run's clock (written to state_changed_at, UTC RFC 3339).
 func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) error {
 	return RunPrefilter(ctx, db, toConfig(w), now)
+}
+
+// callDetailStage runs your detail stage once on db.
+//
+//   - sources is keyed by companies.ats. For each entry, build a source.Source
+//     whose Name and Fetch come from entry.fake.
+//   - When entry.hasDetail is true, wrap the fake in a type of yours that
+//     implements your DetailFetcher by calling entry.fake.detail(ctx, slug,
+//     ref.SourceJobID, ref.URL); wrap its description in your Detail.
+//     When it is false, pass a plain source.Source (no detail support).
+//   - maxRequests is the cap of detail requests for this run; now is the
+//     run's clock. If your stage takes a per-request timeout, pass
+//     testDetailTimeout.
+//   - Then call your stage and return its error.
+func callDetailStage(ctx context.Context, db *sql.DB, sources map[string]testDetailSource, maxRequests int, now time.Time) error {
+	_ = testDetailTimeout          // delete this line when you pass the timeout on
+	_ = (*fakeDetailSource).detail // delete this line when your wrapper calls fake.detail
+	return errors.New("not implemented: connect callDetailStage in adapter_test.go")
 }
