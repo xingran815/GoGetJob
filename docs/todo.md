@@ -76,6 +76,38 @@ are in the private `profile/companies-todo.md` (the list shows targets).
   every engineer "Member of Technical Staff".
 - Large boards (several hundred jobs each) multiply the pre-filter's input.
 
+## New ATS clients (survey 2026-11-29)
+
+Which companies need which client is in the private
+`profile/companies-todo.md`. Order: most value first.
+
+1. **Workday**: the most common system among big hardware vendors.
+   - No official API. Careers sites use
+     `POST https://{tenant}.wd{N}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs`
+     with `{"limit":20,"offset":0,"searchText":"","appliedFacets":{}}`.
+   - A company needs 3 values (tenant, `wdN` host, site), not one slug.
+   - 20 jobs per page; `total` stops at 2,000. Big boards need
+     server-side filters (`searchText`, location / job-family facets)
+     instead of paging through everything.
+   - The list has no description: one detail request per job; fetch it
+     only for new jobs. Expect strict rate limits (429 →
+     `ErrRateLimited`).
+   - Good core-code exercise (paging, request budget, filters).
+2. **SmartRecruiters**: documented public API,
+   `GET https://api.smartrecruiters.com/v1/companies/{id}/postings`.
+   Shaped like Greenhouse; common in Europe.
+3. **Personio**: public XML feed,
+   `https://{company}.jobs.personio.de/xml` (`.com` for some). Very common
+   with German and Dutch startups.
+4. **JSON-LD**: a generic parser for career sites that embed a
+   schema.org `JobPosting` block in each job page (for Google Jobs).
+   Needs a list of job page URLs first (careers page links or sitemap).
+   One parser covers many custom sites.
+
+Seen but not worth a client yet (one small company each): Gem (shaped
+like Greenhouse; cheap if needed), SAP SuccessFactors, rexx, Rippling,
+HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
+
 ## Smaller items
 
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
