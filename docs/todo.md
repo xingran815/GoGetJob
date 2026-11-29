@@ -62,6 +62,20 @@ Possible fixes, depending on what we find:
 - Counting rate-limited runs per company (rejected for now: needs a new
   column, and `last_success_at` already gives the signal).
 
+## Company list: add AI labs and agent companies
+
+The list today holds GPU clouds only. A probe of the public Greenhouse,
+Ashby and Lever APIs found about 30 more boards worth adding. The names
+are in the private `profile/companies-todo.md` (the list shows targets).
+
+- Add them with `gogetjob company add`; check each board once, because
+  the board names were guessed.
+- Some companies answered on none of the three systems: they need the
+  right board name or a new `Source` for another job board system.
+- Pre-filter: never put `staff` on the title deny list. AI labs call
+  every engineer "Member of Technical Staff".
+- Large boards (several hundred jobs each) multiply the pre-filter's input.
+
 ## Smaller items
 
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
