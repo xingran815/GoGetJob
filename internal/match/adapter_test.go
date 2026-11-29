@@ -30,7 +30,6 @@ func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 	j := Job{
 		Title:          c.title,
 		Location:       c.location,
-		Offices:        c.offices,
 		EmploymentType: c.employmentType,
 	}
 	// Same field names, types and order: Go allows the conversion

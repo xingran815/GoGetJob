@@ -39,7 +39,6 @@ type decideCase struct {
 	name           string
 	title          string
 	location       string
-	offices        []string
 	employmentType string
 
 	wantKeep   bool
@@ -138,9 +137,6 @@ func TestDecide(t *testing.T) {
 
 		// --- location: kept ---
 		{name: "empty location", title: gpuEngineer, location: "", wantKeep: keep},
-		// How offices count is your call (open in #5); this row holds either way.
-		{name: "empty location, good office", title: gpuEngineer, location: "",
-			offices: []string{"Amsterdam, Netherlands"}, wantKeep: keep},
 		{name: "plain remote", title: gpuEngineer, location: "Remote", wantKeep: keep},
 		{name: "emea", title: gpuEngineer, location: "Remote - EMEA, UK", wantKeep: keep},
 		{name: "amsterdam", title: gpuEngineer, location: "Amsterdam, Netherlands", wantKeep: keep},

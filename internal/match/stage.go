@@ -63,8 +63,8 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 }
 
 // loadNewJobs returns every job waiting in state 'new', in id order.
-// A hidden job (is_listed = 0) is loaded like any other. Offices are not
-// loaded: decide does not use them yet.
+// A hidden job (is_listed = 0) is loaded like any other. jobs.offices is
+// not read: today it only repeats the location.
 func loadNewJobs(ctx context.Context, db *sql.DB) ([]Job, error) {
 	// COALESCE: a NULL location or type is missing data, read as "".
 	rows, err := db.QueryContext(ctx, `

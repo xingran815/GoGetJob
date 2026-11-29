@@ -25,9 +25,8 @@ type PrefilterConfig struct {
 type Job struct {
 	ID             int64 // jobs.id; used by the stage, not by decide
 	Title          string
-	Location       string   // as the ATS sends it, e.g. "Amsterdam, Netherlands; Remote - Europe"
-	Offices        []string // office names, may be empty
-	EmploymentType string   // e.g. "FullTime", "Contract"; "" = unknown
+	Location       string // as the ATS sends it, e.g. "Amsterdam, Netherlands; Remote - Europe"
+	EmploymentType string // e.g. "FullTime", "Contract"; "" = unknown
 }
 
 // decide is the pre-filter for one job: keep it (worth an LLM call) or
