@@ -27,11 +27,12 @@ var profileDir = filepath.Join("..", "..", "profile")
 
 // goldenJob is one labelled job in profile/prefilter-golden.yaml.
 type goldenJob struct {
-	Title    string `yaml:"title"`
-	Location string `yaml:"location"`
-	Type     string `yaml:"type"`
-	Want     string `yaml:"want"` // keep | drop
-	Why      string `yaml:"why"`
+	Title       string   `yaml:"title"`
+	Departments []string `yaml:"departments"` // optional
+	Location    string   `yaml:"location"`
+	Type        string   `yaml:"type"`
+	Want        string   `yaml:"want"` // keep | drop
+	Why         string   `yaml:"why"`
 }
 
 // readProfileYAML decodes profile/<name> into out, rejecting unknown keys.
@@ -71,11 +72,11 @@ func TestDecideGolden(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("%02d %s", i+1, g.Title), func(t *testing.T) {
 			keep, reason := callDecide(decideCase{
-				title: g.Title, location: g.Location, employmentType: g.Type,
+				title: g.Title, departments: g.Departments, location: g.Location, employmentType: g.Type,
 			}, w)
 			if keep != (g.Want == "keep") {
-				t.Errorf("title %q, location %q, type %q: keep = %v (reason %q), want %s (%s)",
-					g.Title, g.Location, g.Type, keep, reason, g.Want, g.Why)
+				t.Errorf("title %q, departments %q, location %q, type %q: keep = %v (reason %q), want %s (%s)",
+					g.Title, g.Departments, g.Location, g.Type, keep, reason, g.Want, g.Why)
 			}
 		})
 	}

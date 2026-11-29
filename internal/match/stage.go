@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
@@ -66,9 +67,10 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 // A hidden job (is_listed = 0) is loaded like any other. jobs.offices is
 // not read: today it only repeats the location.
 func loadNewJobs(ctx context.Context, db *sql.DB) ([]Job, error) {
-	// COALESCE: a NULL location or type is missing data, read as "".
+	// COALESCE: a NULL location, type or departments is missing data, read as "".
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, '')
+		SELECT j.id, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
+		       COALESCE(j.departments, '')
 		FROM applications a JOIN jobs j ON j.id = a.job_id
 		WHERE a.state = 'new'
 		ORDER BY j.id`)
@@ -80,8 +82,17 @@ func loadNewJobs(ctx context.Context, db *sql.DB) ([]Job, error) {
 	var jobs []Job
 	for rows.Next() {
 		var j Job
-		if err := rows.Scan(&j.ID, &j.Title, &j.Location, &j.EmploymentType); err != nil {
+		var departments string // JSON array, e.g. ["G&A","Legal"]; "" = NULL
+		if err := rows.Scan(&j.ID, &j.Title, &j.Location, &j.EmploymentType, &departments); err != nil {
 			return nil, fmt.Errorf("prefilter: load new jobs: scan: %w", err)
+		}
+		if departments != "" {
+			// Unreadable departments are missing data: the job is judged
+			// without them, never dropped or skipped because of them.
+			if err := json.Unmarshal([]byte(departments), &j.Departments); err != nil {
+				log.Printf("match: prefilter job=%d: departments ignored: %v", j.ID, err)
+				j.Departments = nil
+			}
 		}
 		jobs = append(jobs, j)
 	}

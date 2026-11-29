@@ -20,6 +20,7 @@ func TestLoadPrefilter(t *testing.T) {
 	t.Run("reads the lists", func(t *testing.T) {
 		cfg, ok, err := loadPrefilter(write(t, `
 employment_type_drop: [Intern]
+department_drop: [finance]
 title_drop:
   - recruiter
   - head of
@@ -33,10 +34,11 @@ location:
 			t.Fatalf("ok = %v, err = %v, want true, nil", ok, err)
 		}
 		if !slices.Equal(cfg.TitleDrop, []string{"recruiter", "head of"}) {
-			t.Errorf("TitleDeny = %q", cfg.TitleDrop)
+			t.Errorf("TitleDrop = %q", cfg.TitleDrop)
 		}
 		for name, got := range map[string][]string{
-			"EmploymentTypeDrop": cfg.EmploymentTypeDrop, "Location.Keep": cfg.Location.Keep,
+			"EmploymentTypeDrop": cfg.EmploymentTypeDrop, "DepartmentDrop": cfg.DepartmentDrop,
+			"Location.Keep": cfg.Location.Keep,
 			"Location.Drop": cfg.Location.Drop, "Location.RemoteKeep": cfg.Location.RemoteKeep,
 			"Location.USCodesDrop": cfg.Location.USCodesDrop,
 		} {

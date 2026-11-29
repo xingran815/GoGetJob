@@ -4,7 +4,10 @@ package match
 // You write decide, then connect it in adapter_test.go.
 //
 // Rules these tests check:
-//   - Order: employment type, then title, then location. First drop wins.
+//   - Order: employment type, then department, then title, then location.
+//     First drop wins.
+//   - Department: a DepartmentDrop word in any one of the job's department
+//     names drops it. No departments is missing data: never a drop.
 //   - Employment type: drop only types on the drop list. Contract, FullTime
 //     and an unknown (empty) type are kept. Contract only protects against
 //     the type rule: a contract recruiter is still dropped by its title.
@@ -23,7 +26,8 @@ package match
 //     States"); else a drop part drops it; else the job is kept. A US job
 //     with a separate "; Remote" part is kept (decided in #5: loose wins).
 //   - Missing data never drops a job.
-//   - A dropped job's reason starts with "type: ", "title: " or "location: ".
+//   - A dropped job's reason starts with "type: ", "department: ", "title: "
+//     or "location: ".
 //
 // Titles and locations are real values from the DB (see
 // docs/queries/prefilter-words.sql), unless marked "made up". The word
@@ -39,6 +43,7 @@ import (
 type decideCase struct {
 	name           string
 	title          string
+	departments    []string
 	location       string
 	employmentType string
 
@@ -49,6 +54,7 @@ type decideCase struct {
 // words are the word lists for every row below.
 var words = testWords{
 	EmploymentTypeDrop: []string{"Temporary Mission", "Intern", "Internship"},
+	DepartmentDrop:     []string{"finance", "legal", "g&a", "supply chain"},
 	TitleDrop: []string{
 		"recruiter", "recruiting", "account executive", "sales", "intern", "internship",
 		"manager", "technician", "principal", "director", "head of",
@@ -65,6 +71,7 @@ const (
 	keep        = true
 	drop        = false
 	byType      = "type: "
+	byDept      = "department: "
 	byTitle     = "title: "
 	byLocation  = "location: "
 	gpuEngineer = "Senior Infrastructure Engineer, GPU Clusters" // made up, neutral title
@@ -90,6 +97,35 @@ func TestDecide(t *testing.T) {
 			location: "Remote - Europe", employmentType: "Internship", wantKeep: drop, wantReason: byType},
 		{name: "type case does not matter", title: gpuEngineer,
 			location: "Remote - Europe", employmentType: "intern", wantKeep: drop, wantReason: byType},
+
+		// --- department ---
+		{name: "department on drop list", title: "Fixed Assets Lead", departments: []string{"Finance"},
+			location: "Amsterdam, Netherlands", wantKeep: drop, wantReason: byDept},
+		{name: "one of two departments is enough", title: "Compliance Due Diligence Specialist",
+			departments: []string{"G&A", "Legal"},
+			location:    "Amsterdam, Netherlands", wantKeep: drop, wantReason: byDept},
+		{name: "second department matches", title: gpuEngineer, // made up
+			departments: []string{"Data Center Business", "Supply Chain"},
+			location:    "Remote - Europe", wantKeep: drop, wantReason: byDept},
+		{name: "word inside a longer department name", title: "Data Analyst",
+			departments: []string{"Accounting & Finance"},
+			location:    "Remote - Europe", wantKeep: drop, wantReason: byDept},
+		{name: "department with a symbol", title: gpuEngineer, departments: []string{"Data Center - G&A"},
+			location: "Remote - Europe", wantKeep: drop, wantReason: byDept},
+		{name: "department case does not matter", title: gpuEngineer, departments: []string{"LEGAL"}, // made up
+			location: "Remote - Europe", wantKeep: drop, wantReason: byDept},
+		{name: "financing is not finance", title: gpuEngineer, departments: []string{"Strategic Financing"},
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "supply alone is not supply chain", title: gpuEngineer, departments: []string{"Supply"},
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "engineering department kept", title: gpuEngineer, departments: []string{"Infrastructure", "SRE"},
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "no departments kept", title: gpuEngineer, departments: nil,
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "type checked before department", title: "Finance Intern", departments: []string{"Finance"}, // made up
+			location: "Remote - Europe", employmentType: "Intern", wantKeep: drop, wantReason: byType},
+		{name: "department checked before title", title: "Legal Recruiter", departments: []string{"Legal"}, // made up
+			location: "San Francisco, CA", wantKeep: drop, wantReason: byDept},
 
 		// --- title ---
 		{name: "recruiter", title: "Recruiter, Data Center Operations",
@@ -191,8 +227,8 @@ func TestDecide(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			keep, reason := callDecide(tt, words)
 			if keep != tt.wantKeep {
-				t.Fatalf("title %q, location %q, type %q: keep = %v (reason %q), want %v",
-					tt.title, tt.location, tt.employmentType, keep, reason, tt.wantKeep)
+				t.Fatalf("title %q, departments %q, location %q, type %q: keep = %v (reason %q), want %v",
+					tt.title, tt.departments, tt.location, tt.employmentType, keep, reason, tt.wantKeep)
 			}
 			if !keep && !strings.HasPrefix(reason, tt.wantReason) {
 				t.Errorf("reason = %q, want it to start with %q", reason, tt.wantReason)

@@ -14,6 +14,7 @@ import (
 // Words and phrases match whole words, ignoring case.
 type PrefilterConfig struct {
 	EmploymentTypeDrop []string      `yaml:"employment_type_drop"` // employment types to drop
+	DepartmentDrop     []string      `yaml:"department_drop"`      // a match in a department name drops the job
 	TitleDrop          []string      `yaml:"title_drop"`           // a match in the title drops the job
 	Location           LocationWords `yaml:"location"`
 }
@@ -31,8 +32,9 @@ type LocationWords struct {
 type Job struct {
 	ID             int64 // jobs.id; used by the stage, not by decide
 	Title          string
-	Location       string // as the ATS sends it, e.g. "Amsterdam, Netherlands; Remote - Europe"
-	EmploymentType string // e.g. "FullTime", "Contract"; "" = unknown
+	Departments    []string // as the ATS sends them, e.g. ["G&A", "Legal"]; may be empty
+	Location       string   // as the ATS sends it, e.g. "Amsterdam, Netherlands; Remote - Europe"
+	EmploymentType string   // e.g. "FullTime", "Contract"; "" = unknown
 }
 
 // decide is the pre-filter for one job: keep it (worth an LLM call) or
@@ -47,7 +49,19 @@ func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 		}
 	}
 
-	// 2. Title: a drop phrase as whole words drops the job, even a contract
+	// 2. Department: a drop phrase as whole words in any one of the job's
+	// departments drops it. Department names say more clearly than titles
+	// what the team does ("Finance"), so they are checked first.
+	for _, dep := range j.Departments {
+		depWords := splitWords(dep)
+		for _, w := range cfg.DepartmentDrop {
+			if hasPhrase(depWords, w) {
+				return false, "department: " + w
+			}
+		}
+	}
+
+	// 3. Title: a drop phrase as whole words drops the job, even a contract
 	// ("Recruiter, GTM (Contract)"). Whole words: "sales" is not in
 	// "Salesforce", "manager" is not in "Management".
 	titleWords := splitWords(j.Title)
@@ -57,7 +71,7 @@ func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 		}
 	}
 
-	// 3. Location: judge each part on its own. One keep part keeps the
+	// 4. Location: judge each part on its own. One keep part keeps the
 	// job; else the first drop part drops it; else (nothing known) keep.
 	dropReason := ""
 	for _, part := range locationParts(j.Location) {

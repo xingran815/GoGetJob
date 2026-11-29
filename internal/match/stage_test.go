@@ -7,7 +7,7 @@ package match
 //   - Only jobs whose applications row is in state 'new' are read.
 //   - Drop → state 'filtered_out', reason saved, state_changed_at = now.
 //   - Keep → state 'detailed', reason NULL, state_changed_at = now.
-//   - NULL location, offices or employment_type is missing data: never an
+//   - NULL location, departments or employment_type is missing data: never an
 //     error, never a reason to drop.
 //   - A hidden job (is_listed = 0) is treated like any other.
 //   - Other states (e.g. 'scored') are not touched.
@@ -47,6 +47,7 @@ type testJob struct {
 	title          string
 	location       *string
 	offices        *string // JSON array
+	departments    *string // JSON array
 	employmentType *string
 	hidden         bool
 	state          string // applications.state
@@ -61,10 +62,10 @@ func addJob(t *testing.T, db *sql.DB, companyID int64, n int, j testJob) int64 {
 	res, err := db.Exec(`
 		INSERT INTO jobs (company_id, source_job_id, title, location, url, content_hash,
 		                  first_seen_at, last_seen_at, content_changed_at,
-		                  offices, employment_type, is_listed)
-		VALUES (?, ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?, ?)`,
+		                  offices, departments, employment_type, is_listed)
+		VALUES (?, ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?, ?, ?)`,
 		companyID, fmt.Sprint(n), j.title, j.location, fmt.Sprintf("https://example.com/jobs/%d", n),
-		seen, seen, seen, j.offices, j.employmentType, !j.hidden)
+		seen, seen, seen, j.offices, j.departments, j.employmentType, !j.hidden)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +114,18 @@ func TestStage(t *testing.T) {
 		title: "GPU Cluster Architect", location: str("Remote - United States"), state: "new"})
 	amsterdam := addJob(t, db, companyID, 2, testJob{
 		title: "Senior Infrastructure Engineer, GPU Clusters", location: str("Amsterdam, Netherlands; Remote - Europe"),
-		offices: str(`["Amsterdam, Netherlands"]`), employmentType: str("FullTime"), state: "new"})
+		offices: str(`["Amsterdam, Netherlands"]`), departments: str(`["Infrastructure","SRE"]`),
+		employmentType: str("FullTime"), state: "new"})
 	recruiter := addJob(t, db, companyID, 3, testJob{
 		title: "Recruiter, Data Center Operations", state: "new"}) // NULL location
 	hidden := addJob(t, db, companyID, 4, testJob{
 		title: "HPC Engineer", location: str("Remote - Europe"), employmentType: str("Contract"),
 		hidden: true, state: "new"})
 	allNull := addJob(t, db, companyID, 5, testJob{
-		title: "Infrastructure Software Engineer", state: "new"}) // NULL location, offices, type
+		title: "Infrastructure Software Engineer", state: "new"}) // NULL location, offices, departments, type
+	finance := addJob(t, db, companyID, 7, testJob{
+		title: "Fixed Assets Lead", location: str("Amsterdam, Netherlands"),
+		departments: str(`["G&A","Finance"]`), state: "new"})
 	scored := addJob(t, db, companyID, 6, testJob{
 		title: "Account Executive", location: str("San Francisco, CA"), state: "scored"})
 
@@ -141,6 +146,7 @@ func TestStage(t *testing.T) {
 		}{
 			{"us remote", usRemote, byLocation},
 			{"recruiter with NULL location", recruiter, byTitle},
+			{"finance department", finance, byDept},
 		} {
 			r := getStage(t, db, c.id)
 			if r.State != "filtered_out" || r.StateChangedAt != nowStr {
@@ -183,14 +189,15 @@ func TestStage(t *testing.T) {
 		for _, want := range []string{
 			fmt.Sprintf(`match: prefilter drop job=%d title="GPU Cluster Architect" reason=location: `, usRemote),
 			fmt.Sprintf(`match: prefilter drop job=%d title="Recruiter, Data Center Operations" reason=title: `, recruiter),
-			"match: prefilter checked=5 dropped=2 kept=3",
+			fmt.Sprintf(`match: prefilter drop job=%d title="Fixed Assets Lead" reason=department: `, finance),
+			"match: prefilter checked=6 dropped=3 kept=3",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("log is missing %q\nlog:\n%s", want, out)
 			}
 		}
-		if n := strings.Count(out, "match: prefilter drop "); n != 2 {
-			t.Errorf("%d drop lines, want 2\nlog:\n%s", n, out)
+		if n := strings.Count(out, "match: prefilter drop "); n != 3 {
+			t.Errorf("%d drop lines, want 3\nlog:\n%s", n, out)
 		}
 	})
 
@@ -200,7 +207,7 @@ func TestStage(t *testing.T) {
 		if err := callStage(ctx, db, words, later); err != nil {
 			t.Fatalf("second stage run: %v", err)
 		}
-		for _, id := range []int64{usRemote, amsterdam, recruiter, hidden, allNull} {
+		for _, id := range []int64{usRemote, amsterdam, recruiter, hidden, allNull, finance} {
 			if r := getStage(t, db, id); r.StateChangedAt != nowStr {
 				t.Errorf("job %d: state_changed_at %q, want %q (unchanged)", id, r.StateChangedAt, nowStr)
 			}

@@ -18,6 +18,7 @@ import (
 // TestDecideGolden fills it from the private profile/prefilter.yaml.
 type testWords struct {
 	EmploymentTypeDrop []string          `yaml:"employment_type_drop"` // e.g. "Temporary Mission"
+	DepartmentDrop     []string          `yaml:"department_drop"`      // a match in a department name drops the job
 	TitleDrop          []string          `yaml:"title_drop"`           // whole words or phrases; a match drops the job
 	Location           testLocationWords `yaml:"location"`
 }
@@ -34,6 +35,7 @@ type testLocationWords struct {
 func toConfig(w testWords) PrefilterConfig {
 	return PrefilterConfig{
 		EmploymentTypeDrop: w.EmploymentTypeDrop,
+		DepartmentDrop:     w.DepartmentDrop,
 		TitleDrop:          w.TitleDrop,
 		Location: LocationWords{
 			Keep:        w.Location.Keep,
@@ -48,6 +50,7 @@ func toConfig(w testWords) PrefilterConfig {
 func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 	j := Job{
 		Title:          c.title,
+		Departments:    c.departments,
 		Location:       c.location,
 		EmploymentType: c.employmentType,
 	}
