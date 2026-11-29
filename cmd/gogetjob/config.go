@@ -72,7 +72,7 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 // (the private profile/prefilter.yaml). ok is false when the file does not
 // exist: the caller then skips the pre-filter, so no job is judged with
 // empty lists. A file that can't be read or parsed is an error.
-func loadPrefilter(path string) (cfg match.Config, ok bool, err error) {
+func loadPrefilter(path string) (cfg match.PrefilterConfig, ok bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, false, nil

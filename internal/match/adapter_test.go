@@ -35,11 +35,11 @@ func callDecide(c decideCase, w testWords) (keep bool, reason string) {
 	}
 	// Same field names, types and order: Go allows the conversion
 	// (struct tags are ignored for it).
-	return decide(j, Config(w))
+	return decide(j, PrefilterConfig(w))
 }
 
 // callStage runs your pre-filter stage once on db, with the word lists w
 // and now as the run's clock (written to state_changed_at, UTC RFC 3339).
 func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) error {
-	return RunPrefilter(ctx, db, Config(w), now)
+	return RunPrefilter(ctx, db, PrefilterConfig(w), now)
 }

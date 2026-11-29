@@ -9,10 +9,10 @@ import (
 	"unicode"
 )
 
-// Config holds the pre-filter's word lists, read from the private
+// PrefilterConfig holds the pre-filter's word lists, read from the private
 // profile/prefilter.yaml (see the comments there for the rules).
 // Words and phrases match whole words, ignoring case.
-type Config struct {
+type PrefilterConfig struct {
 	TypeDrop           []string `yaml:"type_drop"`            // employment types to drop
 	TitleDeny          []string `yaml:"title_deny"`           // a match in the title drops the job
 	LocationKeep       []string `yaml:"location_keep"`        // makes a location part good
@@ -33,7 +33,7 @@ type Job struct {
 // decide is the pre-filter for one job: keep it (worth an LLM call) or
 // drop it, with a short reason such as "title: recruiter". It is pure:
 // no DB, no network, same answer for the same input.
-func decide(j Job, cfg Config) (keep bool, reason string) {
+func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 	// 1. Employment type: drop only types on the drop list. Contract is
 	// never on it; an unknown type ("") matches nothing, so it is kept.
 	for _, t := range cfg.TypeDrop {
@@ -74,7 +74,7 @@ func decide(j Job, cfg Config) (keep bool, reason string) {
 // deny › remote-only (without "remote") › keep › state code.
 // It returns good = true for a good part, a non-empty bad (the word that
 // matched) for a bad part, and (false, "") when the part names nothing known.
-func judgePart(ws []string, cfg Config) (good bool, bad string) {
+func judgePart(ws []string, cfg PrefilterConfig) (good bool, bad string) {
 	for _, w := range cfg.LocationDeny {
 		if hasPhrase(ws, w) {
 			return false, w

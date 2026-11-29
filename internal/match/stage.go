@@ -20,7 +20,7 @@ import (
 // now is the run's clock, written to state_changed_at (UTC RFC 3339).
 // All updates are one transaction: a failed run changes nothing, and the
 // jobs stay 'new' for the next run. A second run finds no 'new' jobs.
-func RunPrefilter(ctx context.Context, db *sql.DB, cfg Config, now time.Time) error {
+func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time.Time) error {
 	// Load first, write after: the rows are closed before the updates start.
 	jobs, err := loadNewJobs(ctx, db)
 	if err != nil {
