@@ -22,6 +22,12 @@ import (
 // answer 404 with an HTML page. Some boards live on .jobs.personio.com
 // instead, so Fetch tries that host after a 404. The feed is cached for an
 // hour on Personio's side.
+//
+// The feed comes in the board's default language (often German). A job
+// written in only one language has an empty description in the other
+// language's feed. So when the default feed has a job without description,
+// Fetch asks once more for the English feed (?language=en) and takes the
+// description of the job with the same id from there.
 
 // personioDescription is one section of a job text, e.g. "Your tasks".
 type personioDescription struct {
@@ -63,7 +69,7 @@ type personioFeed struct {
 	XMLName   xml.Name           `xml:"workzag-jobs"`
 	Positions []personioPosition `xml:"position"`
 	// Unexpected collects every child of the root that is not a <position>.
-	// A real feed has none; Fetch treats any as a failure (see fetchFrom).
+	// A real feed has none; Fetch treats any as a failure (see fetchFeed).
 	Unexpected []personioUnexpectedElement `xml:",any"`
 }
 
@@ -111,6 +117,11 @@ func (p *Personio) Name() string {
 // A board missing on the .de host (404) is looked up on the .com host; only
 // when both answer 404 is the result ErrNotFound. Any other failure on the
 // .de host is returned as is: it says nothing about the .com host.
+//
+// Jobs with an empty description in the default feed get the English one
+// (see the header comment); every other field stays that of the default
+// feed. If that second request fails, the whole fetch fails: a job must not
+// be stored without its text and change on the next poll.
 func (p *Personio) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	// The slug becomes part of a host name, so check it before any request.
 	if !validPersonioSlug(slug) {
@@ -140,56 +151,107 @@ func validPersonioSlug(slug string) bool {
 }
 
 // fetchFrom fetches the board from one Personio host (a format string with
-// one %s for the slug).
+// one %s for the slug). It asks for the English feed too, but only when a
+// job in the default feed has no description.
 func (p *Personio) fetchFrom(ctx context.Context, host, slug string) ([]Job, error) {
 	boardRoot := fmt.Sprintf(host, slug)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, boardRoot+"/xml", nil)
+	defaultFeed, err := p.fetchFeed(ctx, boardRoot+"/xml")
 	if err != nil {
-		return nil, fmt.Errorf("personio %s: build request: %w", slug, err)
+		return nil, fmt.Errorf("personio %s: %w", slug, err)
+	}
+
+	// Position id -> description, filled only when the English feed is
+	// needed. It stays nil otherwise; reading a nil map is allowed in Go and
+	// gives "".
+	var englishDescriptions map[string]string
+	if hasPositionWithoutDescription(defaultFeed.Positions) {
+		englishFeed, err := p.fetchFeed(ctx, boardRoot+"/xml?language=en")
+		if errors.Is(err, ErrNotFound) {
+			// The board exists (the default feed answered), so this must
+			// not look like a wrong slug and must not try the .com host.
+			return nil, fmt.Errorf("personio %s: english feed not found on %s (status 404)", slug, boardRoot)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("personio %s: english feed: %w", slug, err)
+		}
+		englishDescriptions = descriptionsByID(englishFeed.Positions)
+	}
+
+	jobs := make([]Job, 0, len(defaultFeed.Positions)) // non-nil even when empty
+	for i, position := range defaultFeed.Positions {
+		job := position.toJob(boardRoot)
+		if job.SourceJobID == "" {
+			return nil, fmt.Errorf("personio %s: position %d has no id", slug, i+1)
+		}
+		if job.Description == "" {
+			job.Description = englishDescriptions[job.SourceJobID] // "" if missing
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, nil
+}
+
+// fetchFeed requests one feed URL and returns the decoded, checked feed.
+// Its errors have no "personio <slug>" prefix; the caller adds it. A 404
+// wraps ErrNotFound and a 429 wraps ErrRateLimited.
+func (p *Personio) fetchFeed(ctx context.Context, feedURL string) (*personioFeed, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("personio %s: fetch jobs: %w", slug, err)
+		return nil, fmt.Errorf("fetch jobs: %w", err)
 	}
 	defer resp.Body.Close()
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("personio %s: status %d: %w", slug, statusCode, ErrRateLimited)
+		return nil, fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("personio %s: %s: status %d: %w", slug, req.URL.Host, statusCode, ErrNotFound)
+		return nil, fmt.Errorf("%s: status %d: %w", req.URL.Host, statusCode, ErrNotFound)
 	case http.StatusOK:
 		// continue
 	default:
-		return nil, fmt.Errorf("personio %s: unexpected status %d", slug, statusCode)
+		return nil, fmt.Errorf("unexpected status %d", statusCode)
 	}
 
 	var feed personioFeed
 	if err := decodeXMLBody(resp.Body, &feed, p.maxBodyBytes); err != nil {
-		return nil, fmt.Errorf("personio %s: %w", slug, err)
+		return nil, err
 	}
 	// The decoder has already refused any other root element (XMLName).
-	// Two more answers must not pass as a board, because a successful
-	// fetch delists every job it does not contain:
-	//   - a root with something else inside (<error>, renamed positions)
-	//     would look like an empty board;
-	//   - positions without an id cannot be told apart in the database.
+	// One more answer must not pass as a board, because a successful
+	// fetch delists every job it does not contain: a root with something
+	// else inside (<error>, renamed positions) would look like an empty
+	// board.
 	if len(feed.Unexpected) > 0 {
-		return nil, fmt.Errorf("personio %s: unexpected element <%s> in the feed", slug, feed.Unexpected[0].XMLName.Local)
+		return nil, fmt.Errorf("unexpected element <%s> in the feed", feed.Unexpected[0].XMLName.Local)
 	}
+	return &feed, nil
+}
 
-	jobs := make([]Job, 0, len(feed.Positions)) // non-nil even when empty
-	for i, position := range feed.Positions {
-		job := position.toJob(boardRoot)
-		if job.SourceJobID == "" {
-			return nil, fmt.Errorf("personio %s: position %d has no id", slug, i+1)
+// hasPositionWithoutDescription reports whether any position has an empty
+// description.
+func hasPositionWithoutDescription(positions []personioPosition) bool {
+	for _, position := range positions {
+		if position.fullDescription() == "" {
+			return true
 		}
-		jobs = append(jobs, job)
 	}
-	return jobs, nil
+	return false
+}
+
+// descriptionsByID maps each position's trimmed id to its description.
+func descriptionsByID(positions []personioPosition) map[string]string {
+	descriptions := make(map[string]string, len(positions))
+	for _, position := range positions {
+		descriptions[strings.TrimSpace(position.ID)] = position.fullDescription()
+	}
+	return descriptions
 }
 
 // toJob converts one Personio position to our Job. boardRoot is the host

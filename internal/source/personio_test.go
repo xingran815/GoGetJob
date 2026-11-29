@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -531,4 +532,477 @@ func TestPersonioFetch_RealFixture(t *testing.T) {
 		}
 		seen[j.SourceJobID] = true
 	}
+}
+
+// ---------------------------------------------------------------------------
+// English fallback (#13): the default feed is the list; a job with an empty
+// description gets the description of the same id from "?language=en".
+// ---------------------------------------------------------------------------
+
+// feedLog records every request a fake host gets, so a test can count them
+// per feed kind: the default feed has an empty query string, the English one
+// has exactly "language=en".
+type feedLog struct {
+	mu      sync.Mutex
+	queries []string // r.URL.RawQuery of each request, in order
+	agents  []string // User-Agent of each request
+}
+
+// route answers the default feed with def and the English feed with en, and
+// records the request first. A nil handler answers 404 like an unknown board.
+func (l *feedLog) route(def, en http.HandlerFunc) http.HandlerFunc {
+	if def == nil {
+		def = personioNotFound
+	}
+	if en == nil {
+		en = personioNotFound
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		l.mu.Lock()
+		l.queries = append(l.queries, r.URL.RawQuery)
+		l.agents = append(l.agents, r.UserAgent())
+		l.mu.Unlock()
+		if r.URL.Query().Get("language") == "en" {
+			en(w, r)
+			return
+		}
+		def(w, r)
+	}
+}
+
+// count returns how many requests had exactly this raw query string.
+func (l *feedLog) count(rawQuery string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, q := range l.queries {
+		if q == rawQuery {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *feedLog) total() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.queries)
+}
+
+// check fails the test unless the host saw exactly wantDefault requests of
+// the default feed (no query string) and wantEnglish of the English feed
+// (query "language=en"), nothing else, all with the project's User-Agent.
+func (l *feedLog) check(t *testing.T, host string, wantDefault, wantEnglish int) {
+	t.Helper()
+	if got := l.count(""); got != wantDefault {
+		t.Errorf("%s: %d default-feed requests, want %d", host, got, wantDefault)
+	}
+	if got := l.count("language=en"); got != wantEnglish {
+		t.Errorf("%s: %d language=en requests, want %d", host, got, wantEnglish)
+	}
+	if got, want := l.total(), wantDefault+wantEnglish; got != want {
+		t.Errorf("%s: %d requests in all, want %d (queries %q)", host, got, want, l.queries)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, ua := range l.agents {
+		if ua != userAgent {
+			t.Errorf("%s: User-Agent = %q, want %q", host, ua, userAgent)
+		}
+	}
+}
+
+// testPosition is one <position> of a made-up feed. sections are
+// {name, HTML} pairs; none means an empty <jobDescriptions>.
+type testPosition struct {
+	id, title, office, department, createdAt, employmentType string
+	sections                                                 [][2]string
+}
+
+func (p testPosition) xml() string {
+	var b strings.Builder
+	b.WriteString("<position><id>" + p.id + "</id><office>" + p.office + "</office>")
+	b.WriteString("<department>" + p.department + "</department><name>" + p.title + "</name>")
+	b.WriteString("<employmentType>" + p.employmentType + "</employmentType>")
+	b.WriteString("<jobDescriptions>")
+	for _, s := range p.sections {
+		b.WriteString("<jobDescription><name>" + s[0] + "</name><value><![CDATA[" + s[1] + "]]></value></jobDescription>")
+	}
+	b.WriteString("</jobDescriptions><createdAt>" + p.createdAt + "</createdAt></position>")
+	return b.String()
+}
+
+func testFeed(ps ...testPosition) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><workzag-jobs>`)
+	for _, p := range ps {
+		b.WriteString(p.xml())
+	}
+	b.WriteString(`</workzag-jobs>`)
+	return b.String()
+}
+
+// described / undescribed make a German position with and without a text.
+func described(id string) testPosition {
+	return testPosition{
+		id: id, title: "Titel " + id, office: "Leipzig", department: "Technik",
+		createdAt: "2026-11-19T16:20:45+00:00", employmentType: "permanent",
+		sections: [][2]string{{"Ueber uns", "<p>Deutscher Text " + id + "</p>"}},
+	}
+}
+
+func undescribed(id string) testPosition {
+	p := described(id)
+	p.sections = nil
+	return p
+}
+
+// englishOf is the English twin of p: same id, but another title, office,
+// department, createdAt and employment type, and an English description.
+func englishOf(p testPosition) testPosition {
+	return testPosition{
+		id: p.id, title: "English title " + p.id, office: "Munich", department: "Engineering",
+		createdAt: "2030-01-01T00:00:00+00:00", employmentType: "temporary",
+		sections: [][2]string{
+			{"Your tasks", "<ul><li>Build</li><li>Run</li></ul>"},
+			{"We offer", "<p>Tea</p>"},
+		},
+	}
+}
+
+const englishWant = "Your tasks\n• Build\n• Run\n\nWe offer\nTea"
+
+// Every description is in the default feed: one request, no language=en.
+func TestPersonioFetch_English_NotAskedWhenAllDescribed(t *testing.T) {
+	var de, com feedLog
+	f := newFakePersonio(t,
+		de.route(serveXML(testFeed(described("1"), described("2"))), nil),
+		com.route(nil, nil))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("got %d jobs, want 2", len(jobs))
+	}
+	if want := "Ueber uns\nDeutscher Text 1"; jobs[0].Description != want {
+		t.Errorf("Description = %q, want %q", jobs[0].Description, want)
+	}
+	de.check(t, ".de", 1, 0)
+	com.check(t, ".com", 0, 0)
+}
+
+// The main case: the empty job gets the English text, nothing else changes.
+// Every empty job is filled, not only the first one. "Empty" means no text
+// after cleaning: a section with a blank name and only tags and spaces
+// counts as empty too.
+func TestPersonioFetch_English_FillsEveryEmptyJob(t *testing.T) {
+	var de, com feedLog
+	blankSection := described("3")
+	blankSection.sections = [][2]string{{" ", "<p> </p>"}}
+	def := testFeed(undescribed("1"), described("2"), blankSection, undescribed("4"))
+	en := testFeed(
+		englishOf(described("1")), englishOf(described("2")),
+		englishOf(described("3")), englishOf(described("4")),
+	)
+	f := newFakePersonio(t, de.route(serveXML(def), serveXML(en)), com.route(nil, nil))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 4 {
+		t.Fatalf("got %d jobs, want 4", len(jobs))
+	}
+	wantDescriptions := []string{englishWant, "Ueber uns\nDeutscher Text 2", englishWant, englishWant}
+	for i, want := range wantDescriptions {
+		if jobs[i].Description != want {
+			t.Errorf("job %s Description =\n%q\nwant\n%q", jobs[i].SourceJobID, jobs[i].Description, want)
+		}
+	}
+	de.check(t, ".de", 1, 1) // one English request serves all three
+	com.check(t, ".com", 0, 0)
+}
+
+func TestPersonioFetch_English_FillsEmptyDescription(t *testing.T) {
+	var de, com feedLog
+	def := testFeed(described("1"), undescribed("2"), described("3"))
+	en := testFeed(
+		englishOf(described("1")), // has a text in both feeds: German must win
+		englishOf(undescribed("2")),
+		englishOf(described("3")),
+		englishOf(described("99")), // only in English: not a job of ours
+	)
+	f := newFakePersonio(t, de.route(serveXML(def), serveXML(en)), com.route(nil, nil))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 3 {
+		t.Fatalf("got %d jobs, want 3 (positions only in the English feed are ignored)", len(jobs))
+	}
+	for i, id := range []string{"1", "2", "3"} {
+		if jobs[i].SourceJobID != id {
+			t.Fatalf("jobs[%d].SourceJobID = %q, want %q (order of the default feed)", i, jobs[i].SourceJobID, id)
+		}
+	}
+
+	// Jobs that had a description keep the German one.
+	if want := "Ueber uns\nDeutscher Text 1"; jobs[0].Description != want {
+		t.Errorf("job 1 Description = %q, want %q", jobs[0].Description, want)
+	}
+	if want := "Ueber uns\nDeutscher Text 3"; jobs[2].Description != want {
+		t.Errorf("job 3 Description = %q, want %q", jobs[2].Description, want)
+	}
+
+	// The empty job gets the English description, in the usual plain format.
+	j := jobs[1]
+	if j.Description != englishWant {
+		t.Errorf("job 2 Description =\n%q\nwant\n%q", j.Description, englishWant)
+	}
+	// Every other field is the default feed's.
+	if j.Title != "Titel 2" {
+		t.Errorf("Title = %q, want the default feed's", j.Title)
+	}
+	if want := []string{"Leipzig"}; !slices.Equal(j.Offices, want) {
+		t.Errorf("Offices = %q, want %q", j.Offices, want)
+	}
+	if j.Location != "Leipzig" {
+		t.Errorf("Location = %q, want %q", j.Location, "Leipzig")
+	}
+	if want := []string{"Technik"}; !slices.Equal(j.Departments, want) {
+		t.Errorf("Departments = %q, want %q", j.Departments, want)
+	}
+	if j.EmploymentType != "permanent" {
+		t.Errorf("EmploymentType = %q, want %q", j.EmploymentType, "permanent")
+	}
+	if want := "2026-11-19T16:20:45Z"; j.PostedAt != want {
+		t.Errorf("PostedAt = %q, want %q", j.PostedAt, want)
+	}
+	if want := f.deURL + "/acme/job/2"; j.URL != want {
+		t.Errorf("URL = %q, want %q", j.URL, want)
+	}
+	if j.Hidden {
+		t.Error("Hidden = true")
+	}
+
+	de.check(t, ".de", 1, 1)
+	com.check(t, ".com", 0, 0)
+}
+
+// Empty in both feeds, or the id is not in the English feed: the description
+// stays empty and that is not an error.
+func TestPersonioFetch_English_StaysEmpty(t *testing.T) {
+	tests := []struct {
+		name string
+		en   string
+	}{
+		{name: "empty in both feeds", en: testFeed(englishOf(described("9")), func() testPosition { p := englishOf(undescribed("1")); p.sections = nil; return p }())},
+		{name: "id missing in the English feed", en: testFeed(englishOf(described("9")))},
+		{name: "English feed is an empty board", en: `<workzag-jobs></workzag-jobs>`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var de feedLog
+			def := testFeed(undescribed("1"), described("2"))
+			f := newFakePersonio(t, de.route(serveXML(def), serveXML(tc.en)), nil)
+
+			jobs, err := f.Fetch(context.Background(), "acme")
+			if err != nil {
+				t.Fatalf("Fetch: %v", err)
+			}
+			if len(jobs) != 2 {
+				t.Fatalf("got %d jobs, want 2", len(jobs))
+			}
+			if jobs[0].Description != "" {
+				t.Errorf("Description = %q, want empty", jobs[0].Description)
+			}
+			if jobs[0].Title != "Titel 1" {
+				t.Errorf("Title = %q, want the default feed's", jobs[0].Title)
+			}
+			if want := "Ueber uns\nDeutscher Text 2"; jobs[1].Description != want {
+				t.Errorf("job 2 Description = %q, want %q", jobs[1].Description, want)
+			}
+			de.check(t, ".de", 1, 1)
+		})
+	}
+}
+
+// If the English request is needed and fails in any way, the whole fetch
+// fails: no job may be stored without its text.
+func TestPersonioFetch_English_Errors(t *testing.T) {
+	def := testFeed(described("1"), undescribed("2"))
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }
+	}
+	tests := []struct {
+		name         string
+		en           http.HandlerFunc
+		wantLimited  bool
+		wantNotFound bool // always false: a 404 here is a plain error
+	}{
+		{name: "500", en: status(500)},
+		{name: "503", en: status(503)},
+		{name: "429 is rate limited", en: status(429), wantLimited: true},
+		{name: "404 is a plain error", en: personioNotFound},
+		{name: "broken xml", en: serveXML(`<workzag-jobs><position><id>2</id><name>T`)},
+		{name: "mismatched tags", en: serveXML(`<workzag-jobs><position></workzag-jobs>`)},
+		{name: "html page with 200", en: serveXML(`<!DOCTYPE html><html><body>Please sign in</body></html>`)},
+		{name: "another root element", en: serveXML(`<?xml version="1.0"?><feed><entry><id>2</id></entry></feed>`)},
+		{name: "empty body", en: serveXML(``)},
+		{name: "unexpected element in the root", en: serveXML(`<workzag-jobs><error>maintenance</error></workzag-jobs>`)},
+		{name: "positions under another name", en: serveXML(`<workzag-jobs><job><id>2</id></job></workzag-jobs>`)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var de, com feedLog
+			f := newFakePersonio(t, de.route(serveXML(def), tc.en), com.route(serveXML(def), serveXML(def)))
+
+			jobs, err := f.Fetch(context.Background(), "acme")
+			if err == nil {
+				t.Fatalf("expected an error, got nil (jobs=%v)", jobs)
+			}
+			if jobs != nil {
+				t.Errorf("jobs = %v, want nil", jobs)
+			}
+			if got := errors.Is(err, ErrRateLimited); got != tc.wantLimited {
+				t.Errorf("errors.Is(err, ErrRateLimited) = %v, want %v (err: %v)", got, tc.wantLimited, err)
+			}
+			if errors.Is(err, ErrNotFound) {
+				t.Errorf("err is ErrNotFound; the board exists, so the company must not be flagged (err: %v)", err)
+			}
+			de.check(t, ".de", 1, 1)
+			// The .com host is never tried after an English failure.
+			com.check(t, ".com", 0, 0)
+		})
+	}
+}
+
+// A body over the limit on the English feed: the default body fits exactly,
+// the English one is one byte too long.
+func TestPersonioFetch_English_BodyTooLarge(t *testing.T) {
+	def := testFeed(undescribed("1"))
+	en := def + "\n" // still well-formed, one byte longer
+
+	var de feedLog
+	f := newFakePersonio(t, de.route(serveXML(def), serveXML(en)), nil)
+	f.maxBodyBytes = int64(len(def))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err == nil {
+		t.Fatalf("expected an error, got nil (jobs=%d)", len(jobs))
+	}
+	if !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("err = %v, want the size limit error", err)
+	}
+	if jobs != nil {
+		t.Errorf("jobs = %v, want nil", jobs)
+	}
+	de.check(t, ".de", 1, 1)
+
+	// Control: the English body at exactly the limit is accepted.
+	var de2 feedLog
+	f2 := newFakePersonio(t, de2.route(serveXML(def), serveXML(def)), nil)
+	f2.maxBodyBytes = int64(len(def))
+	if jobs, err := f2.Fetch(context.Background(), "acme"); err != nil || len(jobs) != 1 {
+		t.Errorf("at the limit: jobs=%d err=%v, want 1 job and no error", len(jobs), err)
+	}
+}
+
+// The context is cancelled while the English request is running.
+func TestPersonioFetch_English_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var de feedLog
+	f := newFakePersonio(t, de.route(
+		serveXML(testFeed(undescribed("1"))),
+		func(w http.ResponseWriter, r *http.Request) {
+			cancel()
+			select {
+			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+			}
+		}), nil)
+
+	start := time.Now()
+	jobs, err := f.Fetch(ctx, "acme")
+	if err == nil {
+		t.Fatalf("expected an error, got nil (jobs=%v)", jobs)
+	}
+	if jobs != nil {
+		t.Errorf("jobs = %v, want nil", jobs)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Fetch took %v after the cancel", elapsed)
+	}
+	de.check(t, ".de", 1, 1)
+}
+
+// Board only on .com: the default 404 on .de moves to .com, and the English
+// request follows to the host that answered, not back to .de.
+func TestPersonioFetch_English_GoesToComHost(t *testing.T) {
+	var de, com feedLog
+	def := testFeed(undescribed("5"))
+	en := testFeed(englishOf(undescribed("5")))
+	f := newFakePersonio(t, de.route(nil, nil), com.route(serveXML(def), serveXML(en)))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("got %d jobs, want 1", len(jobs))
+	}
+	if jobs[0].Description != englishWant {
+		t.Errorf("Description = %q, want %q", jobs[0].Description, englishWant)
+	}
+	if want := f.comURL + "/acme/job/5"; jobs[0].URL != want {
+		t.Errorf("URL = %q, want %q", jobs[0].URL, want)
+	}
+	de.check(t, ".de", 1, 0)
+	com.check(t, ".com", 1, 1)
+}
+
+// A board whose default feed is complete, found on .com: one request there.
+func TestPersonioFetch_English_ComHostNotAskedWhenAllDescribed(t *testing.T) {
+	var de, com feedLog
+	f := newFakePersonio(t, de.route(nil, nil), com.route(serveXML(testFeed(described("5"))), nil))
+
+	jobs, err := f.Fetch(context.Background(), "acme")
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs=%d err=%v, want 1 job and no error", len(jobs), err)
+	}
+	de.check(t, ".de", 1, 0)
+	com.check(t, ".com", 1, 0)
+}
+
+// An empty board has no job without a description: one request.
+func TestPersonioFetch_English_EmptyBoardOneRequest(t *testing.T) {
+	for _, body := range []string{`<workzag-jobs></workzag-jobs>`, `<workzag-jobs/>`} {
+		var de, com feedLog
+		f := newFakePersonio(t, de.route(serveXML(body), nil), com.route(nil, nil))
+
+		jobs, err := f.Fetch(context.Background(), "acme")
+		if err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		if jobs == nil || len(jobs) != 0 {
+			t.Errorf("jobs = %#v, want an empty, non-nil slice", jobs)
+		}
+		de.check(t, ".de", 1, 0)
+		com.check(t, ".com", 0, 0)
+	}
+}
+
+// A default feed that is not a valid board never reaches the English request.
+func TestPersonioFetch_English_NotAskedAfterBadDefaultFeed(t *testing.T) {
+	var de feedLog
+	f := newFakePersonio(t, de.route(serveXML(`<workzag-jobs><error>maintenance</error></workzag-jobs>`), serveXML(testFeed(described("1")))), nil)
+	if jobs, err := f.Fetch(context.Background(), "acme"); err == nil || jobs != nil {
+		t.Fatalf("jobs=%v err=%v, want nil and an error", jobs, err)
+	}
+	de.check(t, ".de", 1, 0)
 }
