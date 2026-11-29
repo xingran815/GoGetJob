@@ -13,7 +13,7 @@ import (
 )
 
 const companyUsage = `usage:
-  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby
+  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby, personio
   gogetjob company list`
 
 // runCompany handles `gogetjob company ...` until the web UI manages

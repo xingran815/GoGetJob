@@ -118,9 +118,9 @@ func TestJobsUniquePerCompany(t *testing.T) {
 func TestCompaniesRejectUnknownATS(t *testing.T) {
 	db := openTestDB(t)
 
-	_, err := db.Exec(`INSERT INTO companies (name, ats, ats_slug) VALUES ('Acme', 'workday', 'acme')`)
+	_, err := db.Exec(`INSERT INTO companies (name, ats, ats_slug) VALUES ('Acme', 'bogus', 'acme')`)
 	if err == nil {
-		t.Fatal("ats = 'workday' accepted, want CHECK error")
+		t.Fatal("ats = 'bogus' accepted, want CHECK error")
 	}
 }
 

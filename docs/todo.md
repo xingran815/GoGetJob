@@ -96,9 +96,7 @@ Which companies need which client is in the private
 2. **SmartRecruiters**: documented public API,
    `GET https://api.smartrecruiters.com/v1/companies/{id}/postings`.
    Shaped like Greenhouse; common in Europe.
-3. **Personio**: public XML feed,
-   `https://{company}.jobs.personio.de/xml` (`.com` for some). Very common
-   with German and Dutch startups.
+3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
 4. **JSON-LD**: a generic parser for career sites that embed a
    schema.org `JobPosting` block in each job page (for Google Jobs).
    Needs a list of job page URLs first (careers page links or sitemap).
