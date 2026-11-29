@@ -29,7 +29,7 @@ func TestSplitWords(t *testing.T) {
 	}
 }
 
-func TestLocationParts(t *testing.T) {
+func TestSplitLocationParts(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -45,8 +45,8 @@ func TestLocationParts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := locationParts(tt.in); !slices.Equal(got, tt.want) {
-				t.Errorf("locationParts(%q) = %q, want %q", tt.in, got, tt.want)
+			if got := splitLocationParts(tt.in); !slices.Equal(got, tt.want) {
+				t.Errorf("splitLocationParts(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}

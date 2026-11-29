@@ -48,13 +48,14 @@ func toConfig(w testWords) PrefilterConfig {
 
 // callDecide runs your decide function on one job with the word lists w.
 func callDecide(c decideCase, w testWords) (keep bool, reason string) {
-	j := Job{
+	job := PrefilterJob{
 		Title:          c.title,
 		Departments:    c.departments,
 		Location:       c.location,
 		EmploymentType: c.employmentType,
 	}
-	return decide(j, toConfig(w))
+	result, reason := decide(job, toConfig(w))
+	return result == decisionKeep, reason
 }
 
 // callStage runs your pre-filter stage once on db, with the word lists w

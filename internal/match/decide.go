@@ -28,7 +28,7 @@ func (cfg PrefilterConfig) IsEmpty() bool {
 }
 
 // LocationWords are the word lists for one location part
-// (see judgeLocPart for which list wins).
+// (see judgeLocationPart for which list wins).
 type LocationWords struct {
 	Keep        []string `yaml:"keep"`          // keeps the part
 	Drop        []string `yaml:"drop"`          // drops the part, whatever else it names
@@ -36,8 +36,8 @@ type LocationWords struct {
 	USCodesDrop []string `yaml:"us_codes_drop"` // US state codes: drop the part, but weaker than Keep
 }
 
-// Job is what the pre-filter knows about one job. Empty means unknown.
-type Job struct {
+// PrefilterJob is what the pre-filter knows about one job. Empty means unknown.
+type PrefilterJob struct {
 	ID             int64 // jobs.id; used by the stage, not by decide
 	Title          string
 	Departments    []string // as the ATS sends them, e.g. ["G&A", "Legal"]; may be empty
@@ -45,26 +45,37 @@ type Job struct {
 	EmploymentType string   // e.g. "FullTime", "Contract"; "" = unknown
 }
 
-// decide is the pre-filter for one job: keep it (worth an LLM call) or
-// drop it, with a short reason such as "title: recruiter". It is pure:
+// decision is the answer of a rule: keep, drop, or unknown when the rule
+// has nothing to say.
+type decision int
+
+const (
+	decisionUnknown decision = iota // nothing matched, e.g. the location part "onsite"
+	decisionKeep                    // worth an LLM call
+	decisionDrop                    // clearly not a fit
+)
+
+// decide is the pre-filter for one job: decisionKeep (worth an LLM call)
+// or decisionDrop with a short reason such as "title: recruiter". It never
+// returns decisionUnknown: a job that no rule drops is kept. It is pure:
 // no DB, no network, same answer for the same input.
-func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
+func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason string) {
 	// 1. Employment type: drop only types on the drop list. Contract is
 	// never on it; an unknown type ("") matches nothing, so it is kept.
-	for _, t := range cfg.EmploymentTypeDrop {
-		if strings.EqualFold(j.EmploymentType, t) {
-			return false, "type: " + t
+	for _, dropType := range cfg.EmploymentTypeDrop {
+		if strings.EqualFold(job.EmploymentType, dropType) {
+			return decisionDrop, "type: " + dropType
 		}
 	}
 
 	// 2. Department: a drop phrase as whole words in any one of the job's
 	// departments drops it. Department names say more clearly than titles
 	// what the team does ("Finance"), so they are checked first.
-	for _, dep := range j.Departments {
-		depWords := splitWords(dep)
-		for _, w := range cfg.DepartmentDrop {
-			if hasPhrase(depWords, w) {
-				return false, "department: " + w
+	for _, department := range job.Departments {
+		departmentWords := splitWords(department)
+		for _, dropWord := range cfg.DepartmentDrop {
+			if hasPhrase(departmentWords, dropWord) {
+				return decisionDrop, "department: " + dropWord
 			}
 		}
 	}
@@ -72,100 +83,91 @@ func decide(j Job, cfg PrefilterConfig) (keep bool, reason string) {
 	// 3. Title: a drop phrase as whole words drops the job, even a contract
 	// ("Recruiter, GTM (Contract)"). Whole words: "sales" is not in
 	// "Salesforce", "manager" is not in "Management".
-	titleWords := splitWords(j.Title)
-	for _, w := range cfg.TitleDrop {
-		if hasPhrase(titleWords, w) {
-			return false, "title: " + w
+	titleWords := splitWords(job.Title)
+	for _, dropWord := range cfg.TitleDrop {
+		if hasPhrase(titleWords, dropWord) {
+			return decisionDrop, "title: " + dropWord
 		}
 	}
 
 	// 4. Location: judge each part on its own. One keep part keeps the
 	// job; else the first drop part drops it; else (nothing known) keep.
-	dropReason := ""
-	for _, part := range locationParts(j.Location) {
-		d, r := judgeLocPart(splitWords(part), cfg.Location)
-		if d == decisionKeep {
-			return true, ""
+	firstDropWord := ""
+	for _, part := range splitLocationParts(job.Location) {
+		partDecision, partDropWord := judgeLocationPart(splitWords(part), cfg.Location)
+		if partDecision == decisionKeep {
+			return decisionKeep, ""
 		}
-		if d == decisionDrop && dropReason == "" {
-			dropReason = r
+		if partDecision == decisionDrop && firstDropWord == "" {
+			firstDropWord = partDropWord
 		}
 	}
-	if dropReason != "" {
-		return false, "location: " + dropReason
+	if firstDropWord != "" {
+		return decisionDrop, "location: " + firstDropWord
 	}
-	return true, ""
+	return decisionKeep, ""
 }
 
-// locDecision is the answer for one location part: keep, drop or unknown.
-type locDecision int
-
-const (
-	decisionUnknown locDecision = iota // the part names no known place, e.g. "onsite"
-	decisionKeep                       // a wanted place: keeps the whole job
-	decisionDrop                       // an unwanted place: drops the job, unless another part says keep
-)
-
-// judgeLocPart judges the words of one location part, strongest list
+// judgeLocationPart judges the words of one location part, strongest list
 // first: Drop › RemoteKeep (without "remote") › Keep › USCodesDrop.
-// reason is the word that matched for decisionDrop, and "" otherwise.
-func judgeLocPart(ws []string, loc LocationWords) (decision locDecision, reason string) {
-	for _, w := range loc.Drop {
-		if hasPhrase(ws, w) {
-			return decisionDrop, w
+// dropWord is the word that matched for decisionDrop, and "" otherwise.
+func judgeLocationPart(partWords []string, lists LocationWords) (result decision, dropWord string) {
+	for _, word := range lists.Drop {
+		if hasPhrase(partWords, word) {
+			return decisionDrop, word
 		}
 	}
-	if !hasPhrase(ws, "remote") {
-		for _, w := range loc.RemoteKeep {
-			if hasPhrase(ws, w) {
-				return decisionDrop, w
+	if !hasPhrase(partWords, "remote") {
+		for _, word := range lists.RemoteKeep {
+			if hasPhrase(partWords, word) {
+				return decisionDrop, word
 			}
 		}
 	}
-	for _, w := range loc.Keep {
-		if hasPhrase(ws, w) {
+	for _, word := range lists.Keep {
+		if hasPhrase(partWords, word) {
 			return decisionKeep, ""
 		}
 	}
-	for _, w := range loc.USCodesDrop {
-		if hasPhrase(ws, w) {
-			return decisionDrop, w
+	for _, word := range lists.USCodesDrop {
+		if hasPhrase(partWords, word) {
+			return decisionDrop, word
 		}
 	}
 	return decisionUnknown, ""
 }
 
-// splitWords lower-cases s and cuts it into words: every rune that is not a
-// letter separates two words. "Remote - US (1)" → ["remote" "us"].
+// splitWords lower-cases text and cuts it into words: every rune that is
+// not a letter separates two words. "Remote - US (1)" → ["remote" "us"].
 // "é" is a letter, so "Québec" stays one word.
-func splitWords(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+func splitWords(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return !unicode.IsLetter(r)
 	})
 }
 
-// partSplitter turns every part separator into ";". " or " has spaces
-// around it, so the "or" inside "Oregon" or "New York" is left alone.
-var partSplitter = strings.NewReplacer("/", ";", " or ", ";")
+// locationPartSeparators turns every part separator into ";". " or " has
+// spaces around it, so the "or" inside "Oregon" or "New York" is left alone.
+var locationPartSeparators = strings.NewReplacer("/", ";", " or ", ";")
 
-// locationParts cuts a location into the parts that are judged one by one.
-// It lower-cases first, so " OR " splits too.
+// splitLocationParts cuts a location into the parts that are judged one
+// by one. It lower-cases first, so " OR " splits too.
 // "Chicago, IL or Remote" → ["chicago, il" "remote"].
-func locationParts(loc string) []string {
-	return strings.Split(partSplitter.Replace(strings.ToLower(loc)), ";")
+func splitLocationParts(location string) []string {
+	return strings.Split(locationPartSeparators.Replace(strings.ToLower(location)), ";")
 }
 
 // hasPhrase reports whether the words of phrase appear next to each
-// other, in order, in ws. So "us" is not found in ["russia"], and
+// other, in order, in words. So "us" is not found in ["russia"], and
 // "united states" is found in ["remote" "united" "states"].
-func hasPhrase(ws []string, phrase string) bool {
-	p := splitWords(phrase)
-	if len(p) == 0 {
+func hasPhrase(words []string, phrase string) bool {
+	phraseWords := splitWords(phrase)
+	if len(phraseWords) == 0 {
 		return false // an empty phrase matches nothing
 	}
-	// Slide a window of len(p) words along ws.
-	for i := 0; i+len(p) <= len(ws); i++ {
-		if slices.Equal(ws[i:i+len(p)], p) {
+	// Slide a window of len(phraseWords) words along words.
+	for start := 0; start+len(phraseWords) <= len(words); start++ {
+		if slices.Equal(words[start:start+len(phraseWords)], phraseWords) {
 			return true
 		}
 	}
