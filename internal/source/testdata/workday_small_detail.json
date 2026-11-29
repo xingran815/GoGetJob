@@ -1,0 +1,22 @@
+{
+  "jobPostingInfo": {
+    "id": "id-detail-1",
+    "title": "Platform Engineer",
+    "jobDescription": "<p>About the job</p><ul><li>Go &amp; C++</li></ul>",
+    "location": "Example City",
+    "additionalLocations": [],
+    "postedOn": "Posted Today",
+    "startDate": "2026-11-26",
+    "timeType": "Full time",
+    "jobReqId": "JR1001",
+    "jobPostingId": "Platform-Engineer_JR1001",
+    "country": {"descriptor": "Japan", "id": "id-japan"},
+    "remoteType": "Remote",
+    "externalUrl": "https://acme.wd3.myworkdayjobs.com/External_Careers/job/Example-City/Platform-Engineer_JR1001",
+    "jobRequisitionLocation": {
+      "descriptor": "Example City",
+      "country": {"descriptor": "Japan", "id": "id-japan", "alpha2Code": "JP"}
+    }
+  },
+  "hiringOrganization": {"name": "Acme GmbH"}
+}

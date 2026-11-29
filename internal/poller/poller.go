@@ -86,7 +86,7 @@ type company struct {
 // Config holds the settings of a poll run, filled in by main.go.
 type Config struct {
 	Workers      int              // companies fetched at the same time
-	FetchTimeout time.Duration    // deadline for one company's fetch
+	FetchTimeout time.Duration    // deadline for one company's fetch (a source.SlowSource names its own)
 	Now          func() time.Time // clock; nil means time.Now
 }
 
@@ -201,7 +201,7 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 	if !ok {
 		return nil, fmt.Errorf("company %d: no source for ats %q", comp.ID, comp.ATS)
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, p.cfg.FetchTimeout)
+	fetchCtx, cancel := context.WithTimeout(ctx, p.fetchTimeoutOf(src))
 	defer cancel()
 	jobs, err := src.Fetch(fetchCtx, comp.Slug)
 	if err != nil {
@@ -210,6 +210,16 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 		return nil, fmt.Errorf("fetch company %d: %w", comp.ID, err)
 	}
 	return jobs, nil
+}
+
+// fetchTimeoutOf returns the deadline for one fetch from src: the source's
+// own when it names one (source.SlowSource, e.g. Workday reads a board 20
+// jobs at a time), else the poll's fetch timeout.
+func (p *Poller) fetchTimeoutOf(src source.Source) time.Duration {
+	if slowSource, ok := src.(source.SlowSource); ok {
+		return slowSource.FetchTimeout()
+	}
+	return p.cfg.FetchTimeout
 }
 
 // process polls one company. A failed fetch is the company's problem: it is

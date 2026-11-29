@@ -128,6 +128,21 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 	return cfg, nil
 }
 
+// loadWorkdayLocationKeep returns the words that tell the Workday client
+// which countries to fetch: the location.keep list of the pre-filter file
+// at path. One list, so the client fetches what the pre-filter would keep,
+// and no country name lives in a committed file.
+//
+// A missing file gives no words: Workday boards are then read whole. A
+// broken or empty file is an error, the same one runPoll would stop on.
+func loadWorkdayLocationKeep(path string) ([]string, error) {
+	prefilterCfg, _, err := loadPrefilter(path)
+	if err != nil {
+		return nil, err
+	}
+	return prefilterCfg.Location.Keep, nil
+}
+
 // loadPrefilter reads the pre-filter word lists from the YAML file at path
 // (the private profile/prefilter.yaml). ok is false when the file does not
 // exist: the caller then skips the pre-filter. A file that can't be read

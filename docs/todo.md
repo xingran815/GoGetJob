@@ -81,18 +81,20 @@ are in the private `profile/companies-todo.md` (the list shows targets).
 Which companies need which client is in the private
 `profile/companies-todo.md`. Order: most value first.
 
-1. **Workday**: the most common system among big hardware vendors.
-   - No official API. Careers sites use
-     `POST https://{tenant}.wd{N}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs`
-     with `{"limit":20,"offset":0,"searchText":"","appliedFacets":{}}`.
-   - A company needs 3 values (tenant, `wdN` host, site), not one slug.
-   - 20 jobs per page; `total` stops at 2,000. Big boards need
-     server-side filters (`searchText`, location / job-family facets)
-     instead of paging through everything.
-   - The list has no description: one detail request per job; fetch it
-     only for new jobs. Expect strict rate limits (429 →
-     `ErrRateLimited`).
-   - Good core-code exercise (paging, request budget, filters).
+1. **Workday**: done (#17), internal JSON API of the careers sites; slug
+   `tenant/wdN/site`; only jobs in the wanted countries (server-side
+   filter), one detail request per job. Open:
+   - A board with 2,000 or more jobs inside the wanted countries fails
+     every poll; it would need a second filter (`searchText`, job family).
+   - A job in a country that is not wanted is never seen, also when it
+     is remote.
+   - Place, date and employment type are in the detail answer, not in
+     the list: needs more fields in `source.Detail`.
+   - `posted_at` becomes empty once Workday says "Posted 30+ Days Ago":
+     the upsert stores what the source sends. Keeping the old date
+     would be a change to the upsert.
+   - `company add` does not check the three-part slug; a wrong one fails
+     at the first poll with a clear message.
 2. **SmartRecruiters**: done (#8), public postings API, one detail request per job.
 3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
 4. **JSON-LD**: a generic parser for career sites that embed a

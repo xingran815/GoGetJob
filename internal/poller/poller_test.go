@@ -670,3 +670,101 @@ func TestRun_PerCompanyTimeout(t *testing.T) {
 		t.Errorf("fast company has %d jobs, want 1", n)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Per-source fetch deadline (source.SlowSource)
+// ---------------------------------------------------------------------------
+
+// probeSource is a plain source (no FetchTimeout method) that records the
+// deadline its Fetch was given.
+type probeSource struct {
+	mu         sync.Mutex
+	remaining  time.Duration // time left until the ctx deadline when Fetch began
+	hasLimit   bool          // the ctx had a deadline at all
+	work       time.Duration // how long Fetch needs; 0 = returns at once
+	waitForCtx bool          // Fetch waits until ctx is done and returns its error
+	ctxErr     error         // the ctx error Fetch saw, if any
+}
+
+func (p *probeSource) Name() string { return "probe" }
+
+func (p *probeSource) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
+	deadline, hasLimit := ctx.Deadline()
+	p.mu.Lock()
+	p.hasLimit = hasLimit
+	if hasLimit {
+		p.remaining = time.Until(deadline)
+	}
+	work, waitForCtx := p.work, p.waitForCtx
+	p.mu.Unlock()
+
+	if waitForCtx {
+		<-ctx.Done()
+		p.mu.Lock()
+		p.ctxErr = ctx.Err()
+		p.mu.Unlock()
+		return nil, ctx.Err()
+	}
+	if work > 0 {
+		select {
+		case <-time.After(work):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return []source.Job{}, nil
+}
+
+// slowProbeSource is a probeSource that names its own deadline.
+type slowProbeSource struct {
+	*probeSource
+	timeout time.Duration
+}
+
+func (s slowProbeSource) FetchTimeout() time.Duration { return s.timeout }
+
+// runTwoSources polls one company on a plain source and one on a slow source.
+func runTwoSources(t *testing.T, db *sql.DB, plain, slow source.Source, cfg Config) (plainID, slowID int64) {
+	t.Helper()
+	plainID = addCompany(t, db, "plain-co", "greenhouse", true)
+	slowID = addCompany(t, db, "slow-co", "workday", true)
+	p := New(db, map[string]source.Source{"greenhouse": plain, "workday": slow}, cfg)
+	if err := p.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return plainID, slowID
+}
+
+func TestRun_SlowSourceGetsItsOwnDeadline(t *testing.T) {
+	db := newTestDB(t)
+	plain := &probeSource{}
+	slow := slowProbeSource{probeSource: &probeSource{}, timeout: 5 * time.Minute}
+	cfg := Config{Workers: 2, FetchTimeout: 8 * time.Second, Now: func() time.Time { return t1 }}
+	runTwoSources(t, db, plain, slow, cfg)
+
+	if !slow.hasLimit || slow.remaining < 4*time.Minute+50*time.Second || slow.remaining > 5*time.Minute {
+		t.Errorf("slow source saw a deadline %v away (set: %v), want about 5 minutes", slow.remaining, slow.hasLimit)
+	}
+	if !plain.hasLimit || plain.remaining < 4*time.Second || plain.remaining > 8*time.Second {
+		t.Errorf("plain source saw a deadline %v away (set: %v), want about Config.FetchTimeout (8s)", plain.remaining, plain.hasLimit)
+	}
+}
+
+func TestRun_SlowSourceDeadlineHoldsWhenConfigTimeoutIsTiny(t *testing.T) {
+	db := newTestDB(t)
+	plain := &probeSource{}
+	slow := slowProbeSource{probeSource: &probeSource{work: 100 * time.Millisecond}, timeout: 5 * time.Minute}
+	cfg := Config{Workers: 2, FetchTimeout: 20 * time.Millisecond, Now: func() time.Time { return t1 }}
+	plain.waitForCtx = true
+	plainID, slowID := runTwoSources(t, db, plain, slow, cfg)
+
+	if c := getCompany(t, db, slowID); c.ConsecutiveFailures != 0 {
+		t.Errorf("slow company consecutive_failures = %d, want 0: its own 5-minute deadline applies, not the 20ms one", c.ConsecutiveFailures)
+	}
+	if c := getCompany(t, db, plainID); c.ConsecutiveFailures != 1 {
+		t.Errorf("plain company consecutive_failures = %d, want 1: it waited past the 20ms deadline", c.ConsecutiveFailures)
+	}
+	if !errors.Is(plain.ctxErr, context.DeadlineExceeded) {
+		t.Errorf("plain source saw ctx error %v, want context.DeadlineExceeded", plain.ctxErr)
+	}
+}

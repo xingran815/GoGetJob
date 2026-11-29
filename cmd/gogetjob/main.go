@@ -53,7 +53,14 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		sources := initSources(maxBodyBytes)
+		workdayLocationKeep, err := loadWorkdayLocationKeep(*prefilterPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if len(workdayLocationKeep) == 0 {
+			log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", *prefilterPath)
+		}
+		sources := initSources(maxBodyBytes, workdayLocationKeep)
 		detailCfg.Sources = sources // the detail stage asks the same clients
 		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
@@ -74,19 +81,23 @@ func main() {
 }
 
 // initSources builds one client per ATS. maxBodyBytes <= 0 means
-// source.DefaultMaxBodyBytes.
-func initSources(maxBodyBytes int64) map[string]source.Source {
+// source.DefaultMaxBodyBytes. workdayLocationKeep are the pre-filter's
+// location.keep words: the Workday client fetches only jobs in a country
+// named by one of them (empty = whole boards).
+func initSources(maxBodyBytes int64, workdayLocationKeep []string) map[string]source.Source {
 	gh := source.NewGreenhouse(nil, maxBodyBytes)
 	ab := source.NewAshby(nil, maxBodyBytes)
 	lv := source.NewLever(nil, maxBodyBytes)
 	pe := source.NewPersonio(nil, maxBodyBytes)
 	sr := source.NewSmartRecruiters(nil, maxBodyBytes)
+	wd := source.NewWorkday(nil, maxBodyBytes, workdayLocationKeep)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
 		ab.Name(): ab,
 		lv.Name(): lv,
 		pe.Name(): pe,
 		sr.Name(): sr,
+		wd.Name(): wd,
 	}
 	return mapSources
 }
