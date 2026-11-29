@@ -14,13 +14,16 @@ import (
 	"time"
 )
 
-// testWords are the word lists the tests use. They are test data, not the
-// real lists from config.yaml, so tuning config.yaml never breaks a test.
+// testWords are word lists for the tests. TestDecide and TestStage use
+// neutral test data, so tuning the real lists never breaks them;
+// TestDecideGolden fills it from the private profile/prefilter.yaml.
 type testWords struct {
-	TypeDrop     []string // employment types to drop, e.g. "Temporary Mission"
-	TitleDeny    []string // whole words or phrases; a match drops the job
-	LocationKeep []string // a match keeps the job
-	LocationDeny []string // a match drops it, unless a keep word is found too
+	TypeDrop           []string // employment types to drop, e.g. "Temporary Mission"
+	TitleDeny          []string // whole words or phrases; a match drops the job
+	LocationKeep       []string // makes a location part good
+	LocationRemoteOnly []string // makes a part bad, unless it also says "remote"
+	LocationDeny       []string // makes a part bad, whatever else it names
+	LocationCodes      []string // short codes (US states): weaker than keep words
 }
 
 // callDecide runs your decide function on one job with the word lists w.

@@ -10,17 +10,24 @@ package match
 //     the type rule: a contract recruiter is still dropped by its title.
 //   - Title and location words match whole words, case-insensitive:
 //     "us" is not inside "russia", "sales" is not inside "salesforce".
-//   - Location, split into parts at ";". A part is good when it names a
-//     keep word and no deny word. One good part keeps the job
-//     ("Remote - Europe; Remote - United States"). "Remote - United States"
-//     is one part with both, so not good. No good part but a deny word
-//     somewhere → dropped. Nothing matched → kept. A US job with a
-//     separate "; Remote" part is kept (decided in #5: loose wins).
+//   - Location is split into parts at ";", "/" and " or ". Inside one
+//     part, strongest first:
+//       1. a LocationDeny word       → bad part ("Remote - United States")
+//       2. a LocationRemoteOnly word → bad part, unless the part also
+//          says "remote" ("Remote - Freedonia" is good)
+//       3. a LocationKeep word       → good part
+//       4. a LocationCodes word      → bad part; a keep word beats a code
+//          ("Utrecht, UT, Netherlands" is good, "Dallas, TX" is bad)
+//     One good part keeps the job ("Remote - Europe; Remote - United
+//     States"); else a bad part drops it; else the job is kept. A US job
+//     with a separate "; Remote" part is kept (decided in #5: loose wins).
 //   - Missing data never drops a job.
 //   - A dropped job's reason starts with "type: ", "title: " or "location: ".
 //
 // Titles and locations are real values from the DB (see
-// docs/queries/prefilter-words.sql), unless marked "made up".
+// docs/queries/prefilter-words.sql), unless marked "made up". The word
+// lists are neutral test data; "Freedonia" is a made-up country.
+// TestDecideGolden (golden_test.go) checks the real, private lists.
 
 import (
 	"strings"
@@ -41,16 +48,20 @@ type decideCase struct {
 
 // words are the word lists for every row below.
 var words = testWords{
-	TypeDrop:  []string{"Temporary Mission", "Intern", "Internship"},
-	TitleDeny: []string{"recruiter", "recruiting", "account executive", "sales", "intern", "internship"},
-	LocationKeep: []string{
-		"netherlands", "amsterdam", "europe", "emea", "remote",
+	TypeDrop: []string{"Temporary Mission", "Intern", "Internship"},
+	TitleDeny: []string{
+		"recruiter", "recruiting", "account executive", "sales", "intern", "internship",
+		"manager", "technician", "principal", "director", "head of",
 	},
+	LocationKeep: []string{
+		"netherlands", "amsterdam", "utrecht", "europe", "emea", "remote",
+	},
+	LocationRemoteOnly: []string{"freedonia"},
 	LocationDeny: []string{
 		"united states", "usa", "us",
 		"san francisco", "seattle",
-		"ca", "co", "ny", "nj", "tx", "wa", "mo",
 	},
+	LocationCodes: []string{"ca", "co", "il", "ny", "nj", "tx", "ut", "wa", "mo"},
 }
 
 const (
@@ -94,9 +105,27 @@ func TestDecide(t *testing.T) {
 			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
 		{name: "intern title, unknown type", title: "AI Applied Research PhD Intern, Summer 2027",
 			location: "Amsterdam, Netherlands", wantKeep: drop, wantReason: byTitle},
-		{name: "international is not intern", title: "Director of International Affairs",
+		{name: "international is not intern", title: "International Network Engineer", // made up
 			location: "Remote - Europe", wantKeep: keep},
 		{name: "internal is not intern", title: "Head of Internal Audit",
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "engineering manager", title: "Engineering Manager, Software (AI Cloud)",
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "program manager", title: "Senior Technical Program Manager - Public Cloud",
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "management is not manager", title: "Senior Software Engineer (Capacity and Quota Management)",
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "data center technician", title: "Data Center Technician",
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "data center alone is kept", title: "Data Center Solutions Architect",
+			location: "Remote - Europe", wantKeep: keep},
+		{name: "principal", title: "Principal Software Engineer",
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "director", title: "Director of Engineering", // made up
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "head of", title: "Head of Inference",
+			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},
+		{name: "staff is kept", title: "Staff Engineer, Distributed Storage & AI Infrastructure",
 			location: "Remote - Europe", wantKeep: keep},
 		{name: "salesforce is not sales", title: "Salesforce Administrator",
 			location: "Remote - Europe", wantKeep: keep},
@@ -123,6 +152,14 @@ func TestDecide(t *testing.T) {
 			location: "Remote - Europe; Remote - United States", wantKeep: keep},
 		{name: "us job with a separate remote part", title: gpuEngineer,
 			location: "Palo Alto, United States; Remote", wantKeep: keep},
+		{name: "or splits parts", title: "Senior Software Engineer, Compute Platform",
+			location: "Chicago, IL or Remote", wantKeep: keep},
+		{name: "slash splits parts", title: gpuEngineer,
+			location: "Amsterdam, Netherlands / New York, NY", wantKeep: keep}, // made up
+		{name: "keep word beats a state code", title: gpuEngineer,
+			location: "Utrecht, UT, Netherlands", wantKeep: keep}, // made up
+		{name: "remote-only place, remote", title: gpuEngineer,
+			location: "Remote - Freedonia", wantKeep: keep}, // made up
 		{name: "unknown place", title: gpuEngineer, location: "Pune or Bangalore, India", wantKeep: keep},
 		{name: "us is not inside russia", title: gpuEngineer, location: "Moscow, Russia", wantKeep: keep}, // made up
 		{name: "ca is not inside canada", title: gpuEngineer, location: "Quebec, Canada", wantKeep: keep},
@@ -147,6 +184,12 @@ func TestDecide(t *testing.T) {
 		{name: "all parts us", title: gpuEngineer,
 			location: "Warrenton, MO - US, United States; Remote - US, United States; Onsite",
 			wantKeep: drop, wantReason: byLocation},
+		{name: "state code alone", title: gpuEngineer,
+			location: "Dallas, TX", wantKeep: drop, wantReason: byLocation},
+		{name: "remote-only place, on site", title: gpuEngineer,
+			location: "Freedonia City, Freedonia", wantKeep: drop, wantReason: byLocation}, // made up
+		{name: "deny word beats keep word in one part", title: gpuEngineer,
+			location: "Amsterdam, United States", wantKeep: drop, wantReason: byLocation}, // made up
 		{name: "location case does not matter", title: gpuEngineer,
 			location: "SEATTLE", wantKeep: drop, wantReason: byLocation},
 	}
