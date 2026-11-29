@@ -96,9 +96,7 @@ Which companies need which client is in the private
 2. **SmartRecruiters**: documented public API,
    `GET https://api.smartrecruiters.com/v1/companies/{id}/postings`.
    Shaped like Greenhouse; common in Europe.
-3. **Personio**: public XML feed,
-   `https://{company}.jobs.personio.de/xml` (`.com` for some). Very common
-   with German and Dutch startups.
+3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
 4. **JSON-LD**: a generic parser for career sites that embed a
    schema.org `JobPosting` block in each job page (for Google Jobs).
    Needs a list of job page URLs first (careers page links or sitemap).
@@ -107,6 +105,18 @@ Which companies need which client is in the private
 Seen but not worth a client yet (one small company each): Gem (shaped
 like Greenhouse; cheap if needed), SAP SuccessFactors, rexx, Rippling,
 HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
+
+## Pre-filter: German job boards
+
+The pre-filter word lists are English. Personio boards are often German,
+so a German title passes the title lists unseen.
+
+- Seen in the first Personio dev poll (2026-11-29): an accounting clerk job
+  ("Sachbearbeiter ... Buchhaltung") was dropped only because its
+  department is "Finance", not because of its title.
+- Fix: add German words to the lists in `profile/` (title deny list first:
+  Buchhaltung, Vertrieb, Werkstudent, Praktikum, ...), with golden cases.
+- Check `(m/w/d)` and `(all genders)` in titles: they must not match a word.
 
 ## Smaller items
 

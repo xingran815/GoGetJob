@@ -2,6 +2,7 @@ package source
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 )
@@ -28,6 +29,22 @@ func decodeBody(r io.Reader, v any, maxBodyBytes int64) error {
 	}
 	if err := json.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("decode json: %w", err)
+	}
+	return nil
+}
+
+// decodeXMLBody decodes the XML in r into v, with the same size limit and
+// error wording as decodeBody.
+func decodeXMLBody(r io.Reader, v any, maxBodyBytes int64) error {
+	data, err := io.ReadAll(io.LimitReader(r, maxBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read body: %w", err)
+	}
+	if int64(len(data)) > maxBodyBytes {
+		return fmt.Errorf("response larger than %d bytes", maxBodyBytes)
+	}
+	if err := xml.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("decode xml: %w", err)
 	}
 	return nil
 }

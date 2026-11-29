@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<workzag-jobs>
+
+<position>
+    <id>1001</id>
+    <subcompany>Acme Compute GmbH</subcompany>
+    <office>Munich</office>
+    <additionalOffices>
+        <office>Berlin</office>
+        <office>Munich</office>
+        <office>   </office>
+        <office> Leipzig </office>
+    </additionalOffices>
+    <department>Infrastructure</department>
+    <recruitingCategory>Infrastructure</recruitingCategory>
+    <name>  GPU Cluster Engineer (m/w/d)  </name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>About us</name>
+            <value>
+                <![CDATA[<p>We build GPU clusters &amp; more.</p>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>What you'll do</name>
+            <value>
+                <![CDATA[<ul><li>Run NCCL tests</li><li>Tune InfiniBand &amp; RoCE</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>  What we offer </name>
+            <value>
+                <![CDATA[<p>Remote days</p><p>30 days off</p>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <keywords>gpu, hpc, nccl</keywords>
+    <occupation>general_and_other_engineering</occupation>
+    <occupationCategory>engineering</occupationCategory>
+    <createdAt>2026-11-19T16:20:45+00:00</createdAt>
+    <salaryInformation>
+        <min>85000.00</min>
+        <max>105000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>1002</id>
+    <office>Remote NRW</office>
+    <department>Operations</department>
+    <name>Site Reliability Engineer</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Your role</name>
+            <value>
+                <![CDATA[<div>Keep things running<br>on call</div>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>temporary</employmentType>
+    <createdAt>2026-11-20T10:00:00+02:00</createdAt>
+</position>
+
+<position>
+    <id>1003</id>
+    <office>Leipzig</office>
+    <department>Research</department>
+    <name>Research Engineer</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name></name>
+            <value><![CDATA[<p>Only body</p>]]></value>
+        </jobDescription>
+        <jobDescription>
+            <name>Only heading</name>
+            <value><![CDATA[]]></value>
+        </jobDescription>
+    </jobDescriptions>
+    <createdAt>not a date</createdAt>
+</position>
+
+</workzag-jobs>

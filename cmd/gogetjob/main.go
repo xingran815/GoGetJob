@@ -73,10 +73,12 @@ func initSources(maxBodyBytes int64) map[string]source.Source {
 	gh := source.NewGreenhouse(nil, maxBodyBytes)
 	ab := source.NewAshby(nil, maxBodyBytes)
 	lv := source.NewLever(nil, maxBodyBytes)
+	pe := source.NewPersonio(nil, maxBodyBytes)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
 		ab.Name(): ab,
 		lv.Name(): lv,
+		pe.Name(): pe,
 	}
 	return mapSources
 }

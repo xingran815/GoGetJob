@@ -1,0 +1,479 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<workzag-jobs>
+
+<position>
+    <id>2897153</id>
+    <subcompany>Polarise DC &amp; OPS Global GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>DC &amp; DC Operations</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Data Center Generalist (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Du entwickelst und bewertest Rechenzentren ganzheitlich und begleitest Projekte von der Machbarkeitsstudie über Neubauten und Erweiterungen bis zur Modernisierung bestehender Standorte.  </li><li style="text-align:justify;">Du verantwortest das Lösungsdesign der technischen Infrastruktur mit Fokus auf Cooling-, Power- und Facility-Konzepte. Dazu gehören luft- und wassergeführte Kühlsysteme, freie Kühlung, Cold-/Hot-Aisle-Konzepte sowie High-Density-Lösungen für AI- und GPU-Umgebungen mit Technologien wie CDUs, InRow-Systemen, Rear-Door Heat Exchangern, Direct-to-Chip- und Liquid Cooling.  </li><li style="text-align:justify;">Du entwickelst und bewertest Stromversorgungskonzepte von der Netzeinspeisung bis zum Rack, inklusive USV-Systemen, Netzersatzanlagen (NEA), PDUs, Busways und Redundanzkonzepten wie N+1 oder 2N. Dabei analysierst du elektrische Infrastrukturen über alle Spannungsebenen hinweg – von Hoch-, Mittel- und Niederspannungsanlagen über Netzanschlüsse sowie Umspann- und Schaltanlagen bis zur Verteilung im White Space.  </li><li style="text-align:justify;">In deinem Arbeitsalltag wendest du die DIN EN 50600 sowie relevante VDE-Bestimmungen sicher an und nutzt technische Zeichnungen wie Schaltpläne, R&amp;I-Fließbilder sowie Layout- und Installationspläne als Grundlage für Bewertungen, Freigaben und Abnahmen.  </li><li style="text-align:justify;">Du analysierst bestehende Betriebsanlagen (Schwerpunkt Brownfield), identifizierst Schwachstellen und Ausbaupotenziale und entwickelst Konzepte für Modernisierung, Erweiterung und Zukunftsfähigkeit. Hier berücksichtigst du auch bauliche und logistische Rahmenbedingungen wie Traglasten, statische Auswirkungen sowie Transport- und Einbringungskonzepte für Schwerlastkomponenten.  </li><li style="text-align:justify;">Als technische Schnittstelle zwischen Generalunternehmern, Lieferanten, Planern und dem operativen Data-Center-Betrieb bewertest du technische Lösungen und Angebote, begleitest Ausschreibungen und Vergaben und unterstützt Projekte von der Planung über Bau und Inbetriebnahme bis zur erfolgreichen Abnahme.  </li><li style="text-align:justify;">Du arbeitest eng mit dem Data Center Planning Team zusammen, prüfst Planungsergebnisse fachlich und stellst eine reibungslose Übergabe zwischen Konzept, Planung und Umsetzung sicher.  </li><li style="text-align:justify;">Energieeffizienz, Nachhaltigkeit und Verfügbarkeit denkst du von Anfang an mit – von PUE-Optimierung und Ressourceneffizienz über Redundanzkonzepte bis hin zur Nutzung von Abwärme.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><span><span>Du verfügst über ein abgeschlossenes Studium der Elektrotechnik, Energietechnik, Versorgungs- oder Gebäudetechnik oder bringst eine vergleichbare Qualifikation als Techniker oder Meister mit entsprechender Berufserfahrung mit.</span></span></li><li style="text-align:justify;"><span><span>Du hast bereits mehrere Jahre Erfahrung in der Konzeption, Auslegung oder technischen Bewertung von Brownfield-Projekten gesammelt und fühlst dich in komplexen Infrastrukturprojekten zuhause.</span></span></li><li style="text-align:justify;"><span><span>Du bringst fundierte Kenntnisse im Bereich Cooling-, Power- und Facility-Systeme mit und verstehst die Zusammenhänge moderner Rechenzentrumsinfrastrukturen ganzheitlich.</span></span></li><li style="text-align:justify;"><span><span>Die Analyse, Erweiterung und Modernisierung bestehender Brownfield-Projekte </span><span>gehört</span><span> für dich ebenso zum Alltag wie die Entwicklung neuer Konzepte für zukünftige Anforderungen.</span></span></li><li style="text-align:justify;"><span><span>Mit den Anforderungen der EN 50600 bzw. DIN EN 50600 sowie relevanten Normen und Standards im Rechenzentrumsumfeld bist du bestens vertraut.</span></span></li><li style="text-align:justify;"><span><span>Du verfügst über Erfahrung im Umgang mit elektrischen Anlagen im Hoch-, Mittel- und Niederspannungsbereich und kannst technische Zusammenhänge sicher bewerten.</span></span></li><li style="text-align:justify;"><span><span>Schaltpläne, R&amp;I-Fließbilder, Layout- und Installationspläne liest und interpretierst du sicher und nutzt sie als Grundlage für fundierte technische Entscheidungen.</span></span></li><li style="text-align:justify;"><span><span>Du arbeitest eigenverantwortlich, strukturiert und lösungsorientiert und kannst komplexe technische Sachverhalte verständlich an unterschiedliche Stakeholder vermitteln.</span></span></li><li style="text-align:justify;"><span><span>Du kommunizierst sicher auf Deutsch und verfügst über gute Englischkenntnisse.</span></span></li></ul><strong>Idealerweise bringst du außerdem mit <br></strong><ul><li style="text-align:justify;"><span><span>Erfahrung im AI- oder HPC-Umfeld, beispielsweise mit GPU-Clustern, High-Density-Racks oder modernen Liquid-Cooling-Technologien wie </span><span>Direct</span><span>-to-Chip-, Immersion- oder CDU-Lösungen.</span></span></li><li style="text-align:justify;"><span><span>Kenntnisse rund um Energieeffizienzkennzahlen wie PUE, ERE oder WUE sowie praktische Erfahrung mit Abwärmenutzung</span></span></li><li style="text-align:justify;"><span><span>Erfahrung mit BIM, digitalen Planungsprozessen sowie der Prüfung und Nutzung entsprechender Modelle als Entscheidungsgrundlage.</span></span></li><li style="text-align:justify;"><span><span>Grundkenntnisse in gängigen CAD-Anwendungen wie AutoCAD oder </span><span>Revit</span><span>.</span></span></li><li style="text-align:justify;"><span><span>Zertifizierungen wie CDCDP, CDCMP oder vergleichbare Qualifikationen im Data-Center-Umfeld.</span></span></li></ul><span><span><br></span></span>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><strong>Sinnstiftende Arbeit: </strong>Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</li><li style="text-align:justify;"><strong>Remote-Arbeitsmodell: </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</li><li style="text-align:justify;">Durchdachtes Onboarding: Freue dich auf einen strukturierten Onboardingplan, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</li><li style="text-align:justify;"><strong>Viel Freiraum, viel Verantwortung: </strong>Wir vertrauen auf Eigeninitiative statt Mikromanagement. Du erhältst den Gestaltungsfreiraum, Entscheidungen zu treffen, neue Ansätze einzubringen und Themen eigenverantwortlich voranzutreiben. Du arbeitest an anspruchsvollen Rechenzentrumsprojekten für moderne AI- und HPC-Infrastrukturen und gestaltest aktiv mit, wie diese geplant, weiterentwickelt und skaliert werden.</li><li style="text-align:justify;"><strong>Raum für Weiterbildung und Entwicklung: </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</li><li style="text-align:justify;"><strong>Attraktive Benefits: </strong>Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <occupation>general_and_other_engineering</occupation>
+    <occupationCategory>engineering</occupationCategory>
+    <createdAt>2026-11-19T16:20:45+00:00</createdAt>
+    <salaryInformation>
+        <min>85000.00</min>
+        <max>105000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2897211</id>
+    <subcompany>Polarise DC &amp; OPS Global GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>DC &amp; DC Operations</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Data Center Planer (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Du planst moderne Rechenzentren über alle Leistungsphasen hinweg – von der Grundlagenermittlung über Konzept-, Entwurfs- und Ausführungsplanung bis zur Ausschreibung. Dabei schaffst du die technische Grundlage für skalierbare und zukunftsfähige AI- und HPC-Infrastrukturen.</li><li style="text-align:justify;">Du entwickelst White-Space-, Grey-Space- und Rack-Konzepte inklusive Wachstumsszenarien und planst Rechenzentrumsumgebungen, die heutigen Anforderungen und zukünftiger Skalierung gerecht werden.  </li><li style="text-align:justify;">Du planst unsere Cooling-, Power- und Facility-Infrastrukturen Dazu gehören luft- und wassergeführte Kühlsysteme, freie Kühlung, Cold-/Hot-Aisle-Konzepte sowie High-Density-Lösungen für AI- und GPU-Workloads mit Technologien wie CDUs, InRow-Systemen, etc.</li><li style="text-align:justify;">Du planst Stromversorgungsinfrastrukturen von der Netzeinspeisung bis zum Rack, inklusive USV-Systemen, Netzersatzanlagen, PDUs, Busways und Redundanzkonzepten wie N+1 oder 2N.</li><li style="text-align:justify;">Du wendest die DIN EN 50600 sowie relevante VDE-Bestimmungen sicher an und berücksichtigst Verfügbarkeits-, Kühl- und Energieeffizienzanforderungen in deinen Planungen.</li><li style="text-align:justify;">Du erstellst, prüfst und koordinierst technische Unterlagen wie Schaltpläne, R&amp;I-Fließbilder, Layout- und Installationspläne (z. B. AutoCAD oder Revit) und bereitest Planungsunterlagen für Behörden, Netzbetreiber und weitere Projektbeteiligte auf.  </li><li style="text-align:justify;">Du analysierst bestehende Anlagen , überführst vorhandene Infrastrukturen in belastbare Planungen und entwickelst Konzepte für Modernisierung, Erweiterung und langfristige Skalierbarkeit. Dabei berücksichtigst du auch bauliche und logistische Rahmenbedingungen wie Traglasten, statische Auswirkungen sowie Transport- und Einbringungskonzepte für Schwerlastkomponenten.</li><li style="text-align:justify;">In enger Zusammenarbeit mit Architekten, Fachplanern, Behörden, Netzbetreibern und internen Stakeholdern koordinierst du Planungsschnittstellen, erstellst Lastenhefte und Ausschreibungsunterlagen und sorgst für die erfolgreiche Überführung von Konzepten in umsetzbare Planung.  </li><li style="text-align:justify;">Du arbeitest eng mit dem Data Center Generalisten zusammen, stellst die fachliche Abstimmung zwischen Planung und Konzept sicher und begleitest die Planung bis zur Freigabe.</li><li style="text-align:justify;">Energieeffizienz, Nachhaltigkeit und Verfügbarkeit denkst du von Beginn an mit – von Redundanzkonzepten und PUE-Optimierung bis hin zu Ressourceneffizienz und Abwärmenutzung.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Du verfügst über ein abgeschlossenes Studium der Elektrotechnik, Energietechnik, Versorgungs- oder Gebäudetechnik oder bringst eine vergleichbare Qualifikation als Techniker oder Meister mit entsprechender Berufserfahrung mit.</li><li style="text-align:justify;">Du hast mehrere Jahre Erfahrung in der Planung und Auslegung von Rechenzentren oder vergleichbaren kritischen Infrastrukturen gesammelt.</li><li style="text-align:justify;">Du verfügst über fundierte Kenntnisse im Bereich Cooling-, Power- und Facility-Systeme und verstehst die technischen Zusammenhänge moderner Rechenzentrumsinfrastrukturen.</li><li style="text-align:justify;">Du kennst dich mit Brownfield-Projekten aus, sodass die Analyse, Erweiterung und Modernisierung bestehender Rechenzentren für dich ebenso selbstverständlich dazu gehört wie die Planung neuer Umgebungen.</li><li style="text-align:justify;">Mit den Anforderungen der EN 50600 bzw. DIN EN 50600 sowie relevanten Normen und Standards bist du bestens vertraut. </li><li style="text-align:justify;">Der Umgang mit CAD-Tools wie AutoCAD oder Revit ist für dich selbstverständlich. Schaltpläne, R&amp;I-Fließbilder und technische Layouts liest, erstellst und interpretierst du sicher.</li><li style="text-align:justify;">Du arbeitest eigenverantwortlich, strukturiert und lösungsorientiert und bewegst dich souverän zwischen technischen Experten, Dienstleistern und weiteren Stakeholdern.</li><li style="text-align:justify;">Du verfügst über fließende Deutsch- und gute Englischkenntnisse</li></ul><div style="text-align:justify;"><br></div><div style="text-align:justify;"><strong>Idealerweise bringst du außerdem mit </strong></div><ul><li style="text-align:justify;">Erfahrung im AI- oder HPC-Umfeld, beispielsweise mit GPU-Clustern, High-Density-Racks oder modernen Liquid-Cooling-Technologien. </li><li style="text-align:justify;">Kenntnisse rund um Energieeffizienzkennzahlen wie PUE, ERE oder WUE und Abwärmenutzung </li><li style="text-align:justify;">Erfahrung mit BIM und digitalen Planungsprozessen sowie der Erstellung und Pflege entsprechender Modelle. </li><li style="text-align:justify;">Zertifizierungen wie CDCDP oder vergleichbare Qualifikationen im Data-Center-Umfeld.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><strong>Sinnstiftende Arbeit:</strong> Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</li><li style="text-align:justify;"><strong>Remote-Arbeitsmodell: </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</li><li style="text-align:justify;"><strong>Durchdachtes Onboarding: </strong>Freue dich auf einen strukturierten Onboardingplan, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</li><li style="text-align:justify;"><strong>Viel Freiraum, viel Verantwortung: </strong>Wir vertrauen auf Eigeninitiative statt Mikromanagement. Du erhältst den Gestaltungsfreiraum, Entscheidungen zu treffen, neue Ansätze einzubringen und Themen eigenverantwortlich voranzutreiben. Du arbeitest an anspruchsvollen Rechenzentrumsprojekten für moderne AI- und HPC-Infrastrukturen und gestaltest aktiv mit, wie diese geplant, weiterentwickelt und skaliert werden.</li><li style="text-align:justify;"><strong>Raum für Weiterbildung und Entwicklung: </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</li><li style="text-align:justify;"><strong>Attraktive Benefits: </strong>Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <keywords>rechenzentrumplanung,AI,HPC,infrastrukturen,skalierung,grey-space,white-space,rack-konzept,cooling,power,facility,high density,stromversorgung,netzeinsparung,gpu,schaltpläne,brownfield,elektrotechnik,gebäudetechnik</keywords>
+    <occupation>cad_and_drafting</occupation>
+    <occupationCategory>engineering</occupationCategory>
+    <createdAt>2026-11-19T16:36:54+00:00</createdAt>
+    <salaryInformation>
+        <min>85000.00</min>
+        <max>105000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2894599</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Marketing</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Demand Generation Manager (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li><span><span>Du entwickelst und verantwortest unsere kanalübergreifende Demand-Generation-Strategie und stellst sicher, dass alle Aktivitäten auf unsere Wachstumsziele und Pipeline-Ziele einzahlen.</span></span></li><li><span><span>Du planst, steuerst und optimierst Kampagnen über verschiedene Kanäle hinweg, darunter Paid Media, E-Mail-Marketing, Content-Kampagnen, Webinare und weitere digitale Demand-Generation-Maßnahmen.</span></span></li><li><span><span>Du verantwortest die Umwandlung von Marketingkontakten in qualifizierte Sales </span><span>Opportunities</span><span> und arbeitest dabei eng mit Sales, Business Development und dem Events Team zusammen.</span></span></li><li><span><span>Du analysierst die Performance sämtlicher Kampagnen und Kanäle anhand relevanter KPIs und leitest datenbasierte Optimierungsmaßnahmen ab.</span></span></li><li><span><span>Du steuerst externe Agenturen und Dienstleister, verantwortest Budgets innerhalb des definierten Rahmens und sorgst für einen effizienten und zielgerichteten Einsatz unserer Marketinginvestitionen.</span></span></li><li><span><span>Du entwickelst Lead-</span><span>Nurturing</span><span>- und </span><span>Funnel</span><span>-Konzepte weiter und identifizierst Potenziale, um </span><span>Conversion</span><span> Rates und Pipeline-Beiträge nachhaltig zu steigern.</span></span></li><li><span><span>Du koordinierst kanalübergreifende Aktivitäten und stellst sicher, dass Marketingmaßnahmen, Events, Content und Sales-Aktivitäten optimal aufeinander abgestimmt sind.</span></span></li><li><span><span>Du bringst neue Ideen, Formate und Ansätze ein und entwickelst unsere Demand-Generation-Prozesse kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li><span><span>Du bringst mindestens fünf Jahre Erfahrung im Bereich Demand Generation, Performance Marketing, Growth Marketing oder einem vergleichbaren B2B-Marketing-Umfeld mit.</span></span></li><li><span><span>Du hast bereits Multi-Channel-Kampagnen mit messbarer Verantwortung für Pipeline, Leads oder Umsatz gesteuert.</span></span></li><li><span><span>Du verfügst über ein fundiertes Verständnis von Paid Media, Performance Marketing und modernen Demand-Generation-Strategien.</span></span></li><li><span><span>Du hast Erfahrung in der Steuerung von Agenturen, Dienstleistern und externen Partnern.</span></span></li><li><span><span>Du denkst datengetrieben, arbeitest analytisch und triffst Entscheidungen auf Basis von Performance-Kennzahlen.</span></span></li><li><span><span>Du verstehst die Zusammenarbeit zwischen Marketing und Sales als entscheidenden Erfolgsfaktor und bringst Erfahrungen entlang des gesamten </span><span>Funnels</span><span> mit.</span></span></li><li><span><span>Du arbeitest eigenverantwortlich, strukturiert und lösungsorientiert und fühlst dich in dynamischen Umfeldern wohl.</span></span></li><li><span><span>Du verfügst über Deutschkenntnisse auf Muttersprachniveau sowie sehr gute Englischkenntnisse.</span></span></li></ul><strong>Idealerweise bringst du außerdem mit <br></strong><ul><li><span><span>Erfahrung in den Bereichen AI, </span><span>DeepTech</span><span>, Cloud, Infrastruktur und/oder SaaS.</span></span></li><li><span><span>Erfahrung mit </span><span>HubSpot</span><span> oder vergleichbaren Marketing-Automation- und CRM-Plattformen.</span></span></li><li><span><span>Zusätzliche europäische Sprachkenntnisse, beispielsweise Französisch, Spanisch oder Italienisch.</span></span></li><li><span><span>Erfahrung in schnell wachsenden Unternehmen oder Scale-ups.</span></span></li><li><span><span>Einen aussagekräftigen Kampagnen-Case, </span><span>der messbare Ergebnisse</span><span> hinsichtlich Kanalstrategie, Budgeteinsatz, MQLs, </span><span>Opportunities</span><span> oder Pipeline-Beitrag belegt.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><span><span><strong>Sinnstiftende Arbeit:</strong></span></span><span><span><strong> </strong>Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</span></span></li><li><span><span><strong>Gestaltungsspielraum mit Verantwortung:</strong></span></span><span><span> Bei uns bekommst du den Freiraum, Dinge </span><span>voranzutreiben</span><span> statt nur auszuführen. Du übernimmst Verantwortung, bringst deine Ideen ein und gestaltest Nachfragegenerierung, Kampagnenstrategien und Prozesse aktiv mit.</span></span></li><li><span><span><strong>Remote-Arbeitsmodell:</strong></span></span><span><span><strong> </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</span></span></li><li><span><span><strong>Durchdachtes Onboarding:</strong></span></span><span><span><strong> </strong>Freue dich auf einen strukturierten </span><span>Onboardingplan</span><span>, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</span></span></li><li><span><span><strong>Raum für Weiterbildung und Entwicklung:</strong></span></span><span><span><strong> </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</span></span></li><li><span><span><strong>Attraktive Benefits:</strong></span></span><span><span> Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <keywords>demand-generation-strategie,content,kampagnen,lead-nurturing,funnel-konzept,demand-generation,paid media,pipeline,growth marketing,performance marketing,b2b,multi-channel-kampagnen</keywords>
+    <occupation>brand_and_product_marketing</occupation>
+    <occupationCategory>marketing_and_product</occupationCategory>
+    <createdAt>2026-11-18T13:44:52+00:00</createdAt>
+    <salaryInformation>
+        <min>75000.00</min>
+        <max>90000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2747726</id>
+    <subcompany>Polarise DC &amp; OPS Global GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Development &amp; Operations</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Network Engineer (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li>Du konzipierst, implementierst und betreibst unsere moderne IPv6-basierte BGP-Fabric.</li><li>Du entwickelst unsere Netzwerkplattform für AI- und High-Performance-Computing-Umgebungen kontinuierlich weiter.</li><li>Du unterstützt bei der Integration unserer Bare-Metal Kubernetes Cluster in die bestehende BGP-Fabric.</li><li>Du planst, implementierst und betreibst Firewall- sowie Load-Balancing-Lösungen für unsere Rechenzentrumsinfrastruktur.</li><li>Du wirkst aktiv beim Aufbau neuer Rechenzentrumsstandorte mit und verantwortest die Netzwerkintegration in bestehende Plattformen.</li><li>Du automatisierst wiederkehrende Netzwerkprozesse und sorgst für ein effektives Monitoring unserer Infrastruktur.</li><li>Du konzipierst, implementierst und betreibst leistungsfähige InfiniBand-Fabrics für AI-Workloads.</li><li>Du analysierst komplexe Netzwerkstörungen und stellst einen stabilen, hochverfügbaren 24/7-Betrieb sicher.</li><li>Du gestaltest die zukünftige Netzwerkarchitektur maßgeblich mit und bringst eigene Ideen sowie technische Standards ein.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li>Du verfügst über mehrjährige praktische Erfahrung im Design, Aufbau und Betrieb moderner Data-Center-Netzwerke.</li><li>Du besitzt fundierte Kenntnisse in BGP-basierten Fabric-Architekturen und fühlst dich im Umgang mit IPv6 sicher.</li><li>Du hast Erfahrung mit Firewall- und Load-Balancing-Lösungen in produktiven Enterprise- oder Rechenzentrumsumgebungen.</li><li>Du arbeitest strukturiert, eigenverantwortlich und übernimmst gerne Verantwortung für kritische Infrastruktur.</li><li>Du bringst sehr gute Englischkenntnisse (mindestens B2) mit; Deutschkenntnisse sind von Vorteil.</li><li>Du bist EU-Bürger oder verfügst über eine gültige Arbeitserlaubnis für Deutschland. Im Idealfall bist du in Deutschland ansässig.</li><li>Du bist bereit, an einer 24/7-On-Call-Rotation teilzunehmen und gelegentlich zu Rechenzentrumsstandorten oder Team-Meetings zu reisen.</li></ul><strong>Idealerweise bringst du außerdem mit: </strong><br><ul><li>Erfahrung mit NVIDIA Spectrum Switches und Cumulus Linux.</li><li>Erfahrung mit NVIDIA Quantum Switches und InfiniBand-Umgebungen.</li><li>Kenntnisse im Bereich Software Defined Networking (SDN).</li><li>Erfahrung im Kubernetes-Umfeld, insbesondere mit Cilium.</li><li>Begeisterung für moderne AI-, HPC- und Cloud-Infrastrukturen.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><span style="color:rgb(32,32,32);font-family:Arial, Helvetica, sans-serif;font-size:14px;font-style:normal;font-weight:400;text-align:left;text-transform:none;background-color:rgb(255,255,255);display:inline;"><strong>Sinnstiftende Arbei</strong></span><strong>t</strong>: Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</li><li><strong>Großer Gestaltungsspielraum</strong>: Arbeite mit direktem Zugang zum C-Level und gestalte die technische Grundlage unserer Plattform aktiv mit. Du triffst Entscheidungen mit echtem Impact auf Skalierbarkeit, Zuverlässigkeit und die Developer Experience unserer Teams.</li><li><strong>Starkes Team</strong>: Werde Teil eines wachsenden, hochmotivierten Tech-Teams und arbeite eng mit erfahrenen Engineers und technischen Führungskräften zusammen.</li><li><strong>Remote-Arbeitsmodell</strong>: Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</li><li><strong>Durchdachtes Onboarding</strong>: Freue dich auf einen strukturierten Onboardingplan, ein Welcome-Package mit Merch sowie deine bevorzugte Hardware (MacBook Pro oder ThinkPad).</li><li><strong>Raum für Weiterentwicklung</strong>: Gestalte deine Rolle aktiv mit und entwickle sie in Richtungen weiter, die deinen Stärken und Interessen entsprechen – ob Plattformarchitektur, Cloud-Infrastruktur, Reliability Engineering oder Developer Experience.</li><li><strong>Attraktive Benefits</strong>: Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <keywords>network engineer,netzwerkplatform,ki,ai,data-center-netzwerke,IPv6,netzwerkarchitektur,Senior Network Engineer</keywords>
+    <occupation>network_and_server_administration</occupation>
+    <occupationCategory>it_software</occupationCategory>
+    <createdAt>2026-08-10T12:23:17+00:00</createdAt>
+    <salaryInformation>
+        <min>80000.00</min>
+        <max>110000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2743985</id>
+    <subcompany>Polarise CS&amp;C Global GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Development &amp; Operations</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Platform Engineer (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li>Du entwickelst und betreibst unsere Plattformen für skalierbare APIs und schaffst die technische Grundlage für unsere Produkt- und Entwicklungsteams. </li><li>Du standardisierst und automatisierst Infrastruktur-, Deploy­ment- und Betriebsprozesse, damit Teams Software schnell, sicher und eigenständig ausliefern können.</li><li>Du konzipierst, implementierst und optimierst Cloud-native Plattformlösungen auf Basis von Kubernetes, Docker und Infrastructure as Code. </li><li>Du baust und betreust moderne CI/CD-Pipelines sowie GitOps-Workflows und sorgst für einen reibungslosen Software-Lifecycle.</li><li>Du entwickelst eigenes Plattform-Tooling sowie interne Services und APIs in Go, Python oder Rust.</li><li>Du verantwortest die Weiterentwicklung unserer API-Infrastruktur, einschließlich API-Gateways, Authentifizierungs- und Autorisierungskonzepte.</li><li>Du stellst Zuverlässigkeit, Performance und Skalierbarkeit unserer Plattform durch Monitoring, Logging, Tracing und Performance-Optimierungen sicher. </li><li>Du arbeitest eng mit unseren Entwicklungsteams zusammen und verbesserst kontinuierlich die Developer Experience durch standardisierte Plattformservices und Self-Service-Angebote. </li><li>Du unterstützt bei der Umsetzung moderner Sicherheitskonzepte wie Zero Trust, Secrets Management und Netzwerksegmentierung.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li>Du verfügst über Erfahrung im Aufbau und Betrieb produktiver Cloud- und Container-Plattformen, idealerweise mit Kubernetes und Docker. </li><li>Du beherrschst Infrastructure as Code, vorzugsweise mit Terraform, und arbeitest routiniert in modernen Cloud-Umgebungen.</li><li>Du hast Erfahrung mit API-Gateways sowie gängigen API-Standards und -Technologien wie REST, gRPC, GraphQL und OpenAPI.</li><li>Du kennst dich mit modernen Authentifizierungs- und Sicherheitsverfahren wie OAuth2, OIDC, JWT oder mTLS aus. </li><li>Du hast bereits CI/CD-Pipelines und Automatisierungslösungen mit Tools wie GitHub Actions, GitLabCI oder ArgoCD aufgebaut und betrieben. </li><li>Du programmierst sicher in mindestens einer Backend-Sprache wie Go, Python oder Rust und entwickelst gerne eigene Plattformlösungen.</li><li>Du bringst Erfahrung im Bereich Observability mit und arbeitest mit Monitoring-, Logging- und Tracing-Lösungen wie Prometheus, Grafana oder OpenTelemetry. </li><li>Themen wie SRE, Verfügbarkeit, Incident Management, Skalierung und Performance-Optimierung sind für dich gelebte Praxis. </li><li>Du besitzt ein gutes Verständnis von Netzwerken, Lastverteilung, DNS sowie modernen Sicherheitsarchitekturen.</li><li>Du denkst aus Sicht der Nutzer:innen deiner Plattform und hast Freude daran, die Zusammenarbeit mit Entwicklungsteams kontinuierlich zu verbessern. </li><li>Sehr gute Deutsch- und Englischkenntnisse runden dein Profil ab.</li><li>Du lebst in Deutschland und verfügst über eine gültige Arbeitserlaubnis.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><span><span><strong>Sinnstiftende Arbeit</strong>: Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</span></span></li><li><span><span><strong>Großer Gestaltungsspielraum</strong>: Arbeite mit direktem Zugang zum C-Level und gestalte die technische Grundlage unserer Plattform aktiv mit. Du triffst Entscheidungen mit echtem Impact auf Skalierbarkeit, Zuverlässigkeit und die Developer Experience unserer Teams.</span></span></li><li><span><span><strong>Starkes Team</strong>: Werde Teil eines wachsenden, hochmotivierten Tech-Teams und arbeite eng mit erfahrenen Engineers </span><span>und technischen Führungskräften zusammen.</span></span></li><li><span><span><strong>Remote-Arbeitsmodell</strong>: Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</span></span></li><li><span><span><strong>Durchdachtes Onboarding</strong>: Freue dich auf einen strukturierten </span><span>Onboardingplan</span><span>, ein Welcome-Package mit Merch sowie deine bevorzugte Hardware (MacBook Pro oder ThinkPad).</span></span></li><li><span><span><strong>Raum für Weiterentwicklung</strong>: Gestalte deine Rolle aktiv mit und entwickle sie in Richtungen weiter, die deinen Stärken und Interessen entsprechen – ob Plattformarchitektur, Cloud-Infrastruktur, </span><span>Reliability </span><span>Engineering oder Developer Experience.</span></span></li><li><span><span><strong>Attraktive Benefits</strong>: Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, </span><span>JobRad</span><span>-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie </span><span>die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>2-5</yearsOfExperience>
+    <keywords>Platform Engineer,Kubernetes,Cloud Infrastructure,Platform Engineering,Cloud Native,Docker,Terraform,API Platform Engineer,Cloud Platform Engineer,AI,KI</keywords>
+    <occupation>software_and_system_architecture</occupation>
+    <occupationCategory>it_software</occupationCategory>
+    <createdAt>2026-08-06T09:30:25+00:00</createdAt>
+</position>
+
+<position>
+    <id>2904004</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Finance &amp; Organisation</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Sachbearbeiter (m/w/d) Kundenmanagement &amp; Buchhaltung</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Du bist erste Ansprechperson für unsere Kunden und bearbeitest Anfragen zu Rechnungen, Zahlungen und Kontoauszügen freundlich und zuverlässig.</li><li style="text-align:justify;">Du erstellst und versendest Kundenrechnungen im System DATEV Unternehmen online und achtest auf korrekte, vollständige Datenerfassung.</li><li style="text-align:justify;">Du übernimmst administrative Tätigkeiten rund um die Kundenbeziehung: Stammdatenpflege, Überwachung von Zahlungseingängen und Nachfassung offener Posten.</li><li style="text-align:justify;">Du dokumentierst Kundenkontakte und Vorgänge sauber und nachvollziehbar.</li><li style="text-align:justify;">Du unterstützt unser Buchhaltungsteam bei laufenden Aufgaben</li><li style="text-align:justify;">Du arbeitest an Schnittstellen zwischen Vertrieb, Kunden und Buchhaltung und sorgst für einen reibungslosen Informationsfluss.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Eine abgeschlossene kaufmännische Ausbildung oder eine vergleichbare Qualifikation.</li><li style="text-align:justify;">Erste Berufserfahrung im Rechnungswesen, in der Kundenbetreuung oder im kaufmännischen Backoffice.</li><li style="text-align:justify;">Sicherer Umgang mit Office-Anwendungen; Erfahrung mit DATEV (idealerweise DATEV Unternehmen online) ist ein klarer Pluspunkt.</li><li style="text-align:justify;">Du arbeitest sorgfältig, strukturiert und behältst auch bei mehreren parallelen Vorgängen den Überblick.</li><li style="text-align:justify;">Du kommunizierst freundlich und sicher – schriftlich wie telefonisch.</li><li style="text-align:justify;">Sehr gute Deutschkenntnisse, gute Englischkenntnisse sind von Vorteil.</li></ul><div style="text-align:justify;"><strong>Idealerweise bringst du außerdem mit<br></strong></div><ul><li style="text-align:justify;">Erfahrung in der Debitorenbuchhaltung oder im Forderungsmanagement.</li><li style="text-align:justify;">Kenntnisse gängiger ERP- oder Buchhaltungssysteme.</li><li style="text-align:justify;">Ein sicheres, serviceorientiertes Auftreten gegenüber Kunden.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><span><span><strong>Sinnstiftende Arbeit:</strong></span></span><span><span><strong> </strong>Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</span></span></li><li style="text-align:justify;"><span><span><strong>Remote-Arbeitsmodell:</strong></span></span><span><span><strong> </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</span></span></li><li style="text-align:justify;"><span><span><strong>Durchdachtes Onboarding:</strong></span></span><span><span><strong> </strong>Freue dich auf einen strukturierten </span><span>Onboardingplan</span><span>, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</span></span></li><li style="text-align:justify;"><span><span><strong>Raum für Weiterbildung und Entwicklung:</strong></span></span><span><span><strong> </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</span></span></li><li style="text-align:justify;"><span><span><strong>Attraktive Benefits:</strong></span></span><span><span><strong> </strong>Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>part-time</schedule>
+    <yearsOfExperience>2-5</yearsOfExperience>
+    <keywords>datev,kundenrechnungen,buchhaltung,rechnungen,kontoauszüge,kundenbetreuung</keywords>
+    <occupation>accounts_payable_and_receivable</occupation>
+    <occupationCategory>accounting_and_finance</occupationCategory>
+    <createdAt>2026-11-24T16:46:43+00:00</createdAt>
+    <salaryInformation>
+        <min>28000.00</min>
+        <max>38000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2908451</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Legal</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Senior Commercial Counsel (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Du verantwortest Verträge mit Kund:innen und Lieferanten eigenständig von der ersten Verhandlung bis zum Abschluss und stellst sicher, dass bestehende Verträge professionell verwaltet, überwacht und bei Bedarf nachverhandelt werden. </li><li style="text-align:justify;">Du berätst alle Bereiche des Unternehmens bei rechtlichen Fragestellungen mit Schwerpunkt Vertragsrecht und übersetzt rechtliche Anforderungen in praktikable Lösungen.  </li><li style="text-align:justify;">Du entwickelst Vertragsvorlagen und Standards weiter und schaffst Strukturen, die mit unserem Wachstum skalieren.  </li><li style="text-align:justify;">Du vermittelst vertragsrechtliches Wissen im Unternehmen und machst rechtliche Risiken sowie Handlungsspielräume für Kolleg:innen greifbar.  </li><li style="text-align:justify;">Du triffst eigenverantwortlich Entscheidungen bei der Gestaltung und Verhandlung von Verträgen und vertrittst die Interessen des Unternehmens in Vertragsdisputen.  </li><li style="text-align:justify;">Du steuerst externe Kanzleien und entwickelst den gezielten Einsatz externen Rechtsrats weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;">Erfolgreich abgeschlossenes Jurastudium (1. und 2. Staatsexamen).  </li><li style="text-align:justify;">Mind. 7 Jahre Berufserfahrung, idealerweise als In-house Jurist:in.  </li><li style="text-align:justify;">Erfahrung in der Gestaltung und Verhandlung von Verträgen auf Deutsch und Englisch, idealerweise im IT-/Techbereich </li><li style="text-align:justify;">Die Fähigkeit, Rechtsfälle eigenständig zu bearbeiten und ohne konstante Rückversicherung zum Abschluss zu bringen.  </li><li style="text-align:justify;">Verhandlungssichere Deutsch- und Englischkenntnisse. </li><li style="text-align:justify;">Verständnis für betriebswirtschaftliche Zusammenhänge und die Fähigkeit, diese in praktikable rechtliche Lösungen zu übersetzen.  </li><li style="text-align:justify;">Klare Kommunikation, Durchsetzungsstärke und die Fähigkeit, komplexe Sachverhalte adressatengerecht zu vermitteln.  </li><li style="text-align:justify;">Eine eigenverantwortliche, pragmatische und strukturierte Arbeitsweise, auch unter Zeitdruck. </li><li style="text-align:justify;">Bereitschaft, digitale und KI-Tools in den Arbeitsalltag zu integrieren und neue Arbeitsweisen kennenzulernen. </li></ul><div style="text-align:justify;"><strong>Idealerweise bringst du außerdem mit <br></strong></div><ul><li style="text-align:justify;"><span><span>Erfahrung als Rechtsanwältin oder Rechtsanwalt.</span></span></li><li style="text-align:justify;"><span><span>Erfahrungen im Bereich SaaS, Data Center, Telekommunikation.</span></span></li><li style="text-align:justify;"><span><span>Praktische Erfahrung im Umgang mit digitalen und KI-Tools.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><p style="text-align:justify;"><strong>Eigenverantwortung und viel Freiraum: </strong>Als Senior Commercial Counsel gestaltest und verhandelst du Verträge selbstständig – von der ersten Verhandlung bis zum Abschluss. Wir vertrauen auf deine Expertise Entscheidungen zu treffen, neue Ansätze einzubringen und Themen eigenverantwortlich voranzutreiben.</p></li><li><p style="text-align:justify;"><strong>Digitale und KI-gestützte Arbeitsweise: </strong>Digitale Tools und KI sind bei uns kein Zukunftsthema, sondern Teil des Arbeitsalltags – auch im Vertragsmanagement und in der rechtlichen Beratung. Wir fördern ihren sinnvollen Einsatz und schaffen Raum, neue Arbeitsweisen auszuprobieren</p></li><li><p style="text-align:justify;"><strong>Strukturierter Einstieg:</strong> Mit individuellem Onboardingplan, Willkommenspaket und vollständiger Ausstattung ab Tag eins sorgen wir dafür, dass du von Anfang an gut ankommst.</p></li><li><p style="text-align:justify;"><strong>Individuelle Entwicklung: </strong>Regelmäßiges Feedback, kurze Entscheidungswege und persönliche Lern- und Weiterbildungsmöglichkeiten unterstützen dich dabei, dich fachlich und persönlich weiterzuentwickeln.</p></li><li><p style="text-align:justify;"><strong>Remote-Arbeitsmodell: </strong> Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</p></li><li style="text-align:justify;"><strong>Attraktive Benefits:</strong> Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>7-10</yearsOfExperience>
+    <occupation>contracts_administration</occupation>
+    <occupationCategory>legal</occupationCategory>
+    <createdAt>2026-11-26T14:49:40+00:00</createdAt>
+    <salaryInformation>
+        <min>90000.00</min>
+        <max>110000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2903080</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Finance &amp; Organisation</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Senior Group Accountant (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><span><span>Du erstellst und prüfst Monats-, Quartals- und Jahresabschlüsse innerhalb unserer Unternehmensgruppe – mit Fokus auf die operative Umsetzung im Buchhaltungsalltag.</span></span></li><li style="text-align:justify;"><span><span>Du übernimmst laufende Buchungs- und Abstimmungsaufgaben, führten Kontenabstimmungen durch und sorgst für eine saubere, vollständige Verbuchung konzernweiter Geschäftsvorfälle.</span></span></li><li style="text-align:justify;"><span><span>Du koordinierst und überwachst Intercompany-Abstimmungen zwischen den Gruppengesellschaften.</span></span></li><li style="text-align:justify;"><span><span>Du unterstützt die Konsolidierung der Gruppengesellschaften und sorgst für transparente und belastbare Finanzdaten.</span></span></li><li style="text-align:justify;"><span><span>Du unterstützt die Einhaltung relevanter regulatorischer Anforderungen im Tagesgeschäft.</span></span></li><li style="text-align:justify;"><span><span>Du arbeitest strukturiert an der Weiterentwicklung von Accounting-Prozessen und Richtlinien mit und setzt Optimierungen im eigenen Aufgabenbereich um.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><span><span>Ein erfolgreich abgeschlossenes Studium mit Schwerpunkt Finance, Accounting, Betriebswirtschaft oder Abschluss zum Bilanzbuchhalter</span></span></li><li style="text-align:justify;"><span><span>Mehrere Jahre Berufserfahrung in der operativen Buchhaltung, im Accounting oder im Finanz- und Rechnungswesen.</span></span></li><li style="text-align:justify;"><span><span>Fundierte Kenntnisse in Bilanzierung und Abschlusserstellung; erste Berührung mit der Konzernrechnungslegung sind von Vorteil.</span></span></li><li style="text-align:justify;"><span><span>Du arbeitest strukturiert, sorgfältig und behältst auch bei mehreren parallelen Themen den Überblick.</span></span></li><li style="text-align:justify;"><span><span>Du arbeitest gerne verantwortungsvoll im eigenen Aufgabenbereich und hinterfragst bestehende Abläufe mit dem Ziel, sie kontinuierlich zu verbessern.</span></span></li><li style="text-align:justify;"><span><span>Du kommunizierst sicher mit internen Stakeholdern und arbeitest gerne bereichsübergreifend.</span></span></li><li style="text-align:justify;"><span><span>Sehr gute Deutsch- und gute Englischkenntnisse.</span></span></li></ul><div style="text-align:justify;"> </div><div style="text-align:justify;"><strong>Idealerweise bringst du außerdem mit <br></strong></div><ul><li style="text-align:justify;"><span><span>Erfahrung im Konzernrechnungswesen eines wachstumsstarken Unternehmens.</span></span></li><li style="text-align:justify;"><span><span>Fundierte Kenntnisse der internationalen Rechnungslegung nach IFRS.</span></span></li><li style="text-align:justify;"><span><span>DATEV Erfahrung</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li style="text-align:justify;"><span><span><strong>Sinnstiftende Arbeit:</strong></span></span><span><span><strong> </strong>Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</span></span></li><li style="text-align:justify;"><span><span><strong>Gestaltungsspielraum mit Verantwortung:</strong></span></span><span><span><strong> </strong>Bei uns bekommst du den Freiraum, Dinge </span><span>voranzutreiben</span><span> statt nur auszuführen. Du übernimmst Verantwortung, bringst deine Ideen ein und gestaltest Prozesse, Strukturen und Standards aktiv mit.</span></span></li><li style="text-align:justify;"><span><span><strong>Remote-Arbeitsmodell:</strong></span></span><span><span><strong> </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</span></span></li><li style="text-align:justify;"><span><span><strong>Durchdachtes Onboarding:</strong></span></span><span><span><strong> </strong>Freue dich auf einen strukturierten </span><span>Onboardingplan</span><span>, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</span></span></li><li style="text-align:justify;"><span><span><strong>Raum für Weiterbildung und Entwicklung:</strong></span></span><span><span><strong> </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</span></span></li><li style="text-align:justify;"><span><span><strong>Attraktive Benefits:</strong></span></span><span><span><strong> </strong>Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>10-15</yearsOfExperience>
+    <keywords>jahresabschluss,monatsabschluss,buchhaltung,kontenabstimmung,konsolidierung,accounting,bilanzierung,IFRS,Datev</keywords>
+    <occupation>bookkeeping</occupation>
+    <occupationCategory>accounting_and_finance</occupationCategory>
+    <createdAt>2026-11-24T12:32:40+00:00</createdAt>
+    <salaryInformation>
+        <min>65000.00</min>
+        <max>75000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2894811</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Marketing</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Senior Marketing Manager (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li><span><span>Du steuerst Marketing- und Kommunikationsprojekte eigenverantwortlich von der Idee bis zur Umsetzung.</span></span></li><li><span><span>Du beteiligst Dich an der Weiterentwicklung unserer Marketing- und Kommunikationsstrategie und trägst dazu bei, </span><span>Polarise</span><span> als die Marke zu etablieren, die Unternehmen die Freiheit gibt, AI nach ihren eigenen Regeln zu gestalten.</span></span></li><li><span><span>Du übersetzt technologische Exzellenz in starke Geschichten und schaffst Reichweite für die Themen, die </span><span>Polarise</span><span> vorantreibt.</span></span></li><li><span><span>Du baust unsere Presse- und PR-Arbeit gezielt aus und entwickelst belastbare Beziehungen zu </span><span>Journalist:innen</span><span>, </span><span>Analyst:innen</span><span> und relevanten Branchenkontakten.</span></span></li><li><span><span>Du identifizierst Themen, Trends und Marktbewegungen frühzeitig und setzt sie in wirkungsvolle Kommunikationsmaßnahmen um.</span></span></li><li><span><span>Du arbeitest eng mit unserem Leadership Team zusammen und unterstützt beim Aufbau von </span><span>Thought</span><span> Leadership rund um die Themen AI, Cloud, digitale Souveränität und Rechenzentrumsinfrastruktur.</span></span></li><li><span><span>Du entwickelst Formate und Inhalte, die </span><span>Polarise</span><span> als relevanten Impulsgeber in einem der dynamischsten Technologiemärkte Europas positionieren.</span></span></li><li><span><span>Du analysierst die Wirkung unserer Maßnahmen, leitest Optimierungspotenziale ab und entwickelst unsere Marketingaktivitäten kontinuierlich weiter.</span></span></li><li><span><span>Du unterstützt den CMO bei strategischen Themen und übernimmst bei Bedarf die eigenständige Verantwortung für zentrale Marketing- und Kommunikationsinitiativen.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li><span><span>Mehrjährige Erfahrung im B2B-Marketing, idealerweise in den Bereichen AI, Cloud, Data Center, Infrastruktur, SaaS oder anderen technologiegetriebenen Märkten.</span></span></li><li><span><span>Erfahrung in der Entwicklung und Umsetzung von Marketing-, Kommunikations- und Positionierungsstrategien.</span></span></li><li><span><span>Ein gutes Gespür für Storytelling sowie die Fähigkeit, komplexe technologische Themen verständlich, relevant und differenzierend zu vermitteln.</span></span></li><li><span><span>Erfahrung in den Bereichen PR, Pressearbeit oder Unternehmenskommunikation sowie im Aufbau und der Pflege von Medienkontakten.</span></span></li><li><span><span>Du verstehst, wie man Marken aufbaut, Vertrauen schafft und Unternehmen als relevante Stimme in ihrem Markt positioniert.</span></span></li><li><span><span>Erfahrung in der Zusammenarbeit mit Führungskräften sowie der Entwicklung von </span><span>Thought</span><span>-Leadership-Formaten.</span></span></li><li><span><span>Ausgeprägte Eigeninitiative, Hands-on-Mentalität und den Anspruch, Dinge nicht nur zu verwalten, sondern aktiv voranzutreiben.</span></span></li><li><span><span>Strukturierte und selbstständige Arbeitsweise sowie die Fähigkeit, mehrere Themen parallel zu steuern.</span></span></li><li><span><span>Sehr gute Deutsch- und Englischkenntnisse in Wort und Schrift.</span></span></li></ul><span><span>Idealerweise bringst du außerdem mit: </span></span><br><ul><li><span><span>Erfahrung im SaaS-Umfeld.</span></span></li><li><span><span>Erfahrung im Umfeld schnell wachsender Technologieunternehmen oder Scale-ups.</span></span></li><li><span><span>Bestehendes Netzwerk zu Tech-, Wirtschafts- oder IT-Medien.</span></span></li><li><span><span>Erfahrung mit Executive </span><span>Positioning</span><span>, Corporate Communications oder Tech-PR.</span></span></li><li><span><span>Verständnis für die Entwicklungen und Herausforderungen rund um AI-Infrastruktur, digitale Souveränität und Cloud-Technologien.</span></span></li><li><span><span>Erfahrung in Märkten, in denen komplexe und erklärungsbedürftige Technologien erfolgreich positioniert werden müssen.</span></span></li></ul><br>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><span><span><strong>Sinnstiftende Arbeit:</strong></span></span><span><span><strong> </strong>Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</span></span></li><li><span><span><strong>Gestaltungsspielraum mit Verantwortung:</strong></span></span><span><span><strong> </strong>Bei uns bekommst du den Freiraum, Dinge </span><span>voranzutreiben</span><span> statt nur auszuführen. Du übernimmst Verantwortung, bringst deine Ideen ein und gestaltest unsere Marketingstrategie und Markenpräsenz aktiv mit.</span></span></li><li><span><span><strong>Remote-Arbeitsmodell:</strong></span></span><span><span><strong> </strong>Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</span></span></li><li><span><span><strong>Durchdachtes Onboarding:</strong></span></span><span><span><strong> </strong>Freue dich auf einen strukturierten </span><span>Onboardingplan</span><span>, ein Welcome-Package sowie die technische Ausstattung, die du für deinen Arbeitsalltag benötigst.</span></span></li><li><span><span><strong>Raum für Weiterbildung und Entwicklung:</strong></span></span><span><span><strong> </strong>Wir unterstützen deine fachliche und persönliche Weiterentwicklung durch regelmäßigen Austausch, neue Herausforderungen sowie individuelle Weiterbildungs- und Lernmöglichkeiten.</span></span></li><li><span><span><strong>Attraktive Benefits:</strong></span></span><span><span><strong> </strong>Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</span></span></li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>7-10</yearsOfExperience>
+    <keywords>kommunikation,marketingkommunikation,unternehmenskommunikation,PR-Arbeit,Pressearbeit,Journalismus,AI,Pressemitteilung,b2b,saas,medienkontakte,marketinginitiative</keywords>
+    <occupation>investor_and_public_and_media_relations</occupation>
+    <occupationCategory>marketing_and_product</occupationCategory>
+    <createdAt>2026-11-18T14:49:35+00:00</createdAt>
+    <salaryInformation>
+        <min>80000.00</min>
+        <max>90000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2752889</id>
+    <subcompany>Polarise Holding GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Sales</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Senior Sales Manager Bare Metal (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li>Du übernimmst die Verantwortung für den gesamten Bare-Metal-Vertriebsbereich und behältst jederzeit den Überblick über laufende Deals und Geschäftsmöglichkeiten.</li><li>Du steuerst komplexe Bare-Metal-Projekte und Kundenverträge eigenständig von der ersten Kontaktaufnahme bis zum erfolgreichen Vertragsabschluss.</li><li>Du führst Verhandlungen zu kommerziellen Rahmenbedingungen mit internationalen Kunden und sorgst für nachhaltige, langfristige Geschäftsbeziehungen.</li><li>Du arbeitest eng mit dem CRO sowie relevanten internen Stakeholdern zusammen und entwickelst den Bare-Metal-Bereich strategisch weiter.</li><li>Du identifizierst Wachstumschancen, erschließt neue Geschäftspotenziale und trägst aktiv zum Ausbau des Unternehmensbereichs bei.</li><li>Du vertrittst das Unternehmen bei Kunden, Partnern und Branchenveranstaltungen im nationalen und internationalen Umfeld.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<ul><li>Du bringst mehrjährige Berufserfahrung im Bare-Metal-, Hardware-, Infrastruktur- oder Rechenzentrumsumfeld mit und verfügst über ein tiefes Branchenverständnis.</li><li>Du hast bereits bei einer Neocloud, einem Distributor, OEM oder einem vergleichbaren Unternehmen gearbeitet.</li><li>Du verfügst über fundierte Erfahrung im Vertrieb komplexer Infrastruktur- oder Hardwarelösungen und kannst eigenständig anspruchsvolle Kundenprojekte steuern.</li><li>Du bist in der Lage, kommerzielle Vertragsbedingungen sicher zu verhandeln und Abschlüsse erfolgreich zum Ziel zu führen.</li><li>Du handelst unternehmerisch, denkst strategisch und bringst gleichzeitig die nötige Hands-on-Mentalität mit.</li><li>Du besitzt sehr gute Englischkenntnisse auf C2-Niveau. Deutschkenntnisse sind von Vorteil, aber keine Voraussetzung. Weitere Sprachen sind ein Plus.</li><li>Ein bestehendes Netzwerk im Bare-Metal-Umfeld ist wünschenswert.</li><li>Du überzeugst durch Kommunikationsstärke, soziale Kompetenz, Teamfähigkeit und eine gesunde Portion Humor.</li><li>Eine hohe internationale Reisebereitschaft rundet dein Profil ab.</li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li><strong>Sinnstiftende Arbeit</strong>: Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken. </li><li><strong>Großer Gestaltungsspielraum</strong>: Arbeite mit direktem Zugang zum C-Level und übernimm eine Schlüsselrolle beim weiteren Ausbau unseres Bare-Metal-Geschäfts. Deine Entscheidungen haben unmittelbaren Einfluss auf Wachstum, strategische Kundenbeziehungen und den langfristigen Unternehmenserfolg. </li><li><strong>Verantwortung mit Entwicklungsperspektive</strong>: Übernimm von Beginn an Verantwortung für einen zentralen Geschäftsbereich und entwickle dich perspektivisch in eine VP-Rolle mit umfassender Führungsverantwortung weiter. </li><li><strong>Starkes Team</strong>: Arbeite eng mit erfahrenen Kolleg:innen aus Sales, Operations und Leadership zusammen und gestalte gemeinsam mit uns die nächste Wachstumsphase des Unternehmens. </li><li><strong>Remote-Arbeitsmodell</strong>: Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen. </li><li><strong>Durchdachtes Onboarding</strong>: Freue dich auf einen strukturierten Onboardingplan, ein Welcome-Package mit Merch sowie deine bevorzugte Hardware (MacBook Pro oder ThinkPad). </li><li><strong>Raum für Weiterentwicklung</strong>: Wir wachsen schnell und schaffen Raum für Menschen, die Verantwortung übernehmen wollen. Gestalte deine Rolle aktiv mit und entwickle dich fachlich, strategisch und als Führungskraft weiter. </li><li><strong>Attraktive Benefits</strong>: Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <occupation>account_management_commissioned</occupation>
+    <occupationCategory>sales_and_business_development</occupationCategory>
+    <createdAt>2026-08-13T09:10:00+00:00</createdAt>
+    <salaryInformation>
+        <min>80000.00</min>
+        <max>100000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+<position>
+    <id>2858654</id>
+    <subcompany>Polarise CS&amp;C Global GmbH</subcompany>
+    <office>Remote NRW</office>
+    <department>Development &amp; Operations</department>
+    <recruitingCategory>Festanstellung</recruitingCategory>
+    <name>Senior Software Engineer (m/w/d)</name>
+    <jobDescriptions>
+        <jobDescription>
+            <name>Deine Aufgaben</name>
+            <value>
+                <![CDATA[<ul><li style="font-family:Arial, Helvetica, sans-serif;">Du entwickelst und betreibst zentrale Services unserer Sovereign AI Cloud auf Basis von Python und FastAPI. Dazu gehören unter anderem unser OpenAI-kompatibles LLM-Inference-Gateway sowie unsere Conversational-AI-Plattform.</li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du arbeitest an unserer gemeinsamen Plattform-Bibliothek für Authentifizierung, Autorisierung und Mandantenfähigkeit und schaffst damit die Grundlage für sichere und skalierbare Produkte.</div></li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du entwickelst Lösungen auf Basis moderner Technologien wie PostgreSQL, Redis und asynchronem Python und sorgst für nachhaltige Datenarchitekturen.</div></li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du verantwortest die Qualität, Stabilität und Observability deiner Services durch automatisierte Tests, Monitoring und Logging-Lösungen.</div></li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du begleitest den gesamten Software Lifecycle von Architektur und Implementierung über Deployment bis hin zum Betrieb produktiver Systeme.</div></li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du arbeitest eng mit unseren Produkt-, Plattform- und Entwicklungsteams zusammen und bringst deine Ideen aktiv in die Weiterentwicklung unserer AI-Plattform ein.</div></li><li style="font-family:Arial, Helvetica, sans-serif;"><div>Du nutzt moderne Entwicklungsprozesse wie CI/CD, GitOps und Kubernetes-basierte Deployments, um Software effizient und sicher bereitzustellen.</div></li></ul>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Das bringst du mit</name>
+            <value>
+                <![CDATA[<div style="font-family:'Segoe UI';font-size:14px;font-style:normal;font-weight:400;line-height:20px;"><ul><li style="font-family:Arial, Helvetica, sans-serif;">Du verfügst über mehrjährige Berufserfahrung in der Backend-Entwicklung und beherrschst mindestens eine moderne Programmiersprache sicher. Idealerweise bringst du Erfahrungen mit Python, FastAPI, Pydantic und SQLAlchemy mit.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du hast fundierte Erfahrung in der Konzeption und Entwicklung von REST APIs sowie im Umgang mit OpenAPI-Spezifikationen.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du arbeitest sicher mit relationalen Datenbanken, vorzugsweise PostgreSQL, und hast Erfahrung mit Redis oder vergleichbaren In-Memory-Datenbanken.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du bist vertraut mit modernen Authentifizierungs- und Autorisierungskonzepten wie OAuth2, OIDC, JWT und RBAC. Erfahrungen mit Keycloak sind ein Plus.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du legst Wert auf sauberen, wartbaren und gut getesteten Code und arbeitest routiniert mit modernen Entwicklungswerkzeugen wie pytest, mypy und ruff.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du bringst praktische Erfahrung mit Git, Docker sowie CI/CD-Pipelines mit.</li><li style="font-family:Arial, Helvetica, sans-serif;">Idealerweise hast du bereits Anwendungen auf Kubernetes betrieben und kennst GitOps-Ansätze sowie Tools wie Helm oder ArgoCD.</li><li style="font-family:Arial, Helvetica, sans-serif;">Erste Erfahrungen im Bereich KI-Anwendungen, LLM-Integrationen oder moderner AI-Toolchains sind von Vorteil - sowie der Einsatz von KI-Tools wie GitHub Copilot oder Claude Code in deinem täglichen Arbeitsablauf.</li><li style="font-family:Arial, Helvetica, sans-serif;">Erfahrungen mit React, TypeScript sowie modernen Observability-Stacks wie OpenTelemetry, Prometheus oder Sentry runden dein Profil ab.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du kommunizierst sicher Englisch und im Optimalfall Deutsch und arbeitest gerne in einem internationalen, technologiegetriebenen Umfeld.</li><li style="font-family:Arial, Helvetica, sans-serif;">Du bist bereit, an einer Rufbereitschaft teilzunehmen und gelegentlich zu Team-Workshops zu reisen.</li></ul></div>]]>
+            </value>
+        </jobDescription>
+        <jobDescription>
+            <name>Wieso Polarise?</name>
+            <value>
+                <![CDATA[<ul><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Sinnstiftende Arbeit</strong>: Trage dazu bei, die Geschichte eines der spannendsten KI-Infrastrukturunternehmen Europas von Anfang an mitzugestalten und Europas technologische Unabhängigkeit im Bereich KI zu stärken.</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Großer Gestaltungsspielraum</strong>: Arbeite mit direktem Zugang zum C-Level und gestalte die technische Grundlage unserer Plattform aktiv mit. Du triffst Entscheidungen mit echtem Impact auf Skalierbarkeit, Zuverlässigkeit und die Developer Experience unserer Teams.</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Starkes Team</strong>: Werde Teil eines wachsenden, hochmotivierten Tech-Teams und arbeite eng mit erfahrenen Engineers und technischen Führungskräften zusammen.</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Remote-Arbeitsmodell</strong>: Arbeite auf eine Weise, die dir hilft, Beruf, Familie und Privatleben wirklich in Einklang zu bringen.</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Durchdachtes Onboarding</strong>: Freue dich auf einen strukturierten Onboardingplan, ein Welcome-Package mit Merch sowie deine bevorzugte Hardware (MacBook Pro oder ThinkPad).</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Raum für Weiterentwicklung</strong>: Gestalte deine Rolle aktiv mit und entwickle sie in Richtungen weiter, die deinen Stärken und Interessen entsprechen – ob Plattformarchitektur, Cloud-Infrastruktur, Reliability Engineering oder Developer Experience.</li><li style="font-family:Arial, Helvetica, sans-serif;"><strong>Attraktive Benefits</strong>: Freue dich auf attraktive Mitarbeiterangebote und exklusive Vergünstigungen bei zahlreichen Marken und Anbietern, JobRad-Leasing, Zuschüsse zur betrieblichen Altersvorsorge und zum Deutschlandticket sowie die Möglichkeit, zeitweise aus dem EU-Ausland zu arbeiten. Und weil wir als Scale-up stetig wachsen, entwickeln wir auch unser Benefit-Angebot kontinuierlich weiter.</li></ul>]]>
+            </value>
+        </jobDescription>
+    </jobDescriptions>
+    <employmentType>permanent</employmentType>
+    <seniority>experienced</seniority>
+    <schedule>full-time</schedule>
+    <yearsOfExperience>5-7</yearsOfExperience>
+    <keywords>Senior Software Engineer,Senior Backend Engineer,Python Developer,Backend Developer Python,FastAPI,API Development,Cloud Engineer,Kubernetes,AI Infrastructure,LLM Engineer</keywords>
+    <occupation>software_and_web_development</occupation>
+    <occupationCategory>it_software</occupationCategory>
+    <createdAt>2026-10-23T16:57:15+00:00</createdAt>
+    <salaryInformation>
+        <min>80000.00</min>
+        <max>110000.00</max>
+        <currencySymbol>€</currencySymbol>
+        <currencyCode>EUR</currencyCode>
+        <type>yearly</type>
+    </salaryInformation>
+</position>
+
+</workzag-jobs>

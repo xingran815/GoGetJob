@@ -70,6 +70,15 @@ func TestAddCompany_UnknownATS(t *testing.T) {
 	}
 }
 
+// personio is a known ATS now; workday has a schema value (005) but no source
+// yet, so AddCompany still refuses it (see TestAddCompany_UnknownATS).
+func TestAddCompany_Personio(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := AddCompany(context.Background(), db, "Acme", "personio", "acme"); err != nil {
+		t.Fatalf("AddCompany personio: %v", err)
+	}
+}
+
 func TestListCompanies_Empty(t *testing.T) {
 	db := openTestDB(t)
 	got, err := ListCompanies(context.Background(), db)
