@@ -28,7 +28,7 @@ title_drop:
 location:
   keep: [remote]
   drop: [united states]
-  remote_keep: [freedonia]
+  drop_unless_remote: [freedonia]
   us_codes_drop: [tx]
 `))
 		if err != nil || !ok {
@@ -40,7 +40,7 @@ location:
 		for name, got := range map[string][]string{
 			"EmploymentTypeDrop": cfg.EmploymentTypeDrop, "DepartmentDrop": cfg.DepartmentDrop,
 			"Location.Keep": cfg.Location.Keep,
-			"Location.Drop": cfg.Location.Drop, "Location.RemoteKeep": cfg.Location.RemoteKeep,
+			"Location.Drop": cfg.Location.Drop, "Location.DropUnlessRemote": cfg.Location.DropUnlessRemote,
 			"Location.USCodesDrop": cfg.Location.USCodesDrop,
 		} {
 			if len(got) != 1 {

@@ -24,16 +24,16 @@ type PrefilterConfig struct {
 func (cfg PrefilterConfig) IsEmpty() bool {
 	loc := cfg.Location
 	return len(cfg.EmploymentTypeDrop)+len(cfg.DepartmentDrop)+len(cfg.TitleDrop)+
-		len(loc.Keep)+len(loc.Drop)+len(loc.RemoteKeep)+len(loc.USCodesDrop) == 0
+		len(loc.Keep)+len(loc.Drop)+len(loc.DropUnlessRemote)+len(loc.USCodesDrop) == 0
 }
 
 // LocationWords are the word lists for one location part
 // (see judgeLocationPart for which list wins).
 type LocationWords struct {
-	Keep        []string `yaml:"keep"`          // keeps the part
-	Drop        []string `yaml:"drop"`          // drops the part, whatever else it names
-	RemoteKeep  []string `yaml:"remote_keep"`   // keeps the part only when it also says "remote"
-	USCodesDrop []string `yaml:"us_codes_drop"` // US state codes: drop the part, but weaker than Keep
+	Keep             []string `yaml:"keep"`               // keeps the part
+	Drop             []string `yaml:"drop"`               // drops the part, whatever else it names
+	DropUnlessRemote []string `yaml:"drop_unless_remote"` // drops the part, unless it also says "remote"
+	USCodesDrop      []string `yaml:"us_codes_drop"`      // US state codes: drop the part, but weaker than Keep
 }
 
 // PrefilterJob is what the pre-filter knows about one job. Empty means unknown.
@@ -64,7 +64,7 @@ func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason stri
 	// never on it; an unknown type ("") matches nothing, so it is kept.
 	for _, dropType := range cfg.EmploymentTypeDrop {
 		if strings.EqualFold(job.EmploymentType, dropType) {
-			return decisionDrop, "type: " + dropType
+			return decisionDrop, "employment_type: " + dropType
 		}
 	}
 
@@ -109,7 +109,7 @@ func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason stri
 }
 
 // judgeLocationPart judges the words of one location part, strongest list
-// first: Drop › RemoteKeep (without "remote") › Keep › USCodesDrop.
+// first: Drop › DropUnlessRemote › Keep › USCodesDrop.
 // dropWord is the word that matched for decisionDrop, and "" otherwise.
 func judgeLocationPart(partWords []string, lists LocationWords) (result decision, dropWord string) {
 	for _, word := range lists.Drop {
@@ -118,7 +118,7 @@ func judgeLocationPart(partWords []string, lists LocationWords) (result decision
 		}
 	}
 	if !hasPhrase(partWords, "remote") {
-		for _, word := range lists.RemoteKeep {
+		for _, word := range lists.DropUnlessRemote {
 			if hasPhrase(partWords, word) {
 				return decisionDrop, word
 			}

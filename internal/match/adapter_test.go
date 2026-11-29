@@ -25,10 +25,10 @@ type testWords struct {
 
 // testLocationWords are the lists for one location part.
 type testLocationWords struct {
-	Keep        []string `yaml:"keep"`          // keeps the part
-	Drop        []string `yaml:"drop"`          // drops the part, whatever else it names
-	RemoteKeep  []string `yaml:"remote_keep"`   // keeps the part only when it also says "remote"
-	USCodesDrop []string `yaml:"us_codes_drop"` // US state codes: weaker than keep words
+	Keep             []string `yaml:"keep"`               // keeps the part
+	Drop             []string `yaml:"drop"`               // drops the part, whatever else it names
+	DropUnlessRemote []string `yaml:"drop_unless_remote"` // drops the part, unless it also says "remote"
+	USCodesDrop      []string `yaml:"us_codes_drop"`      // US state codes: weaker than keep words
 }
 
 // toConfig copies the test word lists into the real config, field by field.
@@ -38,10 +38,10 @@ func toConfig(w testWords) PrefilterConfig {
 		DepartmentDrop:     w.DepartmentDrop,
 		TitleDrop:          w.TitleDrop,
 		Location: LocationWords{
-			Keep:        w.Location.Keep,
-			Drop:        w.Location.Drop,
-			RemoteKeep:  w.Location.RemoteKeep,
-			USCodesDrop: w.Location.USCodesDrop,
+			Keep:             w.Location.Keep,
+			Drop:             w.Location.Drop,
+			DropUnlessRemote: w.Location.DropUnlessRemote,
+			USCodesDrop:      w.Location.USCodesDrop,
 		},
 	}
 }

@@ -16,7 +16,7 @@ package match
 //   - Location is split into parts at ";", "/" and " or ". Inside one
 //     part, strongest first:
 //       1. a Location.Drop word        → drop part ("Remote - United States")
-//       2. a Location.RemoteKeep word  → drop part, unless the part also
+//       2. a Location.DropUnlessRemote word → drop part, unless the part also
 //          says "remote" ("Remote - Freedonia" is a keep part)
 //       3. a Location.Keep word        → keep part
 //       4. a Location.USCodesDrop word → drop part; a keep word beats a code
@@ -26,7 +26,7 @@ package match
 //     States"); else a drop part drops it; else the job is kept. A US job
 //     with a separate "; Remote" part is kept (decided in #5: loose wins).
 //   - Missing data never drops a job.
-//   - A dropped job's reason starts with "type: ", "department: ", "title: "
+//   - A dropped job's reason starts with "employment_type: ", "department: ", "title: "
 //     or "location: ".
 //
 // Titles and locations are real values from the DB (see
@@ -60,17 +60,17 @@ var words = testWords{
 		"manager", "technician", "principal", "director", "head of",
 	},
 	Location: testLocationWords{
-		Keep:        []string{"netherlands", "amsterdam", "utrecht", "europe", "emea", "remote"},
-		Drop:        []string{"united states", "usa", "us", "san francisco", "seattle"},
-		RemoteKeep:  []string{"freedonia"},
-		USCodesDrop: []string{"ca", "co", "il", "ny", "nj", "tx", "ut", "wa", "mo"},
+		Keep:             []string{"netherlands", "amsterdam", "utrecht", "europe", "emea", "remote"},
+		Drop:             []string{"united states", "usa", "us", "san francisco", "seattle"},
+		DropUnlessRemote: []string{"freedonia"},
+		USCodesDrop:      []string{"ca", "co", "il", "ny", "nj", "tx", "ut", "wa", "mo"},
 	},
 }
 
 const (
 	keep        = true
 	drop        = false
-	byType      = "type: "
+	byType      = "employment_type: "
 	byDept      = "department: "
 	byTitle     = "title: "
 	byLocation  = "location: "
