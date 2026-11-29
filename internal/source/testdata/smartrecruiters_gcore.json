@@ -1,0 +1,1299 @@
+{
+ "offset": 0,
+ "limit": 100,
+ "totalFound": 15,
+ "content": [
+  {
+   "id": "744000164051009",
+   "name": "Middle DevOps/SRE Engineer",
+   "uuid": "870005b2-3978-4997-9f1f-58628c4e4401",
+   "jobAdId": "0501fdfe-8872-4807-9374-8cb7a493ee10",
+   "defaultJobAd": true,
+   "refNumber": "REF566S",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-27T14:49:33.288Z",
+   "location": {
+    "city": "Serbia",
+    "country": "cy",
+    "address": "., Poland, Georgia",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Serbia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10004932",
+    "label": "Edge Cloud Operations (AI)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10004932",
+     "valueLabel": "Edge Cloud Operations (AI)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000164051009",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000163848240",
+   "name": "Python Inference Engineer",
+   "uuid": "79e9e6f6-1b41-496c-a7f2-41e499dc7722",
+   "jobAdId": "579ce805-46ef-4fb6-8ad2-cb5929980021",
+   "defaultJobAd": true,
+   "refNumber": "REF543D",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-26T10:47:18.457Z",
+   "location": {
+    "city": "Serbia",
+    "country": "cy",
+    "address": "., Poland",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Serbia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10559591",
+    "label": "Dev Team G (PaaS)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10559591",
+     "valueLabel": "Dev Team G (PaaS)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000163848240",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000162718330",
+   "name": "Software Engineer (Golang)",
+   "uuid": "7f41e0b4-a05b-4eec-89c0-c567b67344a4",
+   "jobAdId": "426fa524-df8b-489d-9b8a-cdc1465346df",
+   "defaultJobAd": true,
+   "refNumber": "REF496P",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-20T12:02:19.642Z",
+   "location": {
+    "city": "Poland, Serbia",
+    "country": "cy",
+    "address": ".",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Serbia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10004796",
+    "label": "Edge Network Backend Development (DNS)"
+   },
+   "function": {
+    "id": "information_technology",
+    "label": "Information Technology"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "da12fae5-c459-4ccf-898c-05c536e68550",
+     "valueLabel": "Engineering"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10004796",
+     "valueLabel": "Edge Network Backend Development (DNS)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000162718330",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000162305307",
+   "name": "DevOps Engineer",
+   "uuid": "ce6fb008-a0f3-4167-b8d2-024bfec2e449",
+   "jobAdId": "212b8634-33f1-4e38-9d79-660316b85261",
+   "defaultJobAd": true,
+   "refNumber": "REF579Q",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-18T14:27:41.660Z",
+   "location": {
+    "city": "Cyprus",
+    "country": "de",
+    "address": "Serbia, Poland",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Cyprus, , Germany"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10728231",
+    "label": "Ops Team Cloud Control"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "de",
+     "valueLabel": "Germany"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10728231",
+     "valueLabel": "Ops Team Cloud Control"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000162305307",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000162278616",
+   "name": "Senior DevOps Engineer/SRE (Cloud IaaS)",
+   "uuid": "4762e565-7a26-43d1-947a-540a5f595232",
+   "jobAdId": "b5b8c64d-e6b1-4982-b7a8-eeb992cbe54e",
+   "defaultJobAd": true,
+   "refNumber": "REF537L",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-18T11:58:56.282Z",
+   "location": {
+    "city": "Serbia",
+    "country": "cy",
+    "address": "., Poland",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Serbia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "14223771",
+    "label": "Edge Cloud Operations (IaaS) 2"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "14223771",
+     "valueLabel": "Edge Cloud Operations (IaaS) 2"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000162278616",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000162067500",
+   "name": "Engineering Manager",
+   "uuid": "ba428c05-4564-4f1f-a2e6-6bd484871f9c",
+   "jobAdId": "4932d155-96c5-441c-a3dd-292de12b22a2",
+   "defaultJobAd": true,
+   "refNumber": "REF549A",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-17T12:52:31.756Z",
+   "location": {
+    "city": "Cyprus",
+    "country": "de",
+    "address": "., Poland, Serbia",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Cyprus, , Germany"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10004813",
+    "label": "Edge Network Backend Development (CDN)"
+   },
+   "function": {
+    "id": "information_technology",
+    "label": "Information Technology"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "da12fae5-c459-4ccf-898c-05c536e68550",
+     "valueLabel": "Engineering"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "de",
+     "valueLabel": "Germany"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10004813",
+     "valueLabel": "Edge Network Backend Development (CDN)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000162067500",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000160982569",
+   "name": "Business/Sales Development Representative ",
+   "uuid": "168738ac-0871-4c58-813e-be0433d85c0b",
+   "jobAdId": "a2576e84-ca8a-45a7-84df-8d0fbc722677",
+   "defaultJobAd": true,
+   "refNumber": "REF576C",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-10T23:00:02.968Z",
+   "location": {
+    "city": "Poland, Serbia",
+    "country": "cy",
+    "address": ".",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Serbia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10003555",
+    "label": "Inside Sales"
+   },
+   "function": {
+    "id": "information_technology",
+    "label": "Information Technology"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "7be09817-4d23-49f1-8b74-8bc47ea18e6e",
+     "valueLabel": "Sales"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10003555",
+     "valueLabel": "Inside Sales"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000160982569",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000160850294",
+   "name": "Software Python Engineer (Billing)",
+   "uuid": "974a57f4-79a6-4beb-aa1f-f6d7d52ee949",
+   "jobAdId": "8c866cf1-a32f-4424-ac12-f947b64a9291",
+   "defaultJobAd": true,
+   "refNumber": "REF558H",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-10T11:19:56.398Z",
+   "location": {
+    "city": ".",
+    "country": "cy",
+    "address": "Poland, Serbia",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "., , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10003113",
+    "label": "Product Platform Backend Development (Billing)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "064570b0-dc0e-4be4-8144-02beba9732b8",
+     "valueLabel": "IT"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10003113",
+     "valueLabel": "Product Platform Backend Development (Billing)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000160850294",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000160536249",
+   "name": "Abuse Operations Specialist (Tbilisi)",
+   "uuid": "beda4e0f-3d56-4e64-959c-5eb8918a050e",
+   "jobAdId": "523c8139-85ae-46d1-bc74-a2e010d06d10",
+   "defaultJobAd": true,
+   "refNumber": "REF560Z",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-09T05:44:53.543Z",
+   "location": {
+    "city": ".",
+    "country": "ge",
+    "address": ",",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "., , Georgia"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10003062",
+    "label": "Technical Support"
+   },
+   "function": {
+    "id": "customer_service",
+    "label": "Customer Service"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "entry_level",
+    "label": "Entry Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "da12fae5-c459-4ccf-898c-05c536e68550",
+     "valueLabel": "Engineering"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ge",
+     "valueLabel": "Georgia"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10003062",
+     "valueLabel": "Technical Support"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000160536249",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000159122477",
+   "name": "Senior Infrastructure Project Manager",
+   "uuid": "6a229329-a477-4e7d-ba8e-f6944a6102e7",
+   "jobAdId": "244794d9-6b9a-407f-a442-d3b5e7458d5b",
+   "defaultJobAd": true,
+   "refNumber": "REF574Y",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-02T12:30:48.449Z",
+   "location": {
+    "city": "Poland, Serbia, Cyprus",
+    "country": "ge",
+    "address": ",",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Serbia, Cyprus, , Georgia"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10004099",
+    "label": "Infrastructure Project Management"
+   },
+   "function": {
+    "id": "project_management",
+    "label": "Project Management"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "b1150fe3-6a68-41d2-870f-45c641b9daaf",
+     "valueLabel": "Infrastructure"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ge",
+     "valueLabel": "Georgia"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10004099",
+     "valueLabel": "Infrastructure Project Management"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000159122477",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000159106189",
+   "name": "Technical Support Engineer (Edge Cloud)",
+   "uuid": "4946bea7-f6c4-48d3-9dcc-bcb1a824c03a",
+   "jobAdId": "b9e62677-a050-4495-afe1-9877959c977d",
+   "defaultJobAd": true,
+   "refNumber": "REF572S",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-11-02T10:50:36.724Z",
+   "location": {
+    "city": ",",
+    "country": "pl",
+    "address": ",",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": ",, , Poland"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10003062",
+    "label": "Technical Support"
+   },
+   "function": {
+    "id": "customer_service",
+    "label": "Customer Service"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "entry_level",
+    "label": "Entry Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "da12fae5-c459-4ccf-898c-05c536e68550",
+     "valueLabel": "Engineering"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "pl",
+     "valueLabel": "Poland"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10003062",
+     "valueLabel": "Technical Support"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000159106189",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000156023617",
+   "name": "DevOps/SRE Engineer (AI Inference)",
+   "uuid": "56875d55-3193-45d8-9b5f-ce2a7f0c80ee",
+   "jobAdId": "332063a1-989a-4250-9508-8ac4910b3d30",
+   "defaultJobAd": true,
+   "refNumber": "REF567I",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-10-16T14:50:30.289Z",
+   "location": {
+    "city": "Serbia",
+    "region": "Georgia",
+    "country": "cy",
+    "address": "Poland",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Serbia, Georgia, Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10004932",
+    "label": "Edge Cloud Operations (AI)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10004932",
+     "valueLabel": "Edge Cloud Operations (AI)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000156023617",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000155243209",
+   "name": "Global Data Center Capacity Manager",
+   "uuid": "748ac772-8485-435e-97c6-dc08dea7914b",
+   "jobAdId": "3c115d05-6cc8-448c-b299-48d3b6b0900e",
+   "defaultJobAd": true,
+   "refNumber": "REF565M",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-10-13T12:16:22.463Z",
+   "location": {
+    "city": "Poland, Serbia, Georgia",
+    "country": "cy",
+    "address": ".",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Serbia, Georgia, , Cyprus"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10557568",
+    "label": "Procurement"
+   },
+   "function": {
+    "id": "supply_chain",
+    "label": "Supply Chain"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "b1150fe3-6a68-41d2-870f-45c641b9daaf",
+     "valueLabel": "Infrastructure"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "cy",
+     "valueLabel": "Cyprus"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10557568",
+     "valueLabel": "Procurement"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000155243209",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000150342159",
+   "name": "Software Golang Engineer (Kubernetes)",
+   "uuid": "ec9af52c-8146-403f-bd92-e4b560e8a8c9",
+   "jobAdId": "50c4f018-7ccd-4d97-8ede-78d67a8511cd",
+   "defaultJobAd": true,
+   "refNumber": "REF455L",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-09-18T11:03:53.335Z",
+   "location": {
+    "city": "Poland",
+    "region": "Serbia",
+    "country": "ge",
+    "address": "Cyprus",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Poland, Serbia, Georgia"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10559931",
+    "label": "Dev Team K (k8s products)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ge",
+     "valueLabel": "Georgia"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10559931",
+     "valueLabel": "Dev Team K (k8s products)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000150342159",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  },
+  {
+   "id": "744000144704479",
+   "name": "Software Python Engineer (GPU Cloud)",
+   "uuid": "a3fba96a-bc8a-4a4d-8ff8-194070a916f7",
+   "jobAdId": "b19d8661-b348-46f1-a531-033f9c670a35",
+   "defaultJobAd": true,
+   "refNumber": "REF539M",
+   "company": {
+    "identifier": "Gcore",
+    "name": "Gcore"
+   },
+   "releasedDate": "2026-08-21T07:47:07.292Z",
+   "location": {
+    "city": "Germany",
+    "country": "ge",
+    "address": "., Poland, Serbia, Cyprus",
+    "remote": true,
+    "hybrid": false,
+    "fullLocation": "Germany, , Georgia"
+   },
+   "industry": {
+    "id": "it_and_services",
+    "label": "Information Technology And Services"
+   },
+   "department": {
+    "id": "10559251",
+    "label": "Dev Team C (Instances)"
+   },
+   "function": {
+    "id": "engineering",
+    "label": "Engineering"
+   },
+   "typeOfEmployment": {
+    "id": "permanent",
+    "label": "Full-time"
+   },
+   "experienceLevel": {
+    "id": "mid_senior_level",
+    "label": "Mid-Senior Level"
+   },
+   "customField": [
+    {
+     "fieldId": "662f59f501ad0f17dd580ca6",
+     "fieldLabel": "Occupation",
+     "valueId": "808e01b4-3616-4860-a1d2-4b5c27241255",
+     "valueLabel": "Full time"
+    },
+    {
+     "fieldId": "662f5cc32a084710da72803c",
+     "fieldLabel": "Work format",
+     "valueId": "136ed262-d868-4a62-93ea-34ef54a4cc0e",
+     "valueLabel": "Remote"
+    },
+    {
+     "fieldId": "6630ad0a54ecc72e351de211",
+     "fieldLabel": "Org Unit",
+     "valueId": "2a894aad-a478-428a-8985-4adfba7ddd0d",
+     "valueLabel": "Edge Cloud & AI"
+    },
+    {
+     "fieldId": "COUNTRY",
+     "fieldLabel": "Country/Region",
+     "valueId": "ge",
+     "valueLabel": "Georgia"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e8",
+     "fieldLabel": "Department",
+     "valueId": "10559251",
+     "valueLabel": "Dev Team C (Instances)"
+    },
+    {
+     "fieldId": "65b3651908af8f0c5037d3e7",
+     "fieldLabel": "Brands",
+     "valueId": "default",
+     "valueLabel": "Gcore"
+    }
+   ],
+   "visibility": "PUBLIC",
+   "ref": "https://api.smartrecruiters.com/v1/companies/gcore/postings/744000144704479",
+   "language": {
+    "code": "en",
+    "label": "English",
+    "labelNative": "English (US)"
+   }
+  }
+ ]
+}

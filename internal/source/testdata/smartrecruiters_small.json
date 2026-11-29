@@ -1,0 +1,53 @@
+{
+ "offset": 0,
+ "limit": 100,
+ "totalFound": 5,
+ "content": [
+  {
+   "id": "1001",
+   "name": "  GPU Platform Engineer  ",
+   "company": {"identifier": "AcmeCorp", "name": "Acme"},
+   "releasedDate": "2026-11-27T14:49:33.288Z",
+   "location": {"city": "Prague", "country": "cz", "remote": true, "hybrid": false, "fullLocation": "Prague, Prague, Czechia"},
+   "department": {"id": "d1", "label": " Platform "},
+   "function": {"id": "engineering", "label": "Engineering"},
+   "typeOfEmployment": {"id": "permanent", "label": "Full-time"},
+   "visibility": "PUBLIC"
+  },
+  {
+   "id": "1002",
+   "name": "Site Reliability Engineer",
+   "company": {"identifier": "", "name": "Acme"},
+   "releasedDate": "yesterday",
+   "location": {"city": ".", "country": "cy", "remote": false, "hybrid": true, "fullLocation": "., , Cyprus"},
+   "department": {"id": "d2", "label": "Engineering"},
+   "function": {"id": "engineering", "label": "Engineering"},
+   "visibility": "INTERNAL"
+  },
+  {
+   "id": "1003",
+   "name": "Operations Lead",
+   "company": {"identifier": "AcmeCorp", "name": "Acme"},
+   "location": {"city": "Berlin", "region": "", "country": "de", "remote": true, "hybrid": true, "fullLocation": ""},
+   "department": {"id": "d3", "label": ""},
+   "function": {"id": "operations", "label": "Operations"},
+   "typeOfEmployment": {"id": "contract", "label": "Contract"},
+   "visibility": "PUBLIC"
+  },
+  {
+   "id": "1004",
+   "name": "Remote Support Engineer",
+   "company": {"identifier": "AcmeCorp", "name": "Acme"},
+   "releasedDate": "2026-11-20T08:00:00.000Z",
+   "location": {"remote": true},
+   "visibility": "PUBLIC"
+  },
+  {
+   "id": "1005",
+   "name": "Data Center Technician",
+   "company": {"identifier": "AcmeCorp", "name": "Acme"},
+   "location": {"country": "se", "remote": true, "hybrid": true, "fullLocation": "Europe, Remote Hub"},
+   "visibility": "PUBLIC"
+  }
+ ]
+}

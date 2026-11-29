@@ -93,9 +93,7 @@ Which companies need which client is in the private
      only for new jobs. Expect strict rate limits (429 →
      `ErrRateLimited`).
    - Good core-code exercise (paging, request budget, filters).
-2. **SmartRecruiters**: documented public API,
-   `GET https://api.smartrecruiters.com/v1/companies/{id}/postings`.
-   Shaped like Greenhouse; common in Europe.
+2. **SmartRecruiters**: done (#8), public postings API, one detail request per job.
 3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
 4. **JSON-LD**: a generic parser for career sites that embed a
    schema.org `JobPosting` block in each job page (for Google Jobs).

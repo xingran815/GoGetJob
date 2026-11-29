@@ -1,0 +1,14 @@
+{
+ "id": "1001",
+ "name": "GPU Platform Engineer",
+ "jobAd": {
+  "sections": {
+   "additionalInformation": {"title": "Perks", "text": "<div>30 days off<br>Remote days</div><p>Fish &amp;amp; chips</p>"},
+   "qualifications": {"title": "You bring", "text": ""},
+   "jobDescription": {"title": "The role", "text": "<p>Keep things running</p><ul><li>Tune &lt;1ms paths</li><li>Plan capacity</li></ul>"},
+   "companyDescription": {"title": " About us ", "text": "<p>We run GPU clusters &amp; more.</p>"}
+  }
+ },
+ "postingUrl": "https://jobs.example.test/AcmeCorp/1001",
+ "applyUrl": "https://jobs.example.test/AcmeCorp/1001?oga=true"
+}
