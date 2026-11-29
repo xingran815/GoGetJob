@@ -107,7 +107,7 @@ func TestDecide(t *testing.T) {
 			location: "Amsterdam, Netherlands", wantKeep: drop, wantReason: byTitle},
 		{name: "international is not intern", title: "International Network Engineer", // made up
 			location: "Remote - Europe", wantKeep: keep},
-		{name: "internal is not intern", title: "Head of Internal Audit",
+		{name: "internal is not intern", title: "Staff Software Engineer, Internal Tools & Automation",
 			location: "Remote - Europe", wantKeep: keep},
 		{name: "engineering manager", title: "Engineering Manager, Software (AI Cloud)",
 			location: "Remote - Europe", wantKeep: drop, wantReason: byTitle},

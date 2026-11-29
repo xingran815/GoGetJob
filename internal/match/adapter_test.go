@@ -10,7 +10,6 @@ package match
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 )
 
@@ -28,13 +27,19 @@ type testWords struct {
 
 // callDecide runs your decide function on one job with the word lists w.
 func callDecide(c decideCase, w testWords) (keep bool, reason string) {
-	_, _ = c, w
-	return false, "not implemented"
+	j := Job{
+		Title:          c.title,
+		Location:       c.location,
+		Offices:        c.offices,
+		EmploymentType: c.employmentType,
+	}
+	// Same field names, types and order: Go allows the conversion
+	// (struct tags are ignored for it).
+	return decide(j, Config(w))
 }
 
 // callStage runs your pre-filter stage once on db, with the word lists w
 // and now as the run's clock (written to state_changed_at, UTC RFC 3339).
 func callStage(ctx context.Context, db *sql.DB, w testWords, now time.Time) error {
-	_, _, _, _ = ctx, db, w, now
-	return errors.New("not implemented")
+	return RunPrefilter(ctx, db, Config(w), now)
 }

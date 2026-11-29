@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
+	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -21,8 +23,9 @@ import (
 func main() {
 	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
+	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] <migrate|poll|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] <migrate|poll|company|serve>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -48,8 +51,22 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		words, ok, err := loadPrefilter(*prefilterPath)
+		if err != nil {
+			log.Fatal(err) // a broken word list stops the run before any fetch
+		}
+		ctx := context.Background()
 		p := poller.New(db, initSources(maxBodyBytes), cfg)
-		if err := p.Run(context.Background()); err != nil {
+		if err := p.Run(ctx); err != nil {
+			log.Fatal(err)
+		}
+		// Without word lists every job would be kept, so skip the stage:
+		// the jobs wait in state 'new' until the file is there.
+		if !ok {
+			log.Printf("match: prefilter skipped: %s not found", *prefilterPath)
+			break
+		}
+		if err := match.RunPrefilter(ctx, db, words, time.Now()); err != nil {
 			log.Fatal(err)
 		}
 	case "company":
