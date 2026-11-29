@@ -12,11 +12,9 @@ import (
 	"gogetjob/internal/source"
 )
 
-// Defaults for DetailConfig, used when the config file does not set them.
-const (
-	DefaultDetailMaxPerRun      = 50               // detail requests in one run
-	DefaultDetailRequestTimeout = 20 * time.Second // deadline of one detail request
-)
+// DefaultDetailMaxPerRun is the cap of detail requests in one run, used
+// when the config file does not set detail.max_per_run.
+const DefaultDetailMaxPerRun = 50
 
 // maxDetailAttempts is how many failed requests a job gets. After that the
 // stage leaves it 'kept' and counts it as stuck, until its content changes
@@ -55,9 +53,10 @@ type detailCounts struct {
 // A delisted job (delisted_at set) is left alone: nobody can apply to it.
 func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
 	// COALESCE: a NULL detail_fetched_at means "never fetched", read as "".
+	// A NULL content_changed_at (no row has one today) is read as "" too.
 	rows, err := db.QueryContext(ctx, `
 		SELECT j.id, c.ats, c.ats_slug, j.source_job_id, j.url,
-		       a.attempts, j.content_changed_at, COALESCE(j.detail_fetched_at, '')
+		       a.attempts, COALESCE(j.content_changed_at, ''), COALESCE(j.detail_fetched_at, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
 		JOIN companies c ON c.id = j.company_id
@@ -113,8 +112,10 @@ func detailFetcherFor(sources map[string]source.Source, ats string) (fetcher sou
 }
 
 // markDetailed moves the jobs from 'kept' to 'detailed' without touching
-// their descriptions. One transaction: no request happens in between, and
-// one commit is much cheaper than one per job.
+// their descriptions. attempts and error are cleared, like after a
+// successful request: an old failure must not travel on to scoring.
+// One transaction: no request happens in between, and one commit is much
+// cheaper than one per job.
 func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt string) error {
 	if len(jobs) == 0 {
 		return nil
@@ -129,7 +130,7 @@ func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt str
 		// "AND state = stateKept": never overwrite a state set since the load.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE applications
-			SET state = ?, state_changed_at = ?
+			SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
 			WHERE job_id = ? AND state = ?`,
 			stateDetailed, changedAt, job.ID, stateKept); err != nil {
 			return fmt.Errorf("detail: mark job %d detailed: %w", job.ID, err)
@@ -152,7 +153,9 @@ func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt str
 //	request: any other error      → stays 'kept', attempts + 1, error saved, counted failed
 //
 // Every request sent lowers the cap, also a rate-limited one. The loop
-// never stops early at cap 0, so every job is counted.
+// never stops early at cap 0, so every job gets its line. The one job
+// whose request was rate limited is in no counter: it was asked, so it is
+// not waiting, and the ATS refused, so it is neither fetched nor failed.
 func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
 	var counts detailCounts
 	requestsLeft := cfg.MaxPerRun

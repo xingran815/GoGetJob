@@ -120,6 +120,12 @@ so a German title passes the title lists unseen.
 
 ## Smaller items
 
+- **Stuck detail jobs** (#9): after 3 failed detail requests a job stays
+  `kept` and is only tried again when its title or location changes. An
+  ATS that fails for three polls in a row (not a rate limit) leaves its
+  jobs stuck; the sign is `stuck=N` in the `match: detail` log line.
+  Decide: reset `attempts` after a cool-down, or let the refresh (#10) do it.
+
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
   (404) tells which one it is not.
 - **Nightly DB backup** on the VM.

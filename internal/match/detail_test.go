@@ -684,3 +684,93 @@ func TestDetail_NoOpenTransactionDuringRequest(t *testing.T) {
 		t.Errorf("a write during the request failed: %v\nwant it to succeed: the stage must not hold a write transaction across a request", writeErr)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 9. Failures that are not the job's fault, and answers that are no answer
+// ---------------------------------------------------------------------------
+
+// A cancelled run (cron kill, Ctrl-C) says nothing about the jobs: the
+// stage returns the error and no job gets attempts + 1.
+func TestDetail_CancelledRunChangesNoRow(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "ashby", "acme")
+	first := addDetailJob(t, db, company, 1, detailJob{})
+	second := addDetailJob(t, db, company, 2, detailJob{})
+	fake := newFakeDetailSource(t, "ashby")
+	fake.failWith(sourceJobIDOf(1), context.Canceled) // what a client returns when its context ends
+	ctx, cancel := context.WithCancel(context.Background())
+	fake.duringCall = cancel // the run is cancelled while the first request is out
+	captureLog(t)
+	before := []detailRow{getDetailRow(t, db, first), getDetailRow(t, db, second)}
+
+	err := callDetailStage(ctx, db, map[string]testDetailSource{"ashby": {fake, true}}, 10, detailNow)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want it to wrap context.Canceled", err)
+	}
+	if n := fake.requestCount(); n != 1 {
+		t.Errorf("%d requests, want 1 (no request after the cancel)", n)
+	}
+	wantRow(t, "job whose request was cancelled", getDetailRow(t, db, first), before[0])
+	wantRow(t, "job after the cancel", getDetailRow(t, db, second), before[1])
+}
+
+// A request that runs into its own deadline is a failed request of that
+// job; the run goes on to the next job.
+func TestDetail_RequestTimeoutIsAFailureNotAStop(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "ashby", "acme")
+	slow := addDetailJob(t, db, company, 1, detailJob{})
+	next := addDetailJob(t, db, company, 2, detailJob{})
+	fake := newFakeDetailSource(t, "ashby")
+	fake.failWith(sourceJobIDOf(1), context.DeadlineExceeded) // the request's own deadline; the run's context is alive
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"ashby": {fake, true}}, 10, detailNow)
+
+	if got := getDetailRow(t, db, slow); got.State != "kept" || got.Attempts != 1 || !got.Error.Valid {
+		t.Errorf("timed-out job: state %q attempts %d error %v, want kept, 1, an error text", got.State, got.Attempts, got.Error)
+	}
+	if got := getDetailRow(t, db, next); got.State != "detailed" {
+		t.Errorf("next job: state %q, want detailed (the stage must go on)", got.State)
+	}
+}
+
+// An empty description is no detail: saving it would send the job to
+// scoring with nothing to score.
+func TestDetail_EmptyDescriptionIsAFailure(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "ashby", "acme")
+	id := addDetailJob(t, db, company, 1, detailJob{description: str("Old text.")})
+	fake := newFakeDetailSource(t, "ashby")
+	fake.answerWith(sourceJobIDOf(1), " \n\t ")
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"ashby": {fake, true}}, 10, detailNow)
+
+	got := getDetailRow(t, db, id)
+	if !got.Error.Valid || got.Error.String == "" {
+		t.Errorf("error = %v, want a non-empty text", got.Error)
+	}
+	got.Error = sql.NullString{}
+	wantRow(t, "after an empty description", got,
+		detailRow{State: "kept", StateChangedAt: oldTime, Attempts: 1, Description: sql.NullString{String: "Old text.", Valid: true}})
+}
+
+// A job that failed before and now needs no request (its detail is fresh)
+// arrives in 'detailed' without the old failure.
+func TestDetail_ReadyJobDropsItsOldError(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "custom", "acme")
+	id := addDetailJob(t, db, company, 1, detailJob{description: str("Stored text."), attempts: 2})
+	if _, err := db.Exec(`UPDATE applications SET error = 'old failure' WHERE job_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeDetailSource(t, "custom")
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"custom": {fake, false}}, 10, detailNow)
+
+	wantRow(t, "ready job with an old failure", getDetailRow(t, db, id),
+		detailRow{State: "detailed", StateChangedAt: detailNowText, Description: sql.NullString{String: "Stored text.", Valid: true}})
+}

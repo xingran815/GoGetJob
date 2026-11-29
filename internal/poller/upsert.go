@@ -53,11 +53,11 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    location     = excluded.location,
 			    url          = excluded.url,
 			    description  = CASE WHEN excluded.description = ''
-					THEN description
-					ELSE excluded.description END,
-				content_changed_at = CASE WHEN content_hash <> excluded.content_hash
-					THEN excluded.content_changed_at
-					ELSE content_changed_at END,
+			        THEN description
+			        ELSE excluded.description END,
+			    content_changed_at = CASE WHEN content_hash <> excluded.content_hash
+			        THEN excluded.content_changed_at
+			        ELSE content_changed_at END,
 			    content_hash = excluded.content_hash,
 			    last_seen_at = excluded.last_seen_at,
 			    is_listed    = excluded.is_listed,
@@ -95,7 +95,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    attempts         = 0,
 			    error            = NULL,
 			    reason           = NULL
-			WHERE ? AND state IN ('new', 'kept', 'detailed','filtered_out', 'scored')`,
+			WHERE ? AND state IN ('new', 'kept', 'detailed', 'filtered_out', 'scored')`,
 			jobID, now, changed,
 		)
 		if err != nil {

@@ -20,5 +20,6 @@ detail:
   # cap wait for the next run. 0 = no requests.
   # max_per_run: 50
 
-  # Deadline for one detail request. A Go duration with a unit: 20s.
-  # request_timeout: 20s
+  # Deadline for one detail request. A Go duration with a unit: 8s.
+  # Not set: the same as poll.fetch_timeout.
+  # request_timeout: 8s

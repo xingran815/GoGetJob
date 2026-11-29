@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gogetjob/internal/match"
+	"gogetjob/internal/poller"
 )
 
 func TestLoadPollConfig(t *testing.T) {
@@ -89,13 +90,18 @@ func TestLoadDetailConfig(t *testing.T) {
 		wantErr       string // "" means no error
 	}{
 		{name: "missing file: defaults", noFile: true,
-			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: match.DefaultDetailRequestTimeout},
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: poller.DefaultFetchTimeout},
 		{name: "only poll keys: defaults", content: "poll:\n  workers: 5\n",
-			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: match.DefaultDetailRequestTimeout},
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: poller.DefaultFetchTimeout},
+		{name: "no detail timeout: the poll fetch timeout is used", content: "poll:\n  fetch_timeout: 3s\n",
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: 3 * time.Second},
+		{name: "detail timeout wins over the poll fetch timeout",
+			content:       "poll:\n  fetch_timeout: 3s\ndetail:\n  request_timeout: 5s\n",
+			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: 5 * time.Second},
 		{name: "every key set", content: "detail:\n  max_per_run: 7\n  request_timeout: 3s\n",
 			wantMaxPerRun: 7, wantTimeout: 3 * time.Second},
 		{name: "max_per_run 0 means no requests, not the default", content: "detail:\n  max_per_run: 0\n",
-			wantMaxPerRun: 0, wantTimeout: match.DefaultDetailRequestTimeout},
+			wantMaxPerRun: 0, wantTimeout: poller.DefaultFetchTimeout},
 		{name: "negative max_per_run", content: "detail:\n  max_per_run: -1\n", wantErr: "detail.max_per_run"},
 		{name: "bad duration", content: "detail:\n  request_timeout: 20\n", wantErr: "detail.request_timeout"},
 		{name: "zero timeout", content: "detail:\n  request_timeout: 0s\n", wantErr: "detail.request_timeout"},

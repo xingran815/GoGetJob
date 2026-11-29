@@ -106,6 +106,9 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
 //	waiting  no request this run: the cap was used up, or the ATS said slow down
 //	stuck    no request any more: attempts reached maxDetailAttempts
+//
+// Not counted: jobs that needed no request, and the one job per ATS whose
+// request was answered with a rate limit.
 func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time) error {
 	// Load first, write after: the rows are closed before the updates start.
 	jobs, err := loadKeptJobs(ctx, db)

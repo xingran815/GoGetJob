@@ -23,7 +23,7 @@ import (
 //	  max_body_mb: 20
 //	detail:
 //	  max_per_run: 50
-//	  request_timeout: 20s
+//	  request_timeout: 8s
 //
 // Every key is optional.
 type fileConfig struct {
@@ -34,7 +34,7 @@ type fileConfig struct {
 	} `yaml:"poll"`
 	Detail struct {
 		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
-		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "20s"
+		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
 	} `yaml:"detail"`
 }
 
@@ -86,8 +86,12 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 }
 
 // loadDetailConfig reads the detail stage settings from the YAML file at
-// path. A missing file or a missing key gives the default
-// (match.DefaultDetailMaxPerRun, match.DefaultDetailRequestTimeout).
+// path. A missing file or a missing key gives the default:
+//
+//	detail.max_per_run      match.DefaultDetailMaxPerRun
+//	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
+//	                        when that is not set either
+//
 // The caller fills in cfg.Sources.
 func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 	fc, err := readFileConfig(path)
@@ -103,17 +107,23 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 		return cfg, fmt.Errorf("config %s: detail.max_per_run: must not be negative, got %d", path, cfg.MaxPerRun)
 	}
 
-	cfg.RequestTimeout = match.DefaultDetailRequestTimeout
-	if fc.Detail.RequestTimeout != "" {
-		d, err := time.ParseDuration(fc.Detail.RequestTimeout)
+	// One detail request is one HTTP call, like one company's fetch, so it
+	// gets the same deadline unless the file says otherwise.
+	timeoutKey, timeoutText := "detail.request_timeout", fc.Detail.RequestTimeout
+	if timeoutText == "" {
+		timeoutKey, timeoutText = "poll.fetch_timeout", fc.Poll.FetchTimeout
+	}
+	cfg.RequestTimeout = poller.DefaultFetchTimeout
+	if timeoutText != "" {
+		d, err := time.ParseDuration(timeoutText)
 		if err != nil {
-			return cfg, fmt.Errorf("config %s: detail.request_timeout: %w", path, err)
+			return cfg, fmt.Errorf("config %s: %s: %w", path, timeoutKey, err)
 		}
 		cfg.RequestTimeout = d
 	}
 	if cfg.RequestTimeout <= 0 {
 		// 0 would expire every request at once.
-		return cfg, fmt.Errorf("config %s: detail.request_timeout: must be greater than 0, got %s", path, cfg.RequestTimeout)
+		return cfg, fmt.Errorf("config %s: %s: must be greater than 0 for detail requests, got %s", path, timeoutKey, cfg.RequestTimeout)
 	}
 	return cfg, nil
 }

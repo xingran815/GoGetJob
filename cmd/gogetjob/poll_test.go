@@ -412,6 +412,56 @@ func TestRunPoll_FailedPrefilterReturnsItsErrorAndJobsStayNew(t *testing.T) {
 	}
 }
 
+// A failed pre-filter must not stop the detail stage: a job kept by an
+// earlier poll still moves on, and the run still reports the pre-filter's
+// error.
+func TestRunPoll_FailedPrefilterStillRunsTheDetailStage(t *testing.T) {
+	db := newTestDB(t)
+	exampleCo := addCompany(t, db, "exampleco")
+	fake := newFakeSource()
+	fake.setJobs("exampleco", keptJob)
+	captureLog(t)
+	missingPath := filepath.Join(t.TempDir(), "none.yaml")
+
+	// Poll 1 saves the job. Then act as if an earlier poll had kept it, and
+	// add a second job that is still new, so the pre-filter has work to do.
+	if err := runPoll(context.Background(), db, newTestPoller(db, fake), missingPath, testDetailConfig(fake)); err != nil {
+		t.Fatalf("first runPoll: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE applications SET state = ?`, stateKept); err != nil {
+		t.Fatal(err)
+	}
+	fake.setJobs("exampleco", keptJob, droppedJob)
+
+	// Only the pre-filter's writes are refused: it is the one stage that
+	// writes 'filtered_out'. The detail stage writes 'detailed'.
+	const refused = "test: pre-filter write refused"
+	if _, err := db.Exec(`
+		CREATE TRIGGER fail_prefilter_write BEFORE UPDATE ON applications
+		WHEN NEW.state = 'filtered_out'
+		BEGIN SELECT RAISE(ABORT, '` + refused + `'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The clock is 30 minutes later, so the kept job does not look changed
+	// (see TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists).
+	laterPoller := poller.New(db, map[string]source.Source{fakeATS: fake}, poller.Config{
+		Workers: 2, FetchTimeout: time.Second,
+		Now: func() time.Time { return time.Now().Add(30 * time.Minute) },
+	})
+	err := runPoll(context.Background(), db, laterPoller, writeWordLists(t, wordLists), testDetailConfig(fake))
+
+	if err == nil || !strings.Contains(err.Error(), refused) {
+		t.Errorf("err = %v, want the pre-filter's error %q", err, refused)
+	}
+	if row := getStage(t, db, exampleCo, droppedJob.SourceJobID); row.State != stateNew {
+		t.Errorf("new job: state = %q, want %q (pre-filter rolled back)", row.State, stateNew)
+	}
+	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateDetailed {
+		t.Errorf("kept job: state = %q, want %q (the detail stage must still run)", row.State, stateDetailed)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 6. The detail stage runs even when the pre-filter is skipped
 // ---------------------------------------------------------------------------
