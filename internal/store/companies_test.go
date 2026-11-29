@@ -79,6 +79,14 @@ func TestAddCompany_Personio(t *testing.T) {
 	}
 }
 
+// smartrecruiters is a known ATS too (migration 005 already allows it).
+func TestAddCompany_SmartRecruiters(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := AddCompany(context.Background(), db, "Acme", "smartrecruiters", "acme"); err != nil {
+		t.Fatalf("AddCompany smartrecruiters: %v", err)
+	}
+}
+
 func TestListCompanies_Empty(t *testing.T) {
 	db := openTestDB(t)
 	got, err := ListCompanies(context.Background(), db)
