@@ -54,7 +54,8 @@ go vet ./...                     # likely bugs
 staticcheck ./...                # bugs + style; all checks via staticcheck.conf
 go test ./...                    # all tests
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
-go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever
+go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday
+                                                        # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
 go run ./cmd/gogetjob company list
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```

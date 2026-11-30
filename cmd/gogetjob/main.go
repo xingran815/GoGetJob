@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	"gogetjob/internal/poller"
@@ -53,14 +54,10 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		workdayLocationKeep, err := loadWorkdayLocationKeep(*prefilterPath)
+		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath)
 		if err != nil {
 			log.Fatal(err)
 		}
-		if len(workdayLocationKeep) == 0 {
-			log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", *prefilterPath)
-		}
-		sources := initSources(maxBodyBytes, workdayLocationKeep)
 		detailCfg.Sources = sources // the detail stage asks the same clients
 		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
@@ -68,7 +65,9 @@ func main() {
 			log.Fatal(err)
 		}
 	case "company":
-		if err := runCompany(context.Background(), db, flag.Args()[1:]); err != nil {
+		// The clients only check the slug here; they send no request.
+		sources := initSources(nil, 0, nil)
+		if err := runCompany(context.Background(), db, sources, flag.Args()[1:]); err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
@@ -80,17 +79,34 @@ func main() {
 	}
 }
 
-// initSources builds one client per ATS. maxBodyBytes <= 0 means
+// initPollSources builds the clients for a poll: the Workday client gets
+// the location.keep words of the pre-filter file at prefilterPath, so it
+// fetches only jobs in those countries. httpClient and maxBodyBytes are
+// passed on to initSources.
+func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath string) (map[string]source.Source, error) {
+	workdayLocationKeep, err := loadWorkdayLocationKeep(prefilterPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(workdayLocationKeep) == 0 {
+		log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", prefilterPath)
+	}
+	return initSources(httpClient, maxBodyBytes, workdayLocationKeep), nil
+}
+
+// initSources builds one client per ATS. All of them send their requests
+// with httpClient; nil means each client's own default (tests pass one
+// that leads to a fake server). maxBodyBytes <= 0 means
 // source.DefaultMaxBodyBytes. workdayLocationKeep are the pre-filter's
 // location.keep words: the Workday client fetches only jobs in a country
 // named by one of them (empty = whole boards).
-func initSources(maxBodyBytes int64, workdayLocationKeep []string) map[string]source.Source {
-	gh := source.NewGreenhouse(nil, maxBodyBytes)
-	ab := source.NewAshby(nil, maxBodyBytes)
-	lv := source.NewLever(nil, maxBodyBytes)
-	pe := source.NewPersonio(nil, maxBodyBytes)
-	sr := source.NewSmartRecruiters(nil, maxBodyBytes)
-	wd := source.NewWorkday(nil, maxBodyBytes, workdayLocationKeep)
+func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKeep []string) map[string]source.Source {
+	gh := source.NewGreenhouse(httpClient, maxBodyBytes)
+	ab := source.NewAshby(httpClient, maxBodyBytes)
+	lv := source.NewLever(httpClient, maxBodyBytes)
+	pe := source.NewPersonio(httpClient, maxBodyBytes)
+	sr := source.NewSmartRecruiters(httpClient, maxBodyBytes)
+	wd := source.NewWorkday(httpClient, maxBodyBytes, workdayLocationKeep)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
 		ab.Name(): ab,

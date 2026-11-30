@@ -18,6 +18,10 @@ import (
 // offices are stored as JSON arrays, posted_at and employment_type as the
 // ATS sends them (employment_type NULL when unknown).
 //
+// An empty posted_at from the source never overwrites a stored date: a
+// board that stops telling the date ("Posted 30+ Days Ago") keeps the date
+// we saw earlier. A job first seen without a date is stored without one.
+//
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
 // how many changed, for the run summary.
@@ -63,7 +67,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    is_listed    = excluded.is_listed,
 			    departments  = excluded.departments,
 			    offices      = excluded.offices,
-			    posted_at    = excluded.posted_at,
+			    posted_at    = CASE WHEN excluded.posted_at = ''
+			        THEN posted_at
+			        ELSE excluded.posted_at END,
 			    employment_type = excluded.employment_type,
 			    delisted_at  = NULL
 			RETURNING id, first_seen_at, content_changed_at`

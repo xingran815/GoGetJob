@@ -41,6 +41,16 @@ type DetailFetcher interface {
 	FetchDetail(ctx context.Context, slug string, ref JobRef) (Detail, error)
 }
 
+// SlugChecker is an optional extra of a Source: an ATS whose slug has a
+// fixed form checks it. `company add` asks it before it stores a company,
+// so a mistyped slug is refused at once and not at the next poll. A Source
+// without it takes any slug.
+type SlugChecker interface {
+	// CheckSlug returns nil when slug has the form this source needs. It
+	// looks at the text only and sends no request.
+	CheckSlug(slug string) error
+}
+
 // SlowSource is an optional extra of a Source: an ATS whose board needs
 // many requests names its own deadline for one Fetch. The poller uses it
 // instead of the poll's fetch timeout. A Source without it is fast enough.

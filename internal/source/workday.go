@@ -193,6 +193,14 @@ func (w *Workday) FetchTimeout() time.Duration {
 	return workdayFetchTimeout
 }
 
+// CheckSlug reports whether slug has the three parts "tenant/wdN/site",
+// like "acme/wd1/AcmeCareers". It sends no request: a well-formed slug of
+// a board that does not exist still passes.
+func (w *Workday) CheckSlug(slug string) error {
+	_, err := parseWorkdaySlug(slug)
+	return err
+}
+
 // Fetch returns the jobs of the board named slug ("tenant/wdN/site") that
 // are in a wanted country, with an empty Description (see the header
 // comment). Like the other sources, any failure returns a nil slice and an
@@ -292,7 +300,7 @@ func parseWorkdaySlug(slug string) (workdayBoard, error) {
 	}
 	for _, part := range parts {
 		if !workdaySlugPart.MatchString(part) {
-			return workdayBoard{}, fmt.Errorf("slug part %q is empty or has a character other than letters, digits, - and _", part)
+			return workdayBoard{}, fmt.Errorf("slug part %q is empty or has a character other than letters, digits, - and _ (form: tenant/wdN/site)", part)
 		}
 	}
 	return workdayBoard{tenant: parts[0], dataCenter: parts[1], site: parts[2]}, nil

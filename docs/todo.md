@@ -90,11 +90,11 @@ Which companies need which client is in the private
      is remote.
    - Place, date and employment type are in the detail answer, not in
      the list: needs more fields in `source.Detail`.
-   - `posted_at` becomes empty once Workday says "Posted 30+ Days Ago":
-     the upsert stores what the source sends. Keeping the old date
-     would be a change to the upsert.
-   - `company add` does not check the three-part slug; a wrong one fails
-     at the first poll with a clear message.
+   - A job first seen after Workday says "Posted 30+ Days Ago" has no
+     `posted_at`. (A date we saw earlier is kept: the upsert never
+     overwrites a stored date with an empty one.)
+   - `company add` checks only the form of the slug (three parts), not
+     that the board exists: no request is sent.
 2. **SmartRecruiters**: done (#8), public postings API, one detail request per job.
 3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
 4. **JSON-LD**: a generic parser for career sites that embed a
