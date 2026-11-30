@@ -1,0 +1,34 @@
+{
+  "total": 4,
+  "jobPostings": [
+    {
+      "title": "  Platform Engineer ",
+      "externalPath": "/job/Example-City/Platform-Engineer_JR1001",
+      "locationsText": " Example City ",
+      "postedOn": "Posted Today",
+      "bulletFields": ["JR1001"]
+    },
+    {
+      "title": "Data Engineer",
+      "externalPath": "/job/Some_Place/Senior-Engineer_R-2001-1",
+      "locationsText": "2 Locations",
+      "postedOn": "Posted 9 Days Ago",
+      "bulletFields": ["R-2001-1"]
+    },
+    {
+      "title": "Analyst",
+      "externalPath": "/job/Example-City/JR1003",
+      "locationsText": "",
+      "postedOn": "Posted 30+ Days Ago",
+      "bulletFields": ["JR1003"]
+    },
+    {
+      "title": "Support Engineer",
+      "externalPath": "/job/Sample-Town/Support-Engineer_JR1004",
+      "locationsText": "Sample Town",
+      "postedOn": "Posted Yesterday",
+      "bulletFields": ["JR1004"]
+    }
+  ],
+  "facets": []
+}

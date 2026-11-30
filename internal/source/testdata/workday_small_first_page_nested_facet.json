@@ -1,0 +1,45 @@
+{
+  "total": 2,
+  "jobPostings": [
+    {"title": "Job A", "externalPath": "/job/Example-City/Job-A_JR1001", "locationsText": "Example City", "postedOn": "Posted Today", "bulletFields": ["JR1001"]},
+    {"title": "Job B", "externalPath": "/job/Example-City/Job-B_JR1002", "locationsText": "Example City", "postedOn": "Posted Today", "bulletFields": ["JR1002"]}
+  ],
+  "facets": [
+    {
+      "facetParameter": "timeType",
+      "descriptor": "Time Type",
+      "values": [{"descriptor": "Full time", "id": "id-full-time", "count": 2}]
+    },
+    {
+      "facetParameter": "locationMainGroup",
+      "values": [
+        {
+          "facetParameter": "locationHierarchy2",
+          "descriptor": "Location Type",
+          "values": [
+            {"descriptor": "Office", "id": "id-office", "count": 9},
+            {"descriptor": "Remote", "id": "id-remote", "count": 1}
+          ]
+        },
+        {
+          "facetParameter": "locationHierarchy1",
+          "descriptor": "Locations",
+          "values": [
+            {"descriptor": "Japan", "id": "id-japan", "count": 3},
+            {"descriptor": "Peru", "id": "id-peru", "count": 2},
+            {"descriptor": "Kenya", "id": "id-kenya", "count": 1}
+          ]
+        },
+        {
+          "facetParameter": "locations",
+          "descriptor": "Sites",
+          "values": [
+            {"descriptor": "Japan, Example City", "id": "id-site-1", "count": 2},
+            {"descriptor": "Peru, Sample Town", "id": "id-site-2", "count": 1},
+            {"descriptor": "Kenya, Remote", "id": "id-site-3", "count": 1}
+          ]
+        }
+      ]
+    }
+  ]
+}

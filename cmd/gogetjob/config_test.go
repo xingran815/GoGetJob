@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +141,59 @@ func TestLoadDetailConfig(t *testing.T) {
 func TestLoadDetailConfig_RepoFile(t *testing.T) {
 	if _, err := loadDetailConfig("../../config.yaml"); err != nil {
 		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
+func TestLoadWorkdayLocationKeep(t *testing.T) {
+	write := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "prefilter.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("returns the location keep words in order", func(t *testing.T) {
+		// made up words
+		keep, err := loadWorkdayLocationKeep(write(t, `
+title_drop: [recruiter]
+location:
+  keep: [freedonia, "sylvania", remote]
+  drop: [elbonia]
+`))
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if want := []string{"freedonia", "sylvania", "remote"}; !slices.Equal(keep, want) {
+			t.Errorf("keep = %q, want %q", keep, want)
+		}
+	})
+
+	t.Run("missing file gives no words and no error", func(t *testing.T) {
+		keep, err := loadWorkdayLocationKeep(filepath.Join(t.TempDir(), "none.yaml"))
+		if err != nil || len(keep) != 0 {
+			t.Errorf("keep = %q, err = %v, want no words and nil", keep, err)
+		}
+	})
+
+	t.Run("a file with other lists but no keep words gives no words", func(t *testing.T) {
+		keep, err := loadWorkdayLocationKeep(write(t, "title_drop: [recruiter]\n"))
+		if err != nil || len(keep) != 0 {
+			t.Errorf("keep = %q, err = %v, want no words and nil", keep, err)
+		}
+	})
+
+	for name, content := range map[string]string{
+		"broken YAML":      "location: [unclosed\n",
+		"unknown key":      "title_dropp: [x]\n",
+		"every list empty": "title_drop: []\nlocation:\n  keep: []\n",
+		"empty file":       "",
+	} {
+		t.Run(name+" is an error", func(t *testing.T) {
+			if _, err := loadWorkdayLocationKeep(write(t, content)); err == nil {
+				t.Error("err = nil, want an error (the same as loadPrefilter)")
+			}
+		})
 	}
 }

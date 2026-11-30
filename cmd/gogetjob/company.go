@@ -9,16 +9,20 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
 
 const companyUsage = `usage:
-  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby, personio, smartrecruiters
+  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby, personio, smartrecruiters, workday
+                                                (workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers)
   gogetjob company list`
 
 // runCompany handles `gogetjob company ...` until the web UI manages
-// companies (Phase 3). args are the words after "company".
-func runCompany(ctx context.Context, db *sql.DB, args []string) error {
+// companies (Phase 3). args are the words after "company". sources are the
+// ATS clients: `add` asks the company's client whether the slug is well
+// formed, before anything is stored.
+func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string) error {
 	if len(args) == 0 {
 		return errors.New(companyUsage)
 	}
@@ -29,6 +33,9 @@ func runCompany(ctx context.Context, db *sql.DB, args []string) error {
 			return errors.New(companyUsage)
 		}
 		ats, slug, name := args[1], args[2], strings.Join(args[3:], " ")
+		if err := checkSlug(sources, ats, slug); err != nil {
+			return err
+		}
 		id, err := store.AddCompany(ctx, db, name, ats, slug)
 		if err != nil {
 			return err
@@ -45,6 +52,20 @@ func runCompany(ctx context.Context, db *sql.DB, args []string) error {
 	default:
 		return fmt.Errorf("unknown company command %q\n%s", args[0], companyUsage)
 	}
+}
+
+// checkSlug asks the client of ats whether slug has the form that ATS
+// needs. An ATS with no such rule, or with no client, passes: an unknown
+// ATS is refused by store.AddCompany.
+func checkSlug(sources map[string]source.Source, ats, slug string) error {
+	slugChecker, ok := sources[ats].(source.SlugChecker)
+	if !ok {
+		return nil
+	}
+	if err := slugChecker.CheckSlug(slug); err != nil {
+		return fmt.Errorf("%s slug %q: %w", ats, slug, err)
+	}
+	return nil
 }
 
 func printCompanies(companies []store.Company) {

@@ -1,0 +1,36 @@
+{
+  "total": 3,
+  "jobPostings": [
+    {"title": "Job A", "externalPath": "/job/Example-City/Job-A_JR1001", "locationsText": "Example City", "postedOn": "Posted Today", "bulletFields": ["JR1001"]},
+    {"title": "Job B", "externalPath": "/job/Example-City/Job-B_JR1002", "locationsText": "Example City", "postedOn": "Posted Today", "bulletFields": ["JR1002"]},
+    {"title": "Job C", "externalPath": "/job/Sample-Town/Job-C_JR1003", "locationsText": "Sample Town", "postedOn": "Posted Today", "bulletFields": ["JR1003"]}
+  ],
+  "facets": [
+    {
+      "facetParameter": "jobFamilyGroup",
+      "descriptor": "Job Category",
+      "values": [
+        {"descriptor": "Engineering", "id": "id-engineering", "count": 2},
+        {"descriptor": "Sales", "id": "id-sales", "count": 1}
+      ]
+    },
+    {
+      "facetParameter": "Country",
+      "descriptor": "Country",
+      "values": [
+        {"descriptor": "Japan", "id": "id-japan", "count": 3},
+        {"descriptor": "Brazil", "id": "id-brazil", "count": 2},
+        {"descriptor": "Canada", "id": "id-canada", "count": 1},
+        {"descriptor": "Kenya", "id": "id-kenya", "count": 1}
+      ]
+    },
+    {
+      "facetParameter": "Location",
+      "descriptor": "Location",
+      "values": [
+        {"descriptor": "Example City", "id": "id-example-city", "count": 2},
+        {"descriptor": "Sample Town", "id": "id-sample-town", "count": 1}
+      ]
+    }
+  ]
+}

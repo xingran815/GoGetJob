@@ -1,7 +1,10 @@
 // Package source fetches job postings from applicant tracking systems (ATS).
 package source
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Job represents a job posting fetched from an applicant tracking system (ATS).
 type Job struct {
@@ -36,6 +39,24 @@ type DetailFetcher interface {
 	// On any failure it returns a zero Detail and an error: ErrNotFound
 	// when the job is gone, ErrRateLimited when the ATS says slow down.
 	FetchDetail(ctx context.Context, slug string, ref JobRef) (Detail, error)
+}
+
+// SlugChecker is an optional extra of a Source: an ATS whose slug has a
+// fixed form checks it. `company add` asks it before it stores a company,
+// so a mistyped slug is refused at once and not at the next poll. A Source
+// without it takes any slug.
+type SlugChecker interface {
+	// CheckSlug returns nil when slug has the form this source needs. It
+	// looks at the text only and sends no request.
+	CheckSlug(slug string) error
+}
+
+// SlowSource is an optional extra of a Source: an ATS whose board needs
+// many requests names its own deadline for one Fetch. The poller uses it
+// instead of the poll's fetch timeout. A Source without it is fast enough.
+type SlowSource interface {
+	// FetchTimeout is the deadline for one Fetch of one board.
+	FetchTimeout() time.Duration
 }
 
 // Source is one ATS's public job board API.

@@ -19,6 +19,8 @@ package poller
 //     counts as changed.
 //   - All of it in the company's transaction: a failed save leaves no rows.
 //   - departments, offices (JSON arrays) and posted_at are stored.
+//   - An empty posted_at from the source never overwrites a stored date; a
+//     new date does; a job first seen without a date is stored without one.
 
 import (
 	"context"
@@ -269,6 +271,50 @@ func TestQueue_StoresJobFields(t *testing.T) {
 	}
 	if e.Valid {
 		t.Errorf("job 2: employment_type = %q, want NULL (unknown)", e.String)
+	}
+}
+
+// A source that stops telling the date (Workday: "Posted 30+ Days Ago")
+// sends an empty posted_at. The stored date stays; a new date replaces it;
+// a job first seen without a date has none.
+func TestQueue_EmptyPostedAtKeepsTheStoredDate(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+
+	postedAt := func(id string) string {
+		t.Helper()
+		var posted sql.NullString
+		if err := db.QueryRow(`SELECT posted_at FROM jobs
+			WHERE company_id = ? AND source_job_id = ?`, acme, id).Scan(&posted); err != nil {
+			t.Fatal(err)
+		}
+		return posted.String
+	}
+	withDate := func(id, date string) source.Job {
+		j := job(id, "Job "+id)
+		j.PostedAt = date
+		return j
+	}
+
+	// Poll 1: job 1 and 3 have a date, job 2 has none.
+	src.set("acme", withDate("1", "2026-11-01T00:00:00Z"), withDate("2", ""), withDate("3", "2026-11-01T00:00:00Z"))
+	run(t, db, src, t1)
+	if got := postedAt("2"); got != "" {
+		t.Errorf("job 2, first seen without a date: posted_at = %q, want empty", got)
+	}
+
+	// Poll 2: job 1 lost its date, job 3 got a new one.
+	src.set("acme", withDate("1", ""), withDate("2", ""), withDate("3", "2026-11-05T00:00:00Z"))
+	run(t, db, src, t2)
+	if got := postedAt("1"); got != "2026-11-01T00:00:00Z" {
+		t.Errorf("job 1, date now empty at the source: posted_at = %q, want the stored 2026-11-01T00:00:00Z", got)
+	}
+	if got := postedAt("2"); got != "" {
+		t.Errorf("job 2, never had a date: posted_at = %q, want empty", got)
+	}
+	if got := postedAt("3"); got != "2026-11-05T00:00:00Z" {
+		t.Errorf("job 3, new date at the source: posted_at = %q, want 2026-11-05T00:00:00Z", got)
 	}
 }
 
