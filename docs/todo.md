@@ -105,10 +105,31 @@ Which companies need which client is in the private
      that the board exists: no request is sent.
 2. **SmartRecruiters**: done (#8), public postings API, one detail request per job.
 3. **Personio**: done (#11), public XML feed on `.jobs.personio.de`, then `.com`.
-4. **JSON-LD**: a generic parser for career sites that embed a
-   schema.org `JobPosting` block in each job page (for Google Jobs).
-   Needs a list of job page URLs first (careers page links or sitemap).
-   One parser covers many custom sites.
+4. **JSON-LD**: done (#23), a generic client for career sites that embed
+   a schema.org `JobPosting` block in each job page (for Google Jobs);
+   slug = the https list URL (sitemap, sitemap index, or a page with an
+   `ItemList`), optional `#filter`. One request per job page, so pages
+   are cached on disk (`jsonld.cache_dir`) and read again after a day,
+   at most 50 per poll; a board appears only when every listed page has
+   been read. Open:
+   - Career pages with plain links and no `ItemList`, gzip sitemaps, and
+     microdata (`itemtype=`) instead of JSON-LD are not read.
+   - `robots.txt` is not read: check it by hand when adding a site.
+   - `validThrough` is not acted on: a job past its date stays until it
+     leaves the list.
+   - Country codes stay as sent (`Lyon, FR`), not turned into names.
+   - A job whose page URL changes (a title edit on some sites) is
+     delisted and comes back as a new job.
+   - A changed description is seen up to a day late.
+   - A job that really left the site but is still in the list stays for
+     3 refreshes: a stored job is dropped only after 3 "no job here"
+     answers in a row, one per poll (after a miss the page is read again
+     on the next poll), so one bad answer never delists it.
+   - A board whose list becomes empty fails for 24 h (`refresh_after`);
+     only a list that stayed empty that long is believed (all its jobs
+     are then delisted).
+   - A new big board fails its first polls (1,184 pages = 24 polls = 12
+     hours), then appears whole.
 
 Seen but not worth a client yet (one small company each): Gem (shaped
 like Greenhouse; cheap if needed), SAP SuccessFactors, rexx, Rippling,

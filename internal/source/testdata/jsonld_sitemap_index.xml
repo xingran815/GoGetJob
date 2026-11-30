@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written sitemap index with two children (like site C). -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://jobs.example.com/sitemap-jobs-1.xml</loc><lastmod>2026-11-30</lastmod></sitemap>
+  <sitemap><loc>https://jobs.example.com/sitemap-jobs-2.xml</loc></sitemap>
+</sitemapindex>

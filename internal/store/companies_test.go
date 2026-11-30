@@ -61,8 +61,9 @@ func TestAddCompany_Duplicate(t *testing.T) {
 
 func TestAddCompany_UnknownATS(t *testing.T) {
 	db := openTestDB(t)
-	// "custom" and "jsonld" are allowed by the schema but have no source yet.
-	for _, ats := range []string{"jsonld", "custom"} {
+	// "custom" is allowed by the schema but has no source yet; "lever2" is
+	// not allowed at all.
+	for _, ats := range []string{"custom", "lever2"} {
 		_, err := AddCompany(context.Background(), db, "X", ats, "x")
 		if !errors.Is(err, ErrUnknownATS) {
 			t.Errorf("AddCompany with ats %q err = %v, want ErrUnknownATS", ats, err)
@@ -70,7 +71,7 @@ func TestAddCompany_UnknownATS(t *testing.T) {
 	}
 }
 
-// personio is a known ATS now; jsonld has a schema value (005) but no source
+// personio is a known ATS now; custom has a schema value (005) but no source
 // yet, so AddCompany still refuses it (see TestAddCompany_UnknownATS).
 func TestAddCompany_Personio(t *testing.T) {
 	db := openTestDB(t)
@@ -104,5 +105,14 @@ func TestAddCompany_Workday(t *testing.T) {
 	db := openTestDB(t)
 	if _, err := AddCompany(context.Background(), db, "Acme", "workday", "acme/wd1/AcmeCareers"); err != nil {
 		t.Fatalf("AddCompany workday: %v", err)
+	}
+}
+
+// jsonld is known too (migration 005 already allows it). Its slug is the
+// list URL of a career site, with an optional "#filter".
+func TestAddCompany_JSONLD(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := AddCompany(context.Background(), db, "Example Compute", "jsonld", "https://jobs.example.com/sitemap.xml#/job/"); err != nil {
+		t.Fatalf("AddCompany jsonld: %v", err)
 	}
 }

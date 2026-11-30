@@ -54,7 +54,11 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath)
+		jsonLDCfg, err := loadJSONLDConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath, jsonLDCfg)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -66,7 +70,7 @@ func main() {
 		}
 	case "company":
 		// The clients only check the slug here; they send no request.
-		sources := initSources(nil, 0, nil)
+		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
 		if err := runCompany(context.Background(), db, sources, flag.Args()[1:]); err != nil {
 			log.Fatal(err)
 		}
@@ -81,9 +85,9 @@ func main() {
 
 // initPollSources builds the clients for a poll: the Workday client gets
 // the location.keep words of the pre-filter file at prefilterPath, so it
-// fetches only jobs in those countries. httpClient and maxBodyBytes are
-// passed on to initSources.
-func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath string) (map[string]source.Source, error) {
+// fetches only jobs in those countries. httpClient, maxBodyBytes and
+// jsonLDCfg are passed on to initSources.
+func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath string, jsonLDCfg source.JSONLDConfig) (map[string]source.Source, error) {
 	workdayLocationKeep, err := loadWorkdayLocationKeep(prefilterPath)
 	if err != nil {
 		return nil, err
@@ -91,7 +95,7 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 	if len(workdayLocationKeep) == 0 {
 		log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", prefilterPath)
 	}
-	return initSources(httpClient, maxBodyBytes, workdayLocationKeep), nil
+	return initSources(httpClient, maxBodyBytes, workdayLocationKeep, jsonLDCfg), nil
 }
 
 // initSources builds one client per ATS. All of them send their requests
@@ -99,14 +103,17 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 // that leads to a fake server). maxBodyBytes <= 0 means
 // source.DefaultMaxBodyBytes. workdayLocationKeep are the pre-filter's
 // location.keep words: the Workday client fetches only jobs in a country
-// named by one of them (empty = whole boards).
-func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKeep []string) map[string]source.Source {
+// named by one of them (empty = whole boards). jsonLDCfg holds the page
+// cache settings of the JSON-LD client; `company` passes the zero value,
+// because it only checks slugs.
+func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKeep []string, jsonLDCfg source.JSONLDConfig) map[string]source.Source {
 	gh := source.NewGreenhouse(httpClient, maxBodyBytes)
 	ab := source.NewAshby(httpClient, maxBodyBytes)
 	lv := source.NewLever(httpClient, maxBodyBytes)
 	pe := source.NewPersonio(httpClient, maxBodyBytes)
 	sr := source.NewSmartRecruiters(httpClient, maxBodyBytes)
 	wd := source.NewWorkday(httpClient, maxBodyBytes, workdayLocationKeep)
+	jl := source.NewJSONLD(httpClient, maxBodyBytes, jsonLDCfg)
 	mapSources := map[string]source.Source{
 		gh.Name(): gh,
 		ab.Name(): ab,
@@ -114,6 +121,7 @@ func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKee
 		pe.Name(): pe,
 		sr.Name(): sr,
 		wd.Name(): wd,
+		jl.Name(): jl,
 	}
 	return mapSources
 }

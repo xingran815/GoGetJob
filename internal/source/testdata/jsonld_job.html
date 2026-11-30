@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GPU Cluster Engineer - Example Compute</title>
+<!-- Another block first: the client must find the JobPosting among them. -->
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Careers", "item": "https://jobs.example.com/careers"}]}</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": ["JobPosting"],
+  "url": "https://jobs.example.com/somewhere-else",
+  "title": "  GPU Cluster Engineer  ",
+  "name": "Not the title",
+  "description": "<p>Build GPU clusters &amp; more.</p><ul><li>Run NCCL tests</li><li>Tune InfiniBand</li></ul>",
+  "datePosted": "2026-11-20T10:00:00+02:00",
+  "employmentType": ["FULL_TIME", "CONTRACTOR"],
+  "occupationalCategory": "Infrastructure",
+  "jobLocationType": "TELECOMMUTE",
+  "jobLocation": [
+    {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Leipzig", "addressRegion": "Saxony", "addressCountry": {"@type": "Country", "name": "Germany"}}},
+    {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Utrecht", "addressRegion": "", "addressCountry": "NL"}},
+    {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Leipzig", "addressRegion": "Saxony", "addressCountry": {"@type": "Country", "name": "Germany"}}},
+    "Lyon, France"
+  ]
+}
+</script>
+<!-- A second JobPosting: only the first one of a page is used. -->
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "JobPosting", "title": "Second posting, not used"}</script>
+</head>
+<body><h1>GPU Cluster Engineer</h1></body>
+</html>

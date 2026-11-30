@@ -1,0 +1,54 @@
+{
+ "@context": "https://schema.org",
+ "@type": "JobPosting",
+ "@id": "https://jobs.example.com/careers/senior-fabric-engineer#job",
+ "url": "https://jobs.example.com/careers/senior-fabric-engineer",
+ "title": "Senior Fabric Engineer, GPU Networks",
+ "description": "<h2>About Example Compute</h2>\n<p>Example Compute runs GPU clusters in Europe.</p>\n<h2>You will</h2>\n<ul><li>design cluster fabrics</li><li>run them in production.</li></ul>\n<h2>You bring</h2>\n<ul><li>InfiniBand and Ethernet experience</li></ul>",
+ "datePosted": "2026-10-08T04:30:00.000Z",
+ "employmentType": "FULL_TIME",
+ "occupationalCategory": "Compute Platform",
+ "industry": "AI infrastructure",
+ "directApply": true,
+ "identifier": {
+  "@type": "PropertyValue",
+  "name": "Example Compute",
+  "value": "board-batch-20261008-03"
+ },
+ "hiringOrganization": {
+  "@type": "Organization",
+  "@id": "https://jobs.example.com/#organization",
+  "name": "Example Compute",
+  "sameAs": "https://jobs.example.com/",
+  "logo": "https://jobs.example.com/brand/logo-512.png"
+ },
+ "jobLocation": [
+  {
+   "@type": "Place",
+   "address": {
+    "@type": "PostalAddress",
+    "addressLocality": "Lyon",
+    "addressRegion": "Auvergne-Rhône-Alpes",
+    "addressCountry": "FR"
+   }
+  },
+  {
+   "@type": "Place",
+   "address": {
+    "@type": "PostalAddress",
+    "addressLocality": "Leipzig",
+    "addressRegion": "Saxony",
+    "addressCountry": "DE"
+   }
+  },
+  {
+   "@type": "Place",
+   "address": {
+    "@type": "PostalAddress",
+    "addressLocality": "Utrecht",
+    "addressRegion": "Province of Utrecht",
+    "addressCountry": "NL"
+   }
+  }
+ ]
+}

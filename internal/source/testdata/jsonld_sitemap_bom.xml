@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written urlset. "https://jobs.example.com" is replaced by the test
+     server's URL. /about is not a job page: a "#/job/" filter drops it. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://jobs.example.com/job/gpu-cluster-engineer-leipzig</loc><lastmod>2026-11-20</lastmod></url>
+  <url><loc>https://jobs.example.com/about</loc></url>
+  <url><loc>https://jobs.example.com/job/hpc-network-engineer-utrecht</loc></url>
+  <url><loc>https://jobs.example.com/job/ml-platform-engineer-lyon</loc></url>
+</urlset>

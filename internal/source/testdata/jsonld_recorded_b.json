@@ -1,0 +1,41 @@
+{
+ "@context": "http://schema.org",
+ "@type": "JobPosting",
+ "baseSalary": {
+  "@type": "MonetaryAmount",
+  "currency": "",
+  "value": {
+   "@type": "QuantitativeValue",
+   "unitText": ""
+  }
+ },
+ "datePosted": "2026-11-27",
+ "description": "<h2>Job Overview</h2><div><p><span xml:lang='EN-GB' data-contrast='auto'>Join the Example Silicon test team&rsquo;s bench group.</span><span data-ccp-props='{&quot;134233117&quot;:true,&quot;335559740&quot;:240}'>&nbsp;</span></p><p>&nbsp;</p></div><h2>Responsibilities</h2><div><ul style='list-style-type: disc;' role='list'><li role='listitem' aria-setsize='-1' data-leveltext='' data-font='Symbol' data-listid='6' data-list-defn-props='{&quot;335552541&quot;:1,&quot;469769242&quot;:[8226]}' data-aria-posinset='1' data-aria-level='1'><p><span xml:lang='EN-GB' data-contrast='auto'>Run test benches for CPU designs.</span><span data-ccp-props='{&quot;134233117&quot;:true}'>&nbsp;</span></p></li></ul></div>",
+ "employmentType": "Established",
+ "identifier": {
+  "@type": "PropertyValue",
+  "name": "Job ID",
+  "value": "2026-00042"
+ },
+ "title": "Silicon Test Engineer – CPU Bench Specialist",
+ "url": "https://jobs.example.com/job/utrecht/silicon-test-engineer/1234/56789",
+ "workHours": "Example Person",
+ "directApply": false,
+ "hiringOrganization": {
+  "@type": "Organization",
+  "name": "EXAMPLE SILICON"
+ },
+ "jobLocation": [
+  {
+   "@type": "Place",
+   "address": {
+    "@type": "PostalAddress",
+    "addressLocality": "Utrecht",
+    "addressRegion": "",
+    "addressCountry": "Netherlands",
+    "streetAddress": "Utrecht - Example Campus: 1 Example Street  Utrecht,  3500 AA Netherlands",
+    "postalCode": ""
+   }
+  }
+ ]
+}

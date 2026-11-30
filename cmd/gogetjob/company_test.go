@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
 
@@ -38,7 +39,7 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 			db := newTestDB(t)
 			ctx := context.Background()
 
-			err := runCompany(ctx, db, initSources(nil, 0, nil), []string{"add", tt.ats, tt.slug, "Acme"})
+			err := runCompany(ctx, db, initSources(nil, 0, nil, source.JSONLDConfig{}), []string{"add", tt.ats, tt.slug, "Acme"})
 
 			companies, listErr := store.ListCompanies(ctx, db)
 			if listErr != nil {
@@ -55,6 +56,53 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "tenant/wdN/site") {
 				t.Errorf("err = %q, want it to name the form tenant/wdN/site", err)
+			}
+			if len(companies) != 0 {
+				t.Errorf("%d companies stored after a refused slug, want 0", len(companies))
+			}
+		})
+	}
+}
+
+// The jsonld slug is the board's https list URL; `company add` refuses
+// anything else before it stores a company, and sends no request.
+func TestRunCompany_AddChecksTheJSONLDSlug(t *testing.T) {
+	tests := []struct {
+		name       string
+		slug       string
+		wantStored bool
+	}{
+		{"sitemap URL is stored", "https://jobs.example.com/sitemap.xml", true},
+		{"URL with a filter is stored", "https://jobs.example.com/sitemap.xml#/job/", true},
+		{"careers page URL is stored", "https://www.example.com/careers", true},
+		{"http is refused", "http://jobs.example.com/sitemap.xml", false},
+		{"another scheme is refused", "ftp://jobs.example.com/sitemap.xml", false},
+		{"no scheme is refused", "jobs.example.com/sitemap.xml", false},
+		{"no host is refused", "https:///sitemap.xml", false},
+		{"user info is refused", "https://user:secret@jobs.example.com/sitemap.xml", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			ctx := context.Background()
+
+			err := runCompany(ctx, db, initSources(nil, 0, nil, source.JSONLDConfig{}), []string{"add", "jsonld", tt.slug, "Example", "Compute"})
+
+			companies, listErr := store.ListCompanies(ctx, db)
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			if tt.wantStored {
+				if err != nil || len(companies) != 1 {
+					t.Fatalf("err = %v, %d companies stored, want nil and 1", err, len(companies))
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("err = nil, want the slug refused")
+			}
+			if !strings.Contains(err.Error(), "jsonld slug") {
+				t.Errorf("err = %q, want it to name the jsonld slug", err)
 			}
 			if len(companies) != 0 {
 				t.Errorf("%d companies stored after a refused slug, want 0", len(companies))

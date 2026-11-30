@@ -18,10 +18,11 @@ var ErrUnknownATS = errors.New("unknown ats")
 
 // knownATS are the ATSs AddCompany accepts. Each must also be allowed by the
 // CHECK constraint on companies.ats (last rebuilt in
-// migrations/005_more_ats.sql). The schema also allows "custom" and
-// "jsonld", left out until a source for each exists: such a company would
-// fail every poll.
-var knownATS = []string{"greenhouse", "lever", "ashby", "personio", "smartrecruiters", "workday"}
+// migrations/005_more_ats.sql). The schema also allows "custom", left out
+// until a source for it exists: such a company would fail every poll.
+// "jsonld" is not an ATS but a generic reader for career sites that embed
+// schema.org JobPosting blocks.
+var knownATS = []string{"greenhouse", "lever", "ashby", "personio", "smartrecruiters", "workday", "jsonld"}
 
 // Company is one row of the companies table, as shown by `company list`
 // and (later) the web UI.
