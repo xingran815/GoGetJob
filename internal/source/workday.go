@@ -292,6 +292,10 @@ func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Det
 // parts go into a host name and a path, so nothing else is let through.
 var workdaySlugPart = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// workdayDataCenter is the middle slug part: "wd" and a number, as in the
+// host name acme.wd1.myworkdayjobs.com.
+var workdayDataCenter = regexp.MustCompile(`^wd[0-9]+$`)
+
 // parseWorkdaySlug splits "acme/wd1/AcmeCareers" into its three parts.
 func parseWorkdaySlug(slug string) (workdayBoard, error) {
 	parts := strings.Split(slug, "/")
@@ -302,6 +306,9 @@ func parseWorkdaySlug(slug string) (workdayBoard, error) {
 		if !workdaySlugPart.MatchString(part) {
 			return workdayBoard{}, fmt.Errorf("slug part %q is empty or has a character other than letters, digits, - and _ (form: tenant/wdN/site)", part)
 		}
+	}
+	if !workdayDataCenter.MatchString(parts[1]) {
+		return workdayBoard{}, fmt.Errorf("slug part %q is not a Workday data center like wd1 or wd5 (form: tenant/wdN/site)", parts[1])
 	}
 	return workdayBoard{tenant: parts[0], dataCenter: parts[1], site: parts[2]}, nil
 }

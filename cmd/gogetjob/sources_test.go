@@ -121,7 +121,7 @@ func TestInitPollSources_MissingPrefilterFileStillGivesAllClients(t *testing.T) 
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
-	if len(sources) != 6 {
-		t.Errorf("%d clients, want 6", len(sources))
+	if want := len(initSources(nil, 0, nil)); len(sources) != want {
+		t.Errorf("%d clients, want %d (one per ATS)", len(sources), want)
 	}
 }

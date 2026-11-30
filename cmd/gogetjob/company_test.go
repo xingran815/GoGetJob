@@ -28,6 +28,8 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 		{"workday slug with four parts is refused", "workday", "acme/wd1/AcmeCareers/jobs", false},
 		{"workday slug with an empty part is refused", "workday", "acme//AcmeCareers", false},
 		{"workday slug with a dot in a part is refused", "workday", "acme.example/wd1/AcmeCareers", false},
+		{"workday slug with site and data center swapped is refused", "workday", "acme/AcmeCareers/wd1", false},
+		{"workday slug whose middle part is not wdN is refused", "workday", "acme/foo/AcmeCareers", false},
 		// --- ATS with no slug rule ---
 		{"greenhouse takes any slug", "greenhouse", "acme/with/slashes", true},
 	}
