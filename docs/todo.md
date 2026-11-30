@@ -126,6 +126,10 @@ so a German title passes the title lists unseen.
   jobs stuck; the sign is `stuck=N` in the `match: detail` log line.
   Decide: reset `attempts` after a cool-down, or let the refresh (#10) do it.
 
+- **`company check`**: a new command that asks each added company's board
+  whether its slug is correct (one request per company; "not found" = wrong
+  slug). `company add` stays as it is: it checks only the form of the slug
+  and sends no request.
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
   (404) tells which one it is not.
 - **Nightly DB backup** on the VM.
