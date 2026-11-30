@@ -82,12 +82,20 @@ Which companies need which client is in the private
 `profile/companies-todo.md`. Order: most value first.
 
 1. **Workday**: done (#17), internal JSON API of the careers sites; slug
-   `tenant/wdN/site`; only jobs in the wanted countries (server-side
-   filter), one detail request per job. Open:
-   - A board with 2,000 or more jobs inside the wanted countries fails
-     every poll; it would need a second filter (`searchText`, job family).
-   - A job in a country that is not wanted is never seen, also when it
-     is remote.
+   `tenant/wdN/site`; jobs in the wanted countries plus remote jobs of
+   every country (server-side filters, merged by job id), one detail
+   request per job. A query at the 2,000 cap is split by country (#19).
+   Open:
+   - A board without a "Remote" filter value: remote jobs outside the
+     wanted countries stay unseen (one log line per poll says so).
+   - A single country with 2,000 or more jobs (wanted, or remote jobs in
+     one country) fails every poll; it would need a second filter
+     (`searchText`, job family).
+   - Whole-board mode (no `location.keep` words) still fails at the cap.
+   - Time: one board has 5 minutes for all its queries, about a second
+     per page of 20 jobs. More than roughly 5,000 jobs for one board
+     (wanted countries plus remote) runs out of time and fails every
+     poll; nothing is delisted. Measured: 2,567 jobs took 160 s.
    - Place, date and employment type are in the detail answer, not in
      the list: needs more fields in `source.Detail`.
    - A job first seen after Workday says "Posted 30+ Days Ago" has no

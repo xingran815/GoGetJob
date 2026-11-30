@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -30,16 +31,21 @@ import (
 //
 //  1. A page holds at most 20 jobs and takes about a second. A whole board
 //     is slow, and past job 2,000 it cannot be listed at all.
-//  2. The server can filter by country. So Fetch returns only the jobs in
-//     the wanted countries (the pre-filter's location.keep words):
+//  2. The server can filter by country and by "remote". So Fetch returns
+//     the jobs in the wanted countries (the pre-filter's location.keep
+//     words) plus the remote jobs of every country:
 //
 //     page 1, no filter ─▶ total, facets (the board's filters)
 //     find the country facet ─▶ ids of the wanted countries
-//     page 1 again, with these ids ─▶ the filtered total
-//     pages at offset 20, 40, ... until that total is reached
+//     find the value "Remote" ─▶ the remote filter (some boards have none)
+//     query 1: page 1 with the country ids, then offset 20, 40, ...
+//     query 2: page 1 with the remote filter, then offset 20, 40, ...
+//     merge both lists by job id
 //
-//     A job that leaves the filter is delisted, like a job that is closed.
-//     That also happens when a word is taken off location.keep.
+//     A query at the 2,000 cap is split: its country ids in two halves,
+//     each half its own query, again while a half is at the cap. A job
+//     that leaves the filter is delisted, like a job that is closed. That
+//     also happens when a word is taken off location.keep.
 //  3. Only the first page says how many jobs there are; later pages say
 //     total 0. And a page after the end is the first page again, not an
 //     empty page. So the end of the list is the first page's total.
@@ -51,7 +57,7 @@ import (
 const (
 	workdayPageSize     = 20              // the API's maximum; more answers 400
 	workdayTotalCap     = 2000            // the API never reports a higher total: the list is cut off there
-	workdayFetchTimeout = 5 * time.Minute // deadline for one board: up to 100 pages of about a second each
+	workdayFetchTimeout = 5 * time.Minute // deadline for one board: about 250 pages of a second each, over all its queries
 )
 
 // workdayBoard is a parsed slug: one careers site of one company.
@@ -202,10 +208,10 @@ func (w *Workday) CheckSlug(slug string) error {
 }
 
 // Fetch returns the jobs of the board named slug ("tenant/wdN/site") that
-// are in a wanted country, with an empty Description (see the header
-// comment). Like the other sources, any failure returns a nil slice and an
-// error; no job, or no wanted country on the board, returns an empty slice
-// and nil.
+// are in a wanted country or remote, with an empty Description (see the
+// header comment). Like the other sources, any failure returns a nil slice
+// and an error; no job, or no wanted and no remote job on the board,
+// returns an empty slice and nil.
 //
 // Any doubt about the list fails the whole fetch: a half-read board would
 // delist every job that is missing.
@@ -226,28 +232,17 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return []Job{}, nil // an empty board
 	}
 
-	// 2. With wanted countries: ask for the first page again, filtered.
-	appliedFacets := noFilter
-	if len(w.locationKeep) > 0 {
-		wanted, err := w.findWantedCountries(slug, firstPage)
+	// 2. Without location.keep words: the whole board, page by page.
+	if len(w.locationKeep) == 0 {
+		jobs, err := w.readAllPages(ctx, board, noFilter, firstPage)
 		if err != nil {
 			return nil, fmt.Errorf("workday %s: %w", slug, err)
 		}
-		if len(wanted.ids) == 0 {
-			return []Job{}, nil // the company has no job in a wanted country
-		}
-		appliedFacets = map[string][]string{wanted.facetParameter: wanted.ids}
-		firstPage, err = w.fetchListPage(ctx, board, 0, appliedFacets)
-		if err != nil {
-			return nil, fmt.Errorf("workday %s: %w", slug, err)
-		}
-		if err := wanted.checkFilteredTotal(firstPage.Total); err != nil {
-			return nil, fmt.Errorf("workday %s: %w", slug, err)
-		}
+		return jobs, nil
 	}
 
-	// 3. Read the rest of the list, page by page.
-	jobs, err := w.readAllPages(ctx, board, appliedFacets, firstPage)
+	// 3. With them: the jobs in the wanted countries plus the remote jobs.
+	jobs, err := w.readFilteredBoard(ctx, board, slug, firstPage)
 	if err != nil {
 		return nil, fmt.Errorf("workday %s: %w", slug, err)
 	}
@@ -389,13 +384,80 @@ func (w *Workday) requestJSON(ctx context.Context, method, requestURL string, re
 	return decodeBody(resp.Body, result, w.maxBodyBytes)
 }
 
+// workdayCountedValue is one facet value id with the job count the board
+// gave for it, so a filtered answer can be checked against the count.
+type workdayCountedValue struct {
+	id   string // what appliedFacets wants: "abc123"
+	jobs int    // the value's count: 35
+}
+
 // workdayWantedCountries is the country filter for one board, with what
 // the board said about it, so the filtered answer can be checked.
 type workdayWantedCountries struct {
-	facetParameter    string   // the board's name for its country facet: "Country"
-	ids               []string // value ids of the wanted countries; empty = none is wanted
-	jobsInBiggest     int      // job count of the wanted country with the most jobs
-	jobsInAllTogether int      // job counts of all wanted countries added up
+	facetParameter string                // the board's name for its country facet: "Country"
+	countries      []workdayCountedValue // the wanted countries in facet order; empty = none is wanted
+}
+
+// workdayRemoteFilter is the facet value that means "remote", found among
+// the facets of the unfiltered first page.
+type workdayRemoteFilter struct {
+	facetParameter string // the facet that holds it: "locationHierarchy2"
+	id             string // the value's id
+	jobs           int    // remote jobs on the whole board: the value's count
+}
+
+// workdaySplitQuery is one filtered list request that can be split in
+// halves at the cap. Every half keeps fixedFacets and gets half of the
+// country ids:
+//
+//	countries query: {}                        + {Country: [Japan Brazil]}
+//	remote query:    {Location Type: [Remote]} + {Country: [Japan Brazil]}
+type workdaySplitQuery struct {
+	name             string                // "countries" or "remote": for logs and errors
+	fixedFacets      map[string][]string   // the filter every half keeps; {} = none
+	countryParameter string                // the board's name for its country facet: "Country"
+	countries        []workdayCountedValue // the country ids to apply; counts are for this query's filter
+}
+
+// readFilteredBoard returns the jobs of query 1 (the wanted countries)
+// and query 2 (remote jobs in any country), merged by job id. Both
+// filters are found first, so a doubt about them sends no more requests.
+func (w *Workday) readFilteredBoard(ctx context.Context, board workdayBoard, slug string, unfilteredFirstPage *checkedWorkdayListPage) ([]Job, error) {
+	// 1. The filters: the wanted countries, and the value that means remote.
+	wanted, err := w.findWantedCountries(slug, unfilteredFirstPage)
+	if err != nil {
+		return nil, err
+	}
+	remote, hasRemoteFilter, err := w.findRemoteFilter(slug, unfilteredFirstPage)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Query 1: the jobs in the wanted countries; no request without one.
+	countryJobs := []Job{}
+	if len(wanted.countries) > 0 {
+		countryJobs, err = w.readSplittingAtCap(ctx, board, slug, workdaySplitQuery{
+			name:             "countries",
+			fixedFacets:      map[string][]string{},
+			countryParameter: wanted.facetParameter,
+			countries:        wanted.countries,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 3. Query 2: the remote jobs in every country.
+	remoteJobs := []Job{}
+	if hasRemoteFilter {
+		remoteJobs, err = w.readRemoteJobs(ctx, board, slug, remote, wanted.facetParameter)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. One list, every job once.
+	return mergeJobsByID(countryJobs, remoteJobs), nil
 }
 
 // findWantedCountries picks, from the facets of the unfiltered first page,
@@ -435,9 +497,7 @@ func (w *Workday) findWantedCountries(slug string, unfilteredFirstPage *checkedW
 		if country.ID == "" {
 			return workdayWantedCountries{}, fmt.Errorf("country %q in facet %s has no id", country.Descriptor, countryFacet.FacetParameter)
 		}
-		wanted.ids = append(wanted.ids, country.ID)
-		wanted.jobsInBiggest = max(wanted.jobsInBiggest, country.Count)
-		wanted.jobsInAllTogether += country.Count
+		wanted.countries = append(wanted.countries, workdayCountedValue{id: country.ID, jobs: country.Count})
 		wantedNames = append(wantedNames, country.Descriptor)
 	}
 	log.Printf("workday: country filter board=%s facet=%s wanted=%q other=%q",
@@ -445,21 +505,233 @@ func (w *Workday) findWantedCountries(slug string, unfilteredFirstPage *checkedW
 	return wanted, nil
 }
 
-// checkFilteredTotal compares the total of the filtered first page with
-// the job counts the board gave for the wanted countries a moment before.
-// A job counts once per country it is in, so the total must lie between
-// the biggest country and all countries added up:
+// findRemoteFilter looks, among all facets of the unfiltered first page
+// (also the ones inside a group), for a value named exactly "Remote".
+// A board without one is no error: it logs one line and found is false.
+// Two facets with such a value, or one without an id, is a doubt.
 //
-//	wanted: Japan 35, Brazil 3  →  the total must be 35 ... 38
+//	"Remote", " remote "  → the remote value
+//	"Japan, Remote"       → not it: a place, not the filter
+func (w *Workday) findRemoteFilter(slug string, unfilteredFirstPage *checkedWorkdayListPage) (remote workdayRemoteFilter, found bool, err error) {
+	var facetsWithRemote []string
+	for _, facet := range flattenFacets(unfilteredFirstPage.Facets) {
+		for _, value := range facet.Values {
+			if value.FacetParameter != "" || !isRemoteName(value.Descriptor) {
+				continue // a facet inside a group, or another value
+			}
+			facetsWithRemote = append(facetsWithRemote, facet.FacetParameter)
+			remote = workdayRemoteFilter{facetParameter: facet.FacetParameter, id: value.ID, jobs: value.Count}
+		}
+	}
+
+	switch {
+	case len(facetsWithRemote) == 0:
+		log.Printf("workday: no remote filter board=%s: remote jobs outside the wanted countries are not fetched", slug)
+		return workdayRemoteFilter{}, false, nil
+	case len(facetsWithRemote) > 1:
+		return workdayRemoteFilter{}, false, fmt.Errorf("a value \"Remote\" is in more than one place %q, so the remote filter is unclear", facetsWithRemote)
+	case remote.id == "":
+		return workdayRemoteFilter{}, false, fmt.Errorf("the value \"Remote\" in facet %s has no id", remote.facetParameter)
+	}
+	return remote, true, nil
+}
+
+// isRemoteName reports whether a facet value's name is "Remote", ignoring
+// case and outer spaces.
+func isRemoteName(descriptor string) bool {
+	return strings.EqualFold(strings.TrimSpace(descriptor), "Remote")
+}
+
+// readSplittingAtCap runs one filtered query: its first page, the count
+// check, then all pages. A first page at the cap is not read; the query
+// is split in halves instead (see readHalves).
+func (w *Workday) readSplittingAtCap(ctx context.Context, board workdayBoard, slug string, query workdaySplitQuery) ([]Job, error) {
+	appliedFacets := query.appliedFacets()
+	firstPage, err := w.fetchListPage(ctx, board, 0, appliedFacets)
+	if err != nil {
+		return nil, fmt.Errorf("%s query %v: %w", query.name, appliedFacets, err)
+	}
+	if err := checkFilteredTotal(firstPage.Total, query.jobCounts()); err != nil {
+		return nil, fmt.Errorf("%s query %v: %w", query.name, appliedFacets, err)
+	}
+
+	if firstPage.Total >= workdayTotalCap {
+		return w.readHalves(ctx, board, slug, query)
+	}
+	jobs, err := w.readAllPages(ctx, board, appliedFacets, firstPage)
+	if err != nil {
+		return nil, fmt.Errorf("%s query %v: %w", query.name, appliedFacets, err)
+	}
+	return jobs, nil
+}
+
+// readHalves splits the query's country ids in two halves (the first
+// gets the extra one), reads each half and merges them by job id. A
+// single country at the cap cannot be split: that is an error.
+//
+//	[Japan Brazil Peru] → [Japan Brazil] + [Peru]
+func (w *Workday) readHalves(ctx context.Context, board workdayBoard, slug string, query workdaySplitQuery) ([]Job, error) {
+	if len(query.countries) < 2 {
+		return nil, fmt.Errorf("%s query %v: one country alone has %d or more jobs and is cut off there; it cannot be split further",
+			query.name, query.appliedFacets(), workdayTotalCap)
+	}
+	log.Printf("workday: split board=%s query=%s ids=%d", slug, query.name, len(query.countries))
+
+	firstHalf, secondHalf := query.splitInHalves()
+	firstJobs, err := w.readSplittingAtCap(ctx, board, slug, firstHalf)
+	if err != nil {
+		return nil, err
+	}
+	secondJobs, err := w.readSplittingAtCap(ctx, board, slug, secondHalf)
+	if err != nil {
+		return nil, err
+	}
+	return mergeJobsByID(firstJobs, secondJobs), nil
+}
+
+// appliedFacets is the query's filter: the fixed part plus its country
+// ids. Two facets in one filter mean "both"; two ids in one facet mean
+// "either". If the fixed part uses the country facet itself (a board that
+// lists "Remote" among its countries), the country ids replace it: the
+// half with the "Remote" id is then that same query again, still at the
+// cap, and ends in the "one country at the cap" error.
+func (query workdaySplitQuery) appliedFacets() map[string][]string {
+	appliedFacets := make(map[string][]string, len(query.fixedFacets)+1)
+	maps.Copy(appliedFacets, query.fixedFacets)
+	countryIDs := make([]string, len(query.countries))
+	for i, country := range query.countries {
+		countryIDs[i] = country.id
+	}
+	appliedFacets[query.countryParameter] = countryIDs
+	return appliedFacets
+}
+
+// jobCounts lists the job count of each of the query's countries, for
+// checkFilteredTotal.
+func (query workdaySplitQuery) jobCounts() []int {
+	counts := make([]int, len(query.countries))
+	for i, country := range query.countries {
+		counts[i] = country.jobs
+	}
+	return counts
+}
+
+// splitInHalves returns two copies of the query, each with half of its
+// countries in facet order; the first half gets the extra one when odd.
+func (query workdaySplitQuery) splitInHalves() (firstHalf, secondHalf workdaySplitQuery) {
+	middle := (len(query.countries) + 1) / 2
+	firstHalf, secondHalf = query, query
+	firstHalf.countries = query.countries[:middle]
+	secondHalf.countries = query.countries[middle:]
+	return firstHalf, secondHalf
+}
+
+// readRemoteJobs runs query 2: the remote jobs of every country. Below the
+// cap it reads all pages. At the cap it splits by country, with the counts
+// of the country facet in the remote-filtered first page (remote jobs per
+// country; see remoteJobsPerCountry).
+func (w *Workday) readRemoteJobs(ctx context.Context, board workdayBoard, slug string, remote workdayRemoteFilter, countryParameter string) ([]Job, error) {
+	remoteOnly := map[string][]string{remote.facetParameter: {remote.id}}
+	firstPage, err := w.fetchListPage(ctx, board, 0, remoteOnly)
+	if err != nil {
+		return nil, fmt.Errorf("remote query %v: %w", remoteOnly, err)
+	}
+	log.Printf("workday: remote filter board=%s facet=%s jobs=%d", slug, remote.facetParameter, firstPage.Total)
+	if err := checkFilteredTotal(firstPage.Total, []int{remote.jobs}); err != nil {
+		return nil, fmt.Errorf("remote query %v: %w", remoteOnly, err)
+	}
+
+	if firstPage.Total < workdayTotalCap {
+		jobs, err := w.readAllPages(ctx, board, remoteOnly, firstPage)
+		if err != nil {
+			return nil, fmt.Errorf("remote query %v: %w", remoteOnly, err)
+		}
+		return jobs, nil
+	}
+
+	countries, err := remoteJobsPerCountry(firstPage, countryParameter, max(remote.jobs, firstPage.Total))
+	if err != nil {
+		return nil, fmt.Errorf("remote query %v: %w", remoteOnly, err)
+	}
+	return w.readHalves(ctx, board, slug, workdaySplitQuery{
+		name:             "remote",
+		fixedFacets:      remoteOnly,
+		countryParameter: countryParameter,
+		countries:        countries,
+	})
+}
+
+// remoteJobsPerCountry reads the country facet of the remote-filtered
+// first page: there it counts remote jobs per country. A remote job with
+// no country would be lost by a split, so the counts must add up to at
+// least remoteJobs; a missing facet or a country without an id is a doubt.
+func remoteJobsPerCountry(remoteFirstPage *checkedWorkdayListPage, countryParameter string, remoteJobs int) ([]workdayCountedValue, error) {
+	for _, facet := range flattenFacets(remoteFirstPage.Facets) {
+		if facet.FacetParameter != countryParameter {
+			continue
+		}
+		var countries []workdayCountedValue
+		jobsInAllCountries := 0
+		for _, country := range facet.Values {
+			if country.ID == "" {
+				return nil, fmt.Errorf("country %q in facet %s has no id", country.Descriptor, countryParameter)
+			}
+			countries = append(countries, workdayCountedValue{id: country.ID, jobs: country.Count})
+			jobsInAllCountries += country.Count
+		}
+		if jobsInAllCountries < remoteJobs {
+			return nil, fmt.Errorf("the countries in facet %s count only %d of %d remote jobs; a split would lose the rest",
+				countryParameter, jobsInAllCountries, remoteJobs)
+		}
+		return countries, nil
+	}
+	return nil, fmt.Errorf("the remote list is at the cap, but has no country facet %s to split it by", countryParameter)
+}
+
+// checkFilteredTotal compares the total of a filtered first page with the
+// job counts the board gave for the applied ids. A job counts once per id
+// it has, so the total must lie between the biggest count and all counts
+// added up:
+//
+//	Japan 35, Brazil 3  →  the total must be 35 ... 38
 //
 // A total outside (0 jobs although Japan has 35; or the whole board,
 // because the server ignored the filter) is not the list we asked for.
-func (wanted workdayWantedCountries) checkFilteredTotal(filteredTotal int) error {
-	if filteredTotal < wanted.jobsInBiggest || filteredTotal > wanted.jobsInAllTogether {
-		return fmt.Errorf("the filtered list has %d jobs, but the wanted countries in facet %s have between %d and %d",
-			filteredTotal, wanted.facetParameter, wanted.jobsInBiggest, wanted.jobsInAllTogether)
+// A total at the cap is cut off, so the lower limit is at most the cap.
+// The upper limit holds at the cap too: 2000 jobs although all counts add
+// up to less means the server ignored the filter.
+func checkFilteredTotal(filteredTotal int, counts []int) error {
+	biggest, allTogether := 0, 0
+	for _, count := range counts {
+		biggest = max(biggest, count)
+		allTogether += count
+	}
+
+	isTooFew := filteredTotal < min(biggest, workdayTotalCap)
+	isTooMany := filteredTotal > allTogether
+	if isTooFew || isTooMany {
+		return fmt.Errorf("the filtered list has %d jobs, but the applied values have between %d and %d",
+			filteredTotal, min(biggest, workdayTotalCap), allTogether)
 	}
 	return nil
+}
+
+// mergeJobsByID joins job lists in order, every job id once: a job found
+// by two queries is one job, and the first one seen is kept. The result is
+// never nil.
+func mergeJobsByID(jobLists ...[]Job) []Job {
+	merged := []Job{}
+	seenIDs := map[string]bool{}
+	for _, jobs := range jobLists {
+		for _, job := range jobs {
+			if seenIDs[job.SourceJobID] {
+				continue
+			}
+			seenIDs[job.SourceJobID] = true
+			merged = append(merged, job)
+		}
+	}
+	return merged
 }
 
 // facetParameters lists the names of all facets, for an error message.

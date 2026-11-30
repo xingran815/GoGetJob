@@ -705,13 +705,28 @@ func TestWorkday_FindsCountryFacetOneLevelDownInRecordedPage(t *testing.T) {
 	const path = "testdata/workday_recorded_nested_facet.json"
 	// The recorded page says total 2000, so the filtered answer must be
 	// smaller. Its facet says Brazil 1 and Canada 16, so 16 filtered jobs fit.
-	client, log := newTestWorkday(t, wdFixtureBoard(t, path, 16), "brazil", "canada")
+	// It also has the value "Remote" (560 jobs) in locationHierarchy2, so
+	// the remote query is answered with 560 jobs "RM...".
+	fixture := wdReadFile(t, path)
+	remoteIDs := wdIDs("RM", 560)
+	handler := wdListHandler(func(offset int, applied map[string][]string) string {
+		switch {
+		case len(applied) == 0:
+			return fixture
+		case applied["locationHierarchy2"] != nil && offset == 0:
+			return wdPage(560, remoteIDs[:wdPageSize], "")
+		case applied["locationHierarchy2"] != nil:
+			return wdPage(0, remoteIDs[offset:min(offset+wdPageSize, 560)], "")
+		}
+		return wdPage(16, wdIDs("JR", 16), "")
+	})
+	client, log := newTestWorkday(t, handler, "brazil", "canada")
 	jobs, err := client.Fetch(context.Background(), wdSlug)
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if len(jobs) != 16 {
-		t.Errorf("got %d jobs, want the 16 of the filtered answer", len(jobs))
+	if len(jobs) != 16+560 {
+		t.Errorf("got %d jobs, want the 16 of the filtered answer plus the 560 remote ones", len(jobs))
 	}
 
 	want := map[string][]string{
@@ -906,6 +921,11 @@ func TestWorkday_CountryFacetIsRecognisedByItsValues(t *testing.T) {
 			handler := wdListHandler(func(offset int, applied map[string][]string) string {
 				if len(applied) == 0 {
 					return test.firstPage
+				}
+				if applied["locationHierarchy2"] != nil {
+					// The nested fixture's "Remote" value (1 job): a job query 1
+					// found already, so the job count stays the same.
+					return wdPage(1, wdIDs("JR", 1), "")
 				}
 				return wdPage(test.wantJobs, wdIDs("JR", test.wantJobs), "")
 			})
