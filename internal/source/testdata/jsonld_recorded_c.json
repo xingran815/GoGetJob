@@ -1,0 +1,47 @@
+{
+ "@context": "http://schema.org",
+ "@type": "JobPosting",
+ "url": "https://jobs.example.com/careers-home/jobs/777?lang=en-us",
+ "directApply": true,
+ "title": "GPU Kernel Engineer",
+ "description": "<strong class=\"jdheading\"></strong><br><br><p style=\"margin: 0px;\"><span style=\"font-size: 12pt;\"><strong>WHAT YOU DO</strong></span></p><p style=\"margin: 0px;\"><span style=\"font-size: 12pt;\">Write and tune GPU kernels.</span></p>",
+ "qualifications": "<p style=\"margin: 0px;\"><span style=\"font-size: 12pt;\"><em>Experience with GPU programming.</em></span></p>",
+ "responsibilities": "<p style=\"margin: 16px 0px 0px; padding: 0px; color: windowtext;\"><span style=\"font-size: 12pt;\">Profile kernels.</span></p>",
+ "skills": "UNAVAILABLE",
+ "workHours": "UNAVAILABLE",
+ "jobBenefits": "",
+ "datePosted": "2026-11-30T03:15:00+0000",
+ "employmentType": "FULL_TIME",
+ "educationRequirements": "UNAVAILABLE",
+ "salaryCurrency": "USD",
+ "baseSalary": {
+  "@type": "MonetaryAmount",
+  "currency": "USD",
+  "value": {
+   "@type": "QuantitativeValue",
+   "value": 0,
+   "minValue": 0,
+   "maxValue": 0,
+   "unitText": "YEAR"
+  }
+ },
+ "validThrough": "2027-11-30T03:16:04.000Z",
+ "industry": "UNAVAILABLE",
+ "hiringOrganization": {
+  "@type": "Organization",
+  "name": "Example Microchips, Inc",
+  "sameAs": "https://jobs.example.com",
+  "logo": "https://jobs.example.com/images/logo.svg"
+ },
+ "jobLocation": {
+  "@type": "Place",
+  "address": {
+   "@type": "PostalAddress",
+   "addressLocality": "Lyon",
+   "addressRegion": "Auvergne-Rhône-Alpes",
+   "streetAddress": "1 Example Street",
+   "postalCode": "UNAVAILABLE",
+   "addressCountry": "France"
+  }
+ }
+}

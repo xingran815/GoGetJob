@@ -25,3 +25,23 @@ detail:
   # Deadline for one detail request. A Go duration with a unit: 8s.
   # Not set: the same as poll.fetch_timeout.
   # request_timeout: 8s
+
+jsonld:
+  # Career sites read through their schema.org JobPosting blocks (one
+  # request per job page). Pages are kept in a cache, one file per board,
+  # and read again once they are old. A board appears only when every
+  # listed page has been read: a new big board needs several polls.
+
+  # Folder of the page cache (git-ignored, like all of data/).
+  # cache_dir: data/jsonld-cache
+
+  # A cached page older than this is read again. Also how long a list
+  # that became empty must stay empty before it is believed (and its
+  # jobs delisted). A Go duration: 24h.
+  # refresh_after: 24h
+
+  # Most job page requests for one board in one poll run.
+  # pages_per_poll: 50
+
+  # Pause between two job page requests to the same site. A Go duration: 1s.
+  # page_delay: 1s

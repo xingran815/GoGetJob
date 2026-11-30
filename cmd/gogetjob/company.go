@@ -14,8 +14,11 @@ import (
 )
 
 const companyUsage = `usage:
-  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby, personio, smartrecruiters, workday
+  gogetjob company add <ats> <slug> <name...>   ats: greenhouse, lever, ashby, personio, smartrecruiters, workday, jsonld
                                                 (workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers)
+                                                (jsonld slug: the https list URL, a sitemap or a careers page,
+                                                 e.g. https://jobs.example.com/sitemap.xml; an optional
+                                                 #filter keeps only URLs that contain it: ...sitemap.xml#/job/)
   gogetjob company list`
 
 // runCompany handles `gogetjob company ...` until the web UI manages

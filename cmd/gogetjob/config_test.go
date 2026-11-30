@@ -10,6 +10,7 @@ import (
 
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
+	"gogetjob/internal/source"
 )
 
 func TestLoadPollConfig(t *testing.T) {
@@ -140,6 +141,70 @@ func TestLoadDetailConfig(t *testing.T) {
 // The config.yaml checked into the repo must always load.
 func TestLoadDetailConfig_RepoFile(t *testing.T) {
 	if _, err := loadDetailConfig("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
+func TestLoadJSONLDConfig(t *testing.T) {
+	defaults := source.JSONLDConfig{CacheDir: defaultJSONLDCacheDir} // the other zero fields: the client's defaults
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		want    source.JSONLDConfig
+		wantErr string // "" means no error
+	}{
+		{name: "missing file: defaults", noFile: true, want: defaults},
+		{name: "only poll keys: defaults", content: "poll:\n  workers: 5\n", want: defaults},
+		{name: "keys commented out: defaults", content: "jsonld:\n  # page_delay: 1s\n", want: defaults},
+		{
+			name:    "every key set",
+			content: "jsonld:\n  cache_dir: /tmp/pages\n  refresh_after: 12h\n  pages_per_poll: 20\n  page_delay: 500ms\n",
+			want: source.JSONLDConfig{
+				CacheDir:      "/tmp/pages",
+				RefreshAfter:  12 * time.Hour,
+				PagesPerFetch: 20,
+				PageDelay:     500 * time.Millisecond,
+			},
+		},
+		{name: "zero values mean the client's defaults", content: "jsonld:\n  pages_per_poll: 0\n  page_delay: 0s\n", want: defaults},
+		{name: "negative pages_per_poll", content: "jsonld:\n  pages_per_poll: -1\n", wantErr: "jsonld.pages_per_poll"},
+		{name: "negative refresh_after", content: "jsonld:\n  refresh_after: -1h\n", wantErr: "jsonld.refresh_after"},
+		{name: "negative page_delay", content: "jsonld:\n  page_delay: -1s\n", wantErr: "jsonld.page_delay"},
+		{name: "bad refresh_after", content: "jsonld:\n  refresh_after: 1 day\n", wantErr: "jsonld.refresh_after"},
+		{name: "bad page_delay (no unit)", content: "jsonld:\n  page_delay: 1\n", wantErr: "jsonld.page_delay"},
+		{name: "unknown key in jsonld (typo)", content: "jsonld:\n  pages_per_fetch: 5\n", wantErr: "field pages_per_fetch not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadJSONLDConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadJSONLDConfig: %v", err)
+			}
+			if cfg != tt.want {
+				t.Errorf("cfg = %+v, want %+v", cfg, tt.want)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load.
+func TestLoadJSONLDConfig_RepoFile(t *testing.T) {
+	if _, err := loadJSONLDConfig("../../config.yaml"); err != nil {
 		t.Fatalf("repo config.yaml: %v", err)
 	}
 }

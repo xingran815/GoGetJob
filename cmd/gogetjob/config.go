@@ -13,7 +13,12 @@ import (
 
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
+	"gogetjob/internal/source"
 )
+
+// defaultJSONLDCacheDir is where the JSON-LD client keeps its page cache
+// when the config file names no folder. Git-ignored, like all of data/.
+const defaultJSONLDCacheDir = "data/jsonld-cache"
 
 // fileConfig is the layout of the YAML config file, e.g.
 //
@@ -24,6 +29,11 @@ import (
 //	detail:
 //	  max_per_run: 50
 //	  request_timeout: 8s
+//	jsonld:
+//	  cache_dir: data/jsonld-cache
+//	  refresh_after: 24h
+//	  pages_per_poll: 50
+//	  page_delay: 1s
 //
 // Every key is optional.
 type fileConfig struct {
@@ -36,6 +46,12 @@ type fileConfig struct {
 		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
 		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
 	} `yaml:"detail"`
+	JSONLD struct {
+		CacheDir     string `yaml:"cache_dir"`
+		RefreshAfter string `yaml:"refresh_after"` // a Go duration: "24h"
+		PagesPerPoll int    `yaml:"pages_per_poll"`
+		PageDelay    string `yaml:"page_delay"` // a Go duration: "1s"
+	} `yaml:"jsonld"`
 }
 
 // readFileConfig reads and parses the YAML config file at path.
@@ -124,6 +140,50 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 	if cfg.RequestTimeout <= 0 {
 		// 0 would expire every request at once.
 		return cfg, fmt.Errorf("config %s: %s: must be greater than 0 for detail requests, got %s", path, timeoutKey, cfg.RequestTimeout)
+	}
+	return cfg, nil
+}
+
+// loadJSONLDConfig reads the JSON-LD client's settings from the YAML file
+// at path. A missing file or a missing key leaves the field at zero, so
+// source.NewJSONLD uses its default; only cache_dir gets its default here
+// (defaultJSONLDCacheDir), because the client has none. A negative number
+// or duration, or a duration that does not parse, is an error.
+func loadJSONLDConfig(path string) (cfg source.JSONLDConfig, err error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+
+	cfg.CacheDir = fc.JSONLD.CacheDir
+	if cfg.CacheDir == "" {
+		cfg.CacheDir = defaultJSONLDCacheDir
+	}
+
+	if fc.JSONLD.PagesPerPoll < 0 {
+		return cfg, fmt.Errorf("config %s: jsonld.pages_per_poll: must not be negative, got %d", path, fc.JSONLD.PagesPerPoll)
+	}
+	cfg.PagesPerFetch = fc.JSONLD.PagesPerPoll
+
+	for _, duration := range []struct {
+		key  string
+		text string
+		into *time.Duration
+	}{
+		{"jsonld.refresh_after", fc.JSONLD.RefreshAfter, &cfg.RefreshAfter},
+		{"jsonld.page_delay", fc.JSONLD.PageDelay, &cfg.PageDelay},
+	} {
+		if duration.text == "" {
+			continue
+		}
+		d, err := time.ParseDuration(duration.text)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: %s: %w", path, duration.key, err)
+		}
+		if d < 0 {
+			return cfg, fmt.Errorf("config %s: %s: must not be negative, got %s", path, duration.key, d)
+		}
+		*duration.into = d
 	}
 	return cfg, nil
 }
