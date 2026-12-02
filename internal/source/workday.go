@@ -308,6 +308,12 @@ func parseWorkdaySlug(slug string) (workdayBoard, error) {
 	return workdayBoard{tenant: parts[0], dataCenter: parts[1], site: parts[2]}, nil
 }
 
+// slug is the board written back as one slug, for logs:
+// "acme/wd1/AcmeCareers".
+func (board workdayBoard) slug() string {
+	return board.tenant + "/" + board.dataCenter + "/" + board.site
+}
+
 // hostURL is "https://acme.wd1.myworkdayjobs.com".
 func (board workdayBoard) hostURL() string {
 	return "https://" + board.tenant + "." + board.dataCenter + ".myworkdayjobs.com"
@@ -811,7 +817,7 @@ func splitIntoLowerWords(text string) []string {
 }
 
 // readAllPages turns the first page and all pages after it into jobs. The
-// list must hold exactly firstPage.Total different jobs; anything else is
+// list must hold exactly firstPage.Total different items; anything else is
 // an error, because a successful fetch delists every job it does not
 // contain:
 //
@@ -820,8 +826,13 @@ func splitIntoLowerWords(text string) []string {
 //	an empty page before the end   → would end the list early
 //	a job seen before              → the board changed while reading, or we
 //	                                 are past the end (the first page again)
-//	an item without an id          → cannot be saved
-//	more or fewer jobs than total  → the board changed while reading
+//	a path without an id           → cannot be saved
+//	no item has a path             → the list's format may have changed
+//	more or fewer items than total → the board changed while reading
+//
+// One odd item without a path (seen: no title, only bulletFields) is
+// skipped and logged. It has no id, so it was never saved, and leaving it
+// out delists nothing.
 //
 // Two cases stay unseen, because only the first page says the total: a
 // total that is too low, and a job that closes on a page already read
@@ -841,14 +852,19 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 	jobs := make([]Job, 0, total) // non-nil even when empty
 	seenIDs := make(map[string]bool, total)
 	page := firstPage
-	offset := 0
+	offset := 0 // items received so far: jobs and skipped items
 
 	for {
-		if len(page.JobPostings) == 0 && len(jobs) < total {
+		if len(page.JobPostings) == 0 && offset < total {
 			return nil, fmt.Errorf("empty page at offset %d, but the first page said %d jobs", offset, total)
 		}
 
 		for i, posting := range page.JobPostings {
+			if !posting.hasPath() {
+				log.Printf("workday: skip item without path board=%s offset=%d bulletFields=%q",
+					board.slug(), offset+i, posting.BulletFields)
+				continue
+			}
 			job := posting.toJob(board, today)
 			if job.SourceJobID == "" {
 				return nil, fmt.Errorf("item %d on the page at offset %d has no id in its path %q", i+1, offset, posting.ExternalPath)
@@ -864,7 +880,7 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 		// The next page starts after the items we received, not after the
 		// page size: a short page must not skip items.
 		offset += len(page.JobPostings)
-		if len(jobs) >= total {
+		if offset >= total {
 			break
 		}
 
@@ -875,10 +891,21 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 		}
 	}
 
-	if len(jobs) != total {
-		return nil, fmt.Errorf("read %d jobs, but the first page said %d: the board changed while reading", len(jobs), total)
+	if offset != total {
+		return nil, fmt.Errorf("read %d items, but the first page said %d: the board changed while reading", offset, total)
+	}
+	// Skipping is for one odd item. If every item lacks a path, the API
+	// changed; an empty list would delist the whole board.
+	if len(jobs) == 0 && total > 0 {
+		return nil, fmt.Errorf("none of the %d items has a path: the list's format may have changed", total)
 	}
 	return jobs, nil
+}
+
+// hasPath reports whether the item has an externalPath at all. One
+// without (no title either, only bulletFields) cannot be saved or fetched.
+func (posting workdayPosting) hasPath() bool {
+	return strings.TrimSpace(posting.ExternalPath) != ""
 }
 
 // toJob converts one list item to our Job. Description stays empty, and

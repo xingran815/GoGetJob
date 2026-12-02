@@ -1,0 +1,23 @@
+{
+  "total": 3,
+  "jobPostings": [
+    {
+      "title": "Platform Engineer",
+      "externalPath": "/job/Example-City/Platform-Engineer_JR1001",
+      "locationsText": "Example City",
+      "postedOn": "Posted Today",
+      "bulletFields": ["JR1001"]
+    },
+    {
+      "bulletFields": ["JR9001"]
+    },
+    {
+      "title": "Support Engineer",
+      "externalPath": "/job/Sample-Town/Support-Engineer_JR1003",
+      "locationsText": "Sample Town",
+      "postedOn": "Posted Yesterday",
+      "bulletFields": ["JR1003"]
+    }
+  ],
+  "facets": []
+}
