@@ -188,6 +188,12 @@ func trimFirstSuffix(b []byte, suffixes [][]byte) []byte {
 	return b
 }
 
+// jsonLDMaxDepth is how deep the walk into a block goes (objects and
+// arrays both count). Real blocks use 2-3 levels. Each level decodes the
+// rest of the block once, so a block nested thousands of levels deep would
+// cost seconds of CPU; deeper nodes are ignored.
+const jsonLDMaxDepth = 16
+
 // jsonLDObject is one JSON object of a block, its values not decoded yet.
 type jsonLDObject map[string]json.RawMessage
 
@@ -209,10 +215,17 @@ func (object jsonLDObject) hasType(typeName string) bool {
 
 // walkJSONLDObjects calls visit for every object of a block where schema.org
 // nodes live: the top level, the items of an array, @graph and mainEntity,
-// depth first, in document order. It stops when visit returns false.
+// depth first, in document order, at most jsonLDMaxDepth levels deep. It
+// stops when visit returns false.
 func walkJSONLDObjects(raw json.RawMessage, visit func(jsonLDObject) bool) bool {
+	return walkJSONLDObjectsAt(raw, 1, visit)
+}
+
+// walkJSONLDObjectsAt is walkJSONLDObjects for a value at depth (the top of
+// the block is 1). A value deeper than jsonLDMaxDepth is ignored.
+func walkJSONLDObjectsAt(raw json.RawMessage, depth int, visit func(jsonLDObject) bool) bool {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
+	if len(raw) == 0 || depth > jsonLDMaxDepth {
 		return true
 	}
 	switch raw[0] {
@@ -222,7 +235,7 @@ func walkJSONLDObjects(raw json.RawMessage, visit func(jsonLDObject) bool) bool 
 			return true
 		}
 		for _, item := range items {
-			if !walkJSONLDObjects(item, visit) {
+			if !walkJSONLDObjectsAt(item, depth+1, visit) {
 				return false
 			}
 		}
@@ -235,7 +248,7 @@ func walkJSONLDObjects(raw json.RawMessage, visit func(jsonLDObject) bool) bool 
 			return false
 		}
 		for _, key := range []string{"@graph", "mainEntity"} {
-			if !walkJSONLDObjects(object[key], visit) {
+			if !walkJSONLDObjectsAt(object[key], depth+1, visit) {
 				return false
 			}
 		}

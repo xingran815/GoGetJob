@@ -7,6 +7,8 @@ import (
 	"html"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The schema.org JobPosting block of a job page, and how it becomes a Job.
@@ -68,10 +70,17 @@ func (texts *jsonLDTexts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// jsonLDValueTexts turns any JSON value into its non-empty texts.
+// jsonLDValueTexts turns any JSON value into its non-empty texts. Values
+// more than jsonLDMaxDepth levels deep are ignored.
 func jsonLDValueTexts(data []byte) []string {
+	return jsonLDValueTextsAt(data, 1)
+}
+
+// jsonLDValueTextsAt is jsonLDValueTexts for a value at depth (the value
+// itself is 1). A value deeper than jsonLDMaxDepth gives nothing.
+func jsonLDValueTextsAt(data []byte, depth int) []string {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
+	if len(data) == 0 || depth > jsonLDMaxDepth {
 		return nil
 	}
 	switch data[0] {
@@ -88,7 +97,7 @@ func jsonLDValueTexts(data []byte) []string {
 		}
 		var texts []string
 		for _, item := range items {
-			texts = append(texts, jsonLDValueTexts(item)...)
+			texts = append(texts, jsonLDValueTextsAt(item, depth+1)...)
 		}
 		return texts
 	case '{':
@@ -97,7 +106,7 @@ func jsonLDValueTexts(data []byte) []string {
 			return nil
 		}
 		for _, key := range []string{"name", "@value"} {
-			if texts := jsonLDValueTexts(object[key]); len(texts) > 0 {
+			if texts := jsonLDValueTextsAt(object[key], depth+1); len(texts) > 0 {
 				return texts
 			}
 		}
@@ -115,60 +124,123 @@ func plainText(text string) string {
 	return strings.TrimSpace(html.UnescapeString(text))
 }
 
+// --- Safe text for a Job ---
+//
+// Job text is written by the site: it goes to the database, the logs, the
+// web UI and the alerts. Hidden characters are removed and each field is
+// cut to a fixed number of runes; a cut text ends with "…".
+
+// Most runes per Job field.
+const (
+	jsonLDMaxTitleRunes          = 300
+	jsonLDMaxLocationRunes       = 1000
+	jsonLDMaxNameRunes           = 300 // each office and each department
+	jsonLDMaxEmploymentTypeRunes = 100
+	jsonLDMaxDescriptionRunes    = 100_000
+)
+
+// cleanLineText makes a site's text safe for a one-line field: hidden
+// characters removed (removeHiddenCharacters), trimmed, cut to maxRunes.
+func cleanLineText(text string, maxRunes int) string {
+	return cutToRunes(strings.TrimSpace(removeHiddenCharacters(text, false)), maxRunes)
+}
+
+// cleanMultilineText is cleanLineText for the description: it keeps '\n'.
+func cleanMultilineText(text string, maxRunes int) string {
+	return cutToRunes(strings.TrimSpace(removeHiddenCharacters(text, true)), maxRunes)
+}
+
+// isHiddenCharacter reports whether r is a control character (Unicode Cc,
+// e.g. the terminal escape "\x1b[31m") or a format character (Cf, e.g.
+// U+202E that reverses the text after it, or a zero-width space): both
+// change how a text looks without showing themselves.
+func isHiddenCharacter(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf)
+}
+
+// removeHiddenCharacters removes hidden characters (isHiddenCharacter). A
+// tab or another space-like control character becomes a space, so words
+// stay apart; '\n' stays when isMultiline.
+func removeHiddenCharacters(text string, isMultiline bool) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' && isMultiline:
+			return r
+		case !isHiddenCharacter(r):
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		default:
+			return -1 // dropped
+		}
+	}, text)
+}
+
+// cutToRunes returns text when it has at most maxRunes runes; else its
+// first maxRunes-1 runes and "…". It never cuts a rune in half.
+func cutToRunes(text string, maxRunes int) string {
+	if utf8.RuneCountInString(text) <= maxRunes {
+		return text
+	}
+	kept := 0
+	for index := range text { // index of each rune's first byte
+		if kept == maxRunes-1 {
+			return text[:index] + "…"
+		}
+		kept++
+	}
+	return text
+}
+
 // --- The JobPosting block ---
 
 // jsonLDAddress is a schema.org PostalAddress, or a plain text address.
 type jsonLDAddress struct {
-	Text            string     // the address when the site sends text, not an object
-	Type            jsonLDText // "PostalAddress"
-	StreetAddress   jsonLDText // kept for later analysis
-	AddressLocality jsonLDText // the city
-	AddressRegion   jsonLDText
-	PostalCode      jsonLDText // kept for later analysis; "UNAVAILABLE" on one site
-	AddressCountry  jsonLDText // a code ("FR") or a name ("China"); text or {"name": ...}
+	Text            string     `json:"-"`               // the address when the site sends text, not an object
+	Type            jsonLDText `json:"@type"`           // "PostalAddress"
+	StreetAddress   jsonLDText `json:"streetAddress"`   // kept for later analysis
+	AddressLocality jsonLDText `json:"addressLocality"` // the city
+	AddressRegion   jsonLDText `json:"addressRegion"`
+	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis; "UNAVAILABLE" on one site
+	AddressCountry  jsonLDText `json:"addressCountry"` // a code ("FR") or a name ("China"); text or {"name": ...}
 }
 
 func (address *jsonLDAddress) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	if len(data) > 0 && data[0] == '[' {
-		// A list of addresses: the first one is the place's address.
+		// A list of addresses: the first one is the place's address. A
+		// list inside it is not an address, and following lists in lists
+		// would decode the rest once per level (see jsonLDMaxDepth).
 		var items []json.RawMessage
 		*address = jsonLDAddress{}
 		if json.Unmarshal(data, &items) != nil || len(items) == 0 {
 			return nil
 		}
-		return address.UnmarshalJSON(items[0])
+		first := bytes.TrimSpace(items[0])
+		if len(first) > 0 && first[0] == '[' {
+			return nil
+		}
+		return address.UnmarshalJSON(first)
 	}
 
-	var fields struct {
-		Type            jsonLDText `json:"@type"`
-		StreetAddress   jsonLDText `json:"streetAddress"`
-		AddressLocality jsonLDText `json:"addressLocality"`
-		AddressRegion   jsonLDText `json:"addressRegion"`
-		PostalCode      jsonLDText `json:"postalCode"`
-		AddressCountry  jsonLDText `json:"addressCountry"`
-	}
+	// plainAddress has the fields of jsonLDAddress but not this method, so
+	// decoding into it does not call this method again.
+	type plainAddress jsonLDAddress
+	var fields plainAddress
 	if json.Unmarshal(data, &fields) != nil {
 		*address = jsonLDAddress{Text: strings.Join(jsonLDValueTexts(data), ", ")}
 		return nil
 	}
-	*address = jsonLDAddress{
-		Type:            fields.Type,
-		StreetAddress:   fields.StreetAddress,
-		AddressLocality: fields.AddressLocality,
-		AddressRegion:   fields.AddressRegion,
-		PostalCode:      fields.PostalCode,
-		AddressCountry:  fields.AddressCountry,
-	}
+	*address = jsonLDAddress(fields)
 	return nil
 }
 
 // jsonLDPlace is one place of jobLocation: a schema.org Place, or text.
 type jsonLDPlace struct {
-	Text    string // the place when the site sends text, not an object
-	Type    jsonLDText
-	Name    jsonLDText
-	Address jsonLDAddress
+	Text    string        `json:"-"` // the place when the site sends text, not an object
+	Type    jsonLDText    `json:"@type"`
+	Name    jsonLDText    `json:"name"`
+	Address jsonLDAddress `json:"address"`
 }
 
 // jsonLDPlaces is jobLocation: one place, a list of places, or text.
@@ -189,13 +261,9 @@ func (places *jsonLDPlaces) UnmarshalJSON(data []byte) error {
 	for _, item := range items {
 		item = bytes.TrimSpace(item)
 		if len(item) > 0 && item[0] == '{' {
-			var fields struct {
-				Type    jsonLDText    `json:"@type"`
-				Name    jsonLDText    `json:"name"`
-				Address jsonLDAddress `json:"address"`
-			}
-			if json.Unmarshal(item, &fields) == nil {
-				*places = append(*places, jsonLDPlace{Type: fields.Type, Name: fields.Name, Address: fields.Address})
+			var place jsonLDPlace
+			if json.Unmarshal(item, &place) == nil {
+				*places = append(*places, place)
 				continue
 			}
 		}
@@ -246,12 +314,13 @@ type jsonLDJobPosting struct {
 	EducationRequirements json.RawMessage `json:"educationRequirements"`
 }
 
-// toJob converts the block to our Job. SourceJobID and URL stay empty:
-// the page cache sets them from the listed URL (see jsonLDCache.jobs).
+// toJob converts the block to our Job. Every text is cleaned and cut
+// (cleanLineText). SourceJobID and URL stay empty: the page cache sets
+// them from the listed URL (see jsonLDCache.jobs).
 func (posting jsonLDJobPosting) toJob() Job {
-	title := plainText(string(posting.Title))
+	title := cleanLineText(plainText(string(posting.Title)), jsonLDMaxTitleRunes)
 	if title == "" {
-		title = plainText(string(posting.Name))
+		title = cleanLineText(plainText(string(posting.Name)), jsonLDMaxTitleRunes)
 	}
 
 	offices := posting.officeNames()
@@ -264,17 +333,17 @@ func (posting jsonLDJobPosting) toJob() Job {
 
 	var departments []string
 	for _, category := range posting.OccupationalCategory {
-		departments = append(departments, plainText(category))
+		departments = append(departments, cleanLineText(plainText(category), jsonLDMaxNameRunes))
 	}
 
 	return Job{
 		Title:          title,
-		Location:       location,
+		Location:       cutToRunes(location, jsonLDMaxLocationRunes), // offices are clean already
 		Departments:    nonEmptyUniqueNames(departments...),
 		Offices:        offices,
-		Description:    posting.description(),
+		Description:    cleanMultilineText(posting.description(), jsonLDMaxDescriptionRunes),
 		PostedAt:       jsonLDDateInUTC(string(posting.DatePosted)),
-		EmploymentType: strings.TrimSpace(string(posting.EmploymentType)),
+		EmploymentType: cleanLineText(string(posting.EmploymentType), jsonLDMaxEmploymentTypeRunes),
 	}
 }
 
@@ -300,13 +369,14 @@ func (posting jsonLDJobPosting) officeNames() []string {
 	return nonEmptyUniqueNames(names...)
 }
 
-// cleanOfficeParts decodes HTML entities in each part, then joins them
-// like the other clients (cleanLocationParts).
+// cleanOfficeParts decodes HTML entities in each part and cleans it
+// (cleanLineText), then joins them like the other clients
+// (cleanLocationParts), at most jsonLDMaxNameRunes runes.
 func cleanOfficeParts(parts ...string) string {
 	for i, part := range parts {
-		parts[i] = plainText(part)
+		parts[i] = cleanLineText(plainText(part), jsonLDMaxNameRunes)
 	}
-	return cleanLocationParts(parts)
+	return cutToRunes(cleanLocationParts(parts), jsonLDMaxNameRunes)
 }
 
 // description is the "description" as plain lines; when that is empty,

@@ -5,29 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // These tests are written from the issue (#23) and its contract, not from
 // the code. Every fake site is an httptest TLS server: the client must work
 // with the *http.Client it is given, and the slug is server.URL + path.
-
-// The client must be a Source, a SlowSource and a SlugChecker.
-var (
-	_ Source      = (*JSONLD)(nil)
-	_ SlowSource  = (*JSONLD)(nil)
-	_ SlugChecker = (*JSONLD)(nil)
-)
 
 // jlFixtureHost is the made-up host in the testdata files; tests replace it
 // with the test server's URL, so every listed URL is on the board's host.
@@ -233,6 +229,76 @@ func jlJSON(v any) string {
 	return string(data)
 }
 
+// jlListItem is a ListItem of an ItemList, with the url.
+func jlListItem(position int, itemURL string) map[string]any {
+	return map[string]any{"@type": "ListItem", "position": position, "url": itemURL}
+}
+
+// jlChildSitemaps registers n empty child sitemaps on the site and returns
+// their URLs.
+func jlChildSitemaps(s *jlSite, n int) []string {
+	children := make([]string, n)
+	for i := range children {
+		path := fmt.Sprintf("/sitemap-%d.xml", i)
+		children[i] = s.url(path)
+		s.handle(path, jlXML(jlURLSet()))
+	}
+	return children
+}
+
+// jlFetchPages serves one job page per body (at /jobs/0, /jobs/1, ...),
+// lists them in a sitemap, and returns the jobs a new client reads.
+func jlFetchPages(t *testing.T, pages ...string) []Job {
+	t.Helper()
+	s := newJLSite(t)
+	urls := make([]string, len(pages))
+	for i, page := range pages {
+		path := fmt.Sprintf("/jobs/%d", i)
+		urls[i] = s.url(path)
+		s.handle(path, jlHTML(page))
+	}
+	s.handle("/list", jlXML(jlURLSet(urls...)))
+	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+	return jlOK(t)(j.Fetch(context.Background(), s.url("/list")))
+}
+
+// jlFetchAt moves the clock to jlStart+at, clears the request log, and
+// fetches /list with a new client (a new process) on the cache folder dir.
+func jlFetchAt(s *jlSite, dir string, clock *jlClock, cfg JSONLDConfig, at time.Duration) ([]Job, error) {
+	s.forget()
+	clock.t = jlStart.Add(at)
+	cfg.CacheDir = dir
+	return newJL(s, 0, cfg, clock).Fetch(context.Background(), s.url("/list"))
+}
+
+// jlLog collects what the standard logger writes during one test.
+type jlLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *jlLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *jlLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// jlCaptureLog sends the standard logger's output to a jlLog until the
+// test ends.
+func jlCaptureLog(t *testing.T) *jlLog {
+	captured := &jlLog{}
+	previous := log.Writer()
+	log.SetOutput(captured)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return captured
+}
+
 // jlItemListPage is a careers page whose ItemList holds the given items.
 func jlItemListPage(itemList map[string]any) string {
 	itemList["@context"] = "https://schema.org"
@@ -299,6 +365,20 @@ func jlWantRequests(t *testing.T, s *jlSite, want ...string) {
 	}
 }
 
+// jlCacheText returns the text of the only cache file in dir.
+func jlCacheText(t *testing.T, dir string) string {
+	t.Helper()
+	files := jlCacheFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("cache files = %q, want 1", files)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, files[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 // jlCacheFiles lists the files in the cache folder.
 func jlCacheFiles(t *testing.T, dir string) []string {
 	t.Helper()
@@ -353,6 +433,7 @@ func TestJSONLDCheckSlug(t *testing.T) {
 		"https://jobs.example.com/sitemap.xml#/job/", // with a filter
 		"https://jobs.example.com/careers",
 		"https://jobs.example.com:8443/sitemap.xml",
+		"https://xn--jbs-sna.example.com/sitemap.xml", // F13: the xn-- form of a non-ASCII host
 	}
 	for _, slug := range ok {
 		if err := j.CheckSlug(slug); err != nil {
@@ -370,11 +451,21 @@ func TestJSONLDCheckSlug(t *testing.T) {
 		"user info":   "https://user:secret@jobs.example.com/sitemap.xml",
 		"not a URL":   "not a url",
 		"bad escape":  "https://jobs.example.com/%zz",
+		// F13: hidden characters anywhere, and a host that is not ASCII.
+		"control character in the filter":    "https://jobs.example.com/sitemap.xml#/job/\x1b",
+		"U+202E in the filter":               "https://jobs.example.com/sitemap.xml#/job/\u202e",
+		"zero-width space in the path":       "https://jobs.example.com/site\u200bmap.xml",
+		"non-ASCII host":                     "https://jöbs.example.com/sitemap.xml",
+		"percent-encoded non-ASCII host":     "https://j%C3%B6bs.example.com/sitemap.xml",
+		"Unicode letter that folds to ASCII": "https://job\u017f.example.com/sitemap.xml",
 	}
 	for name, slug := range bad {
 		if err := j.CheckSlug(slug); err == nil {
 			t.Errorf("%s: CheckSlug(%q) = nil, want an error", name, slug)
 		}
+	}
+	if err := j.CheckSlug("https://jöbs.example.com/sitemap.xml"); err == nil || !strings.Contains(err.Error(), "xn--") {
+		t.Errorf("non-ASCII host: err = %v, want it to ask for the xn-- form", err)
 	}
 
 	// CheckSlug looks at the text only.
@@ -471,12 +562,10 @@ func TestJSONLDFetch_SitemapIndex(t *testing.T) {
 
 func TestJSONLDFetch_SitemapIndexWith20ChildrenIsAllowed(t *testing.T) {
 	s := newJLSite(t)
-	var children []string
-	for i := range 20 {
-		p := fmt.Sprintf("/sitemap-%d.xml", i)
-		children = append(children, s.url(p))
-		s.handle(p, jlXML(jlURLSet()))
-	}
+	children := jlChildSitemaps(s, 20)
+	// The last child lists one job: a new board with an empty list waits (F1).
+	s.handle("/sitemap-19.xml", jlXML(jlURLSet(s.url("/jobs/1"))))
+	s.handle("/jobs/1", jlHTML(jlJobPage(jlPosting("One"))))
 	s.handle("/sitemap.xml", jlXML(jlSitemapIndex(children...)))
 	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
 
@@ -484,11 +573,11 @@ func TestJSONLDFetch_SitemapIndexWith20ChildrenIsAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("20 children is the limit, not above it: %v", err)
 	}
-	if len(jobs) != 0 {
-		t.Errorf("got %d jobs from empty children, want 0", len(jobs))
+	if len(jobs) != 1 {
+		t.Errorf("got %d jobs, want 1", len(jobs))
 	}
-	if n := s.hits(); n != 21 {
-		t.Errorf("requests = %d, want 21 (index + 20 children)", n)
+	if n := s.hits(); n != 22 {
+		t.Errorf("requests = %d, want 22 (index + 20 children + 1 job page)", n)
 	}
 }
 
@@ -566,12 +655,19 @@ func TestJSONLDFetch_Filter(t *testing.T) {
 	})
 
 	t.Run("filter on a list with no URL at all is an empty board", func(t *testing.T) {
-		// R2 needs at least one URL; with none, R3 applies (new board: empty).
+		// R2 needs at least one URL; with none, R3 applies: an empty list
+		// (of a new board: believed after RefreshAfter, F1).
 		s := newJLSite(t)
 		s.handle("/sitemap.xml", jlXML(jlURLSet()))
-		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+		cfg := JSONLDConfig{CacheDir: t.TempDir(), RefreshAfter: 2 * time.Hour}
+		slug := s.url("/sitemap.xml#/job/")
 
-		jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/sitemap.xml#/job/")))
+		jobs, err := newJL(s, 0, cfg, &jlClock{jlStart}).Fetch(context.Background(), slug)
+		jlMustFail(t, jobs, err)
+		if err != nil && !strings.Contains(err.Error(), "list is empty") {
+			t.Errorf("err = %q, want the empty-list error, not a filter error", err)
+		}
+		jobs = jlOK(t)(newJL(s, 0, cfg, &jlClock{jlStart.Add(2 * time.Hour)}).Fetch(context.Background(), slug))
 		if len(jobs) != 0 {
 			t.Errorf("got %d jobs, want 0", len(jobs))
 		}
@@ -617,29 +713,40 @@ func TestJSONLDFetch_Filter(t *testing.T) {
 	})
 }
 
+// TestJSONLDFetch_EmptyBoard (F1): a new board has no cache file, which
+// cannot tell a new board from a lost cache. So its empty list fails until
+// it stayed empty for RefreshAfter; from then on the cache is known and
+// empty, and an empty list is (empty, nil) at once.
 func TestJSONLDFetch_EmptyBoard(t *testing.T) {
-	cases := map[string]string{
-		"empty urlset":   jlURLSet(),
-		"empty ItemList": jlItemListPage(map[string]any{"numberOfItems": 0, "itemListElement": []any{}}),
+	cases := map[string]http.HandlerFunc{
+		"empty urlset":   jlXML(jlURLSet()),
+		"empty ItemList": jlHTML(jlItemListPage(map[string]any{"numberOfItems": 0, "itemListElement": []any{}})),
 	}
-	for name, body := range cases {
+	for name, list := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newJLSite(t)
-			if strings.HasPrefix(body, "<?xml") {
-				s.handle("/list", jlXML(body))
-			} else {
-				s.handle("/list", jlHTML(body))
-			}
-			j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+			s.handle("/list", list)
+			dir := t.TempDir()
+			clock := &jlClock{jlStart}
+			cfg := JSONLDConfig{RefreshAfter: 2 * time.Hour}
 
-			jobs, err := j.Fetch(context.Background(), s.url("/list"))
-			if err != nil {
-				t.Fatalf("an empty board is (empty, nil), got error: %v", err)
-			}
-			if len(jobs) != 0 {
-				t.Errorf("got %d jobs, want 0", len(jobs))
+			jobs, err := jlFetchAt(s, dir, clock, cfg, 0)
+			jlMustFail(t, jobs, err)
+			if err != nil && !strings.Contains(err.Error(), "list is empty") {
+				t.Errorf("new board: err = %q, want it to contain %q", err, "list is empty")
 			}
 			jlWantRequests(t, s, "/list")
+
+			for _, at := range []time.Duration{2 * time.Hour, 2*time.Hour + time.Minute} {
+				jobs, err := jlFetchAt(s, dir, clock, cfg, at)
+				if err != nil {
+					t.Fatalf("at %v: an empty board is (empty, nil), got error: %v", at, err)
+				}
+				if jobs == nil || len(jobs) != 0 {
+					t.Errorf("at %v: got %v, want an empty, non-nil slice", at, jobs)
+				}
+				jlWantRequests(t, s, "/list")
+			}
 		})
 	}
 }
@@ -661,7 +768,7 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 	// validItemList is a careers page block with one job URL.
 	validItemList := jlJSON(map[string]any{
 		"@context": "https://schema.org", "@type": "ItemList", "numberOfItems": 1,
-		"itemListElement": []any{map[string]any{"@type": "ListItem", "position": 1, "url": "/jobs/1"}},
+		"itemListElement": []any{jlListItem(1, "/jobs/1")},
 	})
 
 	cases := []struct {
@@ -673,7 +780,7 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 		wantIsNot    []error
 		wantContains string // "" or a part of the error text, any case
 	}{
-		{name: "404", setup: func(s, _ *jlSite) { s.handle("/list", jlStatus(404)) }, wantIs: ErrNotFound},
+		{name: "404", setup: func(s, _ *jlSite) { s.handle("/list", jlStatus(404)) }, wantIs: ErrNotFound, wantContains: "status 404"},
 		{name: "429", setup: func(s, _ *jlSite) { s.handle("/list", jlStatus(429)) }, wantIs: ErrRateLimited},
 		{name: "500 is neither not found nor rate limited", wantIsNot: []error{ErrNotFound, ErrRateLimited},
 			setup: func(s, _ *jlSite) { s.handle("/list", jlStatus(500)) }},
@@ -716,19 +823,14 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 		}},
 		{name: "numberOfItems smaller than the items", setup: func(s, _ *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"numberOfItems": 1,
-				"itemListElement": []any{
-					map[string]any{"@type": "ListItem", "position": 1, "url": "/jobs/1"},
-					map[string]any{"@type": "ListItem", "position": 2, "url": "/jobs/2"},
-				},
+				"numberOfItems":   1,
+				"itemListElement": []any{jlListItem(1, "/jobs/1"), jlListItem(2, "/jobs/2")},
 			})))
 		}},
 		{name: "numberOfItems not a number", setup: func(s, _ *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"numberOfItems": "many",
-				"itemListElement": []any{
-					map[string]any{"@type": "ListItem", "position": 1, "url": "/jobs/1"},
-				},
+				"numberOfItems":   "many",
+				"itemListElement": []any{jlListItem(1, "/jobs/1")},
 			})))
 		}},
 		{name: "sitemap without loc in an index (S11)", setup: func(s, _ *jlSite) {
@@ -743,7 +845,7 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 		}},
 		{name: "ItemList URL with user info (S4)", setup: func(s, _ *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"itemListElement": []any{map[string]any{"@type": "ListItem", "position": 1, "url": withUserInfo(s.url("/jobs/1"))}},
+				"itemListElement": []any{jlListItem(1, withUserInfo(s.url("/jobs/1")))},
 			})))
 		}},
 		{name: "child sitemap URL with user info (S4)", setup: func(s, _ *jlSite) {
@@ -773,19 +875,13 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 		}},
 		{name: "numberOfItems differs from items", setup: func(s, _ *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"numberOfItems": 3,
-				"itemListElement": []any{
-					map[string]any{"@type": "ListItem", "position": 1, "url": "/jobs/1"},
-					map[string]any{"@type": "ListItem", "position": 2, "url": "/jobs/2"},
-				},
+				"numberOfItems":   3,
+				"itemListElement": []any{jlListItem(1, "/jobs/1"), jlListItem(2, "/jobs/2")},
 			})))
 		}},
 		{name: "ListItem without URL", setup: func(s, _ *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"itemListElement": []any{
-					map[string]any{"@type": "ListItem", "position": 1, "url": "/jobs/1"},
-					map[string]any{"@type": "ListItem", "position": 2, "name": "No URL"},
-				},
+				"itemListElement": []any{jlListItem(1, "/jobs/1"), map[string]any{"@type": "ListItem", "position": 2, "name": "No URL"}},
 			})))
 		}},
 		{name: "url without loc", setup: func(s, _ *jlSite) {
@@ -805,7 +901,7 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 		}},
 		{name: "ItemList URL on another host", setup: func(s, other *jlSite) {
 			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
-				"itemListElement": []any{map[string]any{"@type": "ListItem", "position": 1, "url": other.url("/jobs/2")}},
+				"itemListElement": []any{jlListItem(1, other.url("/jobs/2"))},
 			})))
 		}},
 		{name: "list redirects to another host", setup: func(s, other *jlSite) {
@@ -830,13 +926,7 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 			s.handle("/list", jlXML(jlSitemapIndex(other.url("/child.xml"))))
 		}},
 		{name: "index with 21 children", setup: func(s, _ *jlSite) {
-			var children []string
-			for i := range 21 {
-				p := fmt.Sprintf("/child-%d.xml", i)
-				children = append(children, s.url(p))
-				s.handle(p, jlXML(jlURLSet()))
-			}
-			s.handle("/list", jlXML(jlSitemapIndex(children...)))
+			s.handle("/list", jlXML(jlSitemapIndex(jlChildSitemaps(s, 21)...)))
 		}},
 	}
 	for _, tc := range cases {
@@ -894,6 +984,65 @@ func TestJSONLDFetch_5000JobURLsIsAllowed(t *testing.T) {
 	if !strings.Contains(err.Error(), "50 of 5000 job pages") {
 		t.Errorf("err = %q, want it to contain %q", err, "50 of 5000 job pages")
 	}
+}
+
+// TestJSONLDFetch_TooManyListedURLs (F10): the list and its child sitemaps
+// may hold at most 50,000 <loc> entries together, counted before the
+// filter; the fetch fails as soon as a decoded document passes it, and no
+// further child is requested.
+func TestJSONLDFetch_TooManyListedURLs(t *testing.T) {
+	if jsonLDMaxListedURLs != 50000 {
+		t.Fatalf("jsonLDMaxListedURLs = %d, want 50000", jsonLDMaxListedURLs)
+	}
+	// otherURLs are n URLs that the filter "#/jobs/" drops.
+	otherURLs := func(s *jlSite, n int) []string {
+		urls := make([]string, n)
+		for i := range urls {
+			urls[i] = s.url(fmt.Sprintf("/about/%d", i))
+		}
+		return urls
+	}
+	newSite := func(t *testing.T) *jlSite {
+		s := newJLSite(t)
+		s.handle("/jobs/1", jlHTML(jlJobPage(jlPosting("One"))))
+		return s
+	}
+
+	t.Run("50,000 in one sitemap is allowed", func(t *testing.T) {
+		s := newSite(t)
+		s.handle("/list", jlXML(jlURLSet(append(otherURLs(s, 49999), s.url("/jobs/1"))...)))
+		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+		if jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/list#/jobs/"))); len(jobs) != 1 {
+			t.Errorf("got %d jobs, want 1", len(jobs))
+		}
+	})
+
+	t.Run("50,001 in one sitemap fails", func(t *testing.T) {
+		s := newSite(t)
+		s.handle("/list", jlXML(jlURLSet(append(otherURLs(s, 50000), s.url("/jobs/1"))...)))
+		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+		jobs, err := j.Fetch(context.Background(), s.url("/list#/jobs/"))
+		jlMustFail(t, jobs, err)
+		if err != nil && !strings.Contains(err.Error(), "more than 50000") {
+			t.Errorf("err = %q, want it to say %q", err, "more than 50000")
+		}
+		jlWantRequests(t, s, "/list")
+	})
+
+	t.Run("50,001 over two child sitemaps fails before the third", func(t *testing.T) {
+		s := newSite(t)
+		s.handle("/child-0.xml", jlXML(jlURLSet(otherURLs(s, 30000)...)))
+		s.handle("/child-1.xml", jlXML(jlURLSet(append(otherURLs(s, 20000), s.url("/jobs/1"))...)))
+		s.handle("/child-2.xml", jlXML(jlURLSet(s.url("/jobs/1"))))
+		s.handle("/list", jlXML(jlSitemapIndex(s.url("/child-0.xml"), s.url("/child-1.xml"), s.url("/child-2.xml"))))
+		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+		jobs, err := j.Fetch(context.Background(), s.url("/list#/jobs/"))
+		jlMustFail(t, jobs, err)
+		if err != nil && !strings.Contains(err.Error(), "more than 50000") {
+			t.Errorf("err = %q, want it to say %q", err, "more than 50000")
+		}
+		jlWantRequests(t, s, "/list", "/child-0.xml", "/child-1.xml")
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,26 +1158,46 @@ func TestJSONLDFetch_CacheFolderAndFiles(t *testing.T) {
 	jlWantRequests(t, s2, "/sitemap.xml")
 }
 
+// jlCacheDamages are the ways a cache file can be lost: each one turns
+// every file in the cache folder dir into an unknown cache.
+var jlCacheDamages = map[string]func(t *testing.T, dir string){
+	"lost": func(t *testing.T, dir string) {
+		for _, name := range jlCacheFiles(t, dir) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	},
+	"broken": func(t *testing.T, dir string) {
+		for _, name := range jlCacheFiles(t, dir) {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	},
+	"another version": func(t *testing.T, dir string) {
+		for _, name := range jlCacheFiles(t, dir) {
+			path := filepath.Join(dir, name)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file map[string]any
+			if err := json.Unmarshal(data, &file); err != nil {
+				t.Fatal(err)
+			}
+			file["version"] = 1
+			if err := os.WriteFile(path, []byte(jlJSON(file)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	},
+}
+
 func TestJSONLDFetch_LostOrBrokenCacheIsEmpty(t *testing.T) {
 	// A lost or unreadable cache file is an empty cache: with a budget
 	// below the board size the fetch fails; it never returns part of it.
-	damage := map[string]func(t *testing.T, dir string){
-		"lost": func(t *testing.T, dir string) {
-			for _, name := range jlCacheFiles(t, dir) {
-				if err := os.Remove(filepath.Join(dir, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		},
-		"broken": func(t *testing.T, dir string) {
-			for _, name := range jlCacheFiles(t, dir) {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte("{not json"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-		},
-	}
-	for name, breakCache := range damage {
+	for name, breakCache := range jlCacheDamages {
 		t.Run(name, func(t *testing.T) {
 			s := newJLSite(t)
 			s.serveBoard("/sitemap.xml", "/jobs/a", "/jobs/b", "/jobs/c")
@@ -1282,11 +1451,7 @@ func TestJSONLDFetch_RefreshOldestFirst(t *testing.T) {
 	dir := t.TempDir()
 	clock := &jlClock{jlStart}
 	cfg := JSONLDConfig{CacheDir: dir, PagesPerFetch: 1, RefreshAfter: 2 * time.Hour}
-	fetch := func(at time.Duration) ([]Job, error) {
-		s.forget()
-		clock.t = jlStart.Add(at)
-		return newJL(s, 0, cfg, clock).Fetch(context.Background(), s.url("/list"))
-	}
+	fetch := func(at time.Duration) ([]Job, error) { return jlFetchAt(s, dir, clock, cfg, at) }
 
 	// Read times: c at 0, b at 10m, a at 20m (list order c, b, a).
 	list("/jobs/c", "/jobs/b", "/jobs/a")
@@ -1391,31 +1556,69 @@ func TestJSONLDFetch_FailedRefreshKeepsTheOldEntry(t *testing.T) {
 	jlWantRequests(t, s, "/list")
 }
 
+// TestJSONLDFetch_EntriesThatLeftTheListAreDropped (F5): an entry whose URL
+// left the list is not returned, but kept until it is old: a list that is
+// short for one poll does not cost every page again. Then it is dropped.
 func TestJSONLDFetch_EntriesThatLeftTheListAreDropped(t *testing.T) {
 	s := newJLSite(t)
 	dir := t.TempDir()
 	clock := &jlClock{jlStart}
-	fetch := func() []Job {
+	fetch := func(at time.Duration) []Job {
 		t.Helper()
-		s.forget()
-		return jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: dir}, clock).Fetch(context.Background(), s.url("/list")))
+		return jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, at))
 	}
 
 	s.serveBoard("/list", "/jobs/a", "/jobs/b")
-	fetch()
+	fetch(0)
 
 	s.serveBoard("/list", "/jobs/a")
-	if jobs := fetch(); len(jobs) != 1 {
-		t.Errorf("got %d jobs, want 1", len(jobs))
+	if jobs := fetch(10 * time.Minute); len(jobs) != 1 {
+		t.Errorf("b left: got %d jobs, want 1", len(jobs))
 	}
 	jlWantRequests(t, s, "/list")
 
-	// b comes back: its entry was dropped, so it is read again.
+	// b comes back the next poll: its entry was kept, no page is read.
 	s.serveBoard("/list", "/jobs/a", "/jobs/b")
-	if jobs := fetch(); len(jobs) != 2 {
-		t.Errorf("got %d jobs, want 2", len(jobs))
+	if jobs := fetch(20 * time.Minute); len(jobs) != 2 {
+		t.Errorf("b back: got %d jobs, want 2", len(jobs))
 	}
+	jlWantRequests(t, s, "/list")
+
+	// b leaves again; once its entry is old (default RefreshAfter 24h) it
+	// is dropped from the file, and read again when b comes back.
+	s.serveBoard("/list", "/jobs/a")
+	fetch(30 * time.Minute)
+	if !strings.Contains(jlCacheText(t, dir), s.url("/jobs/b")) {
+		t.Errorf("b's entry dropped while it is fresh")
+	}
+	fetch(25 * time.Hour)
+	if strings.Contains(jlCacheText(t, dir), s.url("/jobs/b")) {
+		t.Errorf("b's entry kept after it got old")
+	}
+	s.serveBoard("/list", "/jobs/a", "/jobs/b")
+	fetch(25*time.Hour + time.Minute)
 	jlWantRequests(t, s, "/list", "/jobs/b")
+}
+
+// TestJSONLDFetch_FailureCountThatLeftTheListIsDropped (F5): an entry that
+// only counts failures (F3) is dropped as soon as its URL leaves the list.
+func TestJSONLDFetch_FailureCountThatLeftTheListIsDropped(t *testing.T) {
+	s := newJLSite(t)
+	dir := t.TempDir()
+	clock := &jlClock{jlStart}
+	s.serveBoard("/list", "/jobs/a", "/jobs/bad")
+	s.handle("/jobs/bad", jlStatus(500))
+	jobs, err := jlFetchAt(s, dir, clock, JSONLDConfig{}, 0)
+	jlMustFail(t, jobs, err)
+	if !strings.Contains(jlCacheText(t, dir), s.url("/jobs/bad")) {
+		t.Fatalf("no failure count stored for the failed page")
+	}
+
+	s.serveBoard("/list", "/jobs/a")
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Minute))
+	if strings.Contains(jlCacheText(t, dir), s.url("/jobs/bad")) {
+		t.Errorf("failure count kept after its URL left the list")
+	}
 }
 
 func TestJSONLDFetch_PagesOneAtATimeWithAPause(t *testing.T) {
@@ -1605,19 +1808,12 @@ func TestJSONLDFetch_PostedAt(t *testing.T) {
 		{"2026-11-20T10:00:00+02:00", "2026-11-20T08:00:00Z"},
 		{"next week", ""}, // unreadable → empty
 	}
-	s := newJLSite(t)
-	var urls []string
+	pages := make([]string, len(cases))
 	for i, tc := range cases {
-		p := fmt.Sprintf("/jobs/%d", i)
-		urls = append(urls, s.url(p))
-		s.handle(p, jlHTML(jlJobPage(jlJSON(map[string]any{
-			"@type": "JobPosting", "title": "T", "datePosted": tc.datePosted,
-		}))))
+		pages[i] = jlJobPage(jlJSON(map[string]any{"@type": "JobPosting", "title": "T", "datePosted": tc.datePosted}))
 	}
-	s.handle("/list", jlXML(jlURLSet(urls...)))
-	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
 
-	jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/list")))
+	jobs := jlFetchPages(t, pages...)
 	if len(jobs) != len(cases) {
 		t.Fatalf("got %d jobs, want %d", len(jobs), len(cases))
 	}
@@ -1676,17 +1872,12 @@ func TestJSONLDFetch_WhereTheJobPostingIs(t *testing.T) {
 		{"</HTML> in capitals", strings.Replace(jlJobPage(`{"@type":"JobPosting","title":"Capitals"}`), "</html>", "</HTML>", 1), "Capitals"},
 		{"much whitespace after </html>", jlJobPage(`{"@type":"JobPosting","title":"Whitespace"}`) + strings.Repeat(" \n\t\r", 600), "Whitespace"},
 	}
-	s := newJLSite(t)
-	var urls []string
+	pages := make([]string, len(cases))
 	for i, tc := range cases {
-		p := fmt.Sprintf("/jobs/%d", i)
-		urls = append(urls, s.url(p))
-		s.handle(p, jlHTML(tc.page))
+		pages[i] = tc.page
 	}
-	s.handle("/list", jlXML(jlURLSet(urls...)))
-	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
 
-	jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/list")))
+	jobs := jlFetchPages(t, pages...)
 	if len(jobs) != len(cases) {
 		t.Fatalf("got %d jobs (%q), want %d", len(jobs), jlTitles(jobs), len(cases))
 	}
@@ -1830,9 +2021,7 @@ func TestJSONLDFetch_StoredJobNeedsThreeMisses(t *testing.T) {
 			clock := &jlClock{jlStart}
 			fetch := func(at time.Duration) []Job {
 				t.Helper()
-				s.forget()
-				clock.t = jlStart.Add(at)
-				return jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: dir}, clock).Fetch(context.Background(), s.url("/list")))
+				return jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, at))
 			}
 			fetch(0)
 
@@ -1872,9 +2061,7 @@ func TestJSONLDFetch_GoodReadResetsTheMisses(t *testing.T) {
 	clock := &jlClock{jlStart}
 	fetch := func(at time.Duration) []Job {
 		t.Helper()
-		s.forget()
-		clock.t = jlStart.Add(at)
-		return jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: dir}, clock).Fetch(context.Background(), s.url("/list")))
+		return jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, at))
 	}
 	wantA := func(step string, jobs []Job, title string) {
 		t.Helper()
@@ -1911,11 +2098,7 @@ func TestJSONLDFetch_EmptyListWithStoredJobs(t *testing.T) {
 	dir := t.TempDir()
 	clock := &jlClock{jlStart}
 	cfg := JSONLDConfig{CacheDir: dir, RefreshAfter: 2 * time.Hour}
-	fetch := func(at time.Duration) ([]Job, error) {
-		s.forget()
-		clock.t = jlStart.Add(at)
-		return newJL(s, 0, cfg, clock).Fetch(context.Background(), s.url("/list"))
-	}
+	fetch := func(at time.Duration) ([]Job, error) { return jlFetchAt(s, dir, clock, cfg, at) }
 	empty := func() { s.handle("/list", jlXML(jlURLSet())) }
 	full := func() { s.serveBoard("/list", "/jobs/a", "/jobs/b") }
 	mustBeEmptyError := func(step string, jobs []Job, err error) {
@@ -1961,6 +2144,156 @@ func TestJSONLDFetch_EmptyListWithStoredJobs(t *testing.T) {
 	full()
 	jlOK(t)(fetch(3 * time.Hour))
 	jlWantRequests(t, s, "/list", "/jobs/a", "/jobs/b")
+}
+
+// TestJSONLDFetch_EmptyListWithUnknownCache (F1): a lost, broken or
+// other-version cache file cannot tell whether the poller stored jobs of
+// the board, so an empty list waits RefreshAfter, as with stored jobs.
+func TestJSONLDFetch_EmptyListWithUnknownCache(t *testing.T) {
+	for name, breakCache := range jlCacheDamages {
+		t.Run(name, func(t *testing.T) {
+			s := newJLSite(t)
+			dir := t.TempDir()
+			clock := &jlClock{jlStart}
+			cfg := JSONLDConfig{RefreshAfter: 2 * time.Hour}
+			s.serveBoard("/list", "/jobs/a", "/jobs/b")
+			jlOK(t)(jlFetchAt(s, dir, clock, cfg, 0))
+
+			breakCache(t, dir)
+			s.handle("/list", jlXML(jlURLSet()))
+			jobs, err := jlFetchAt(s, dir, clock, cfg, 10*time.Minute)
+			jlMustFail(t, jobs, err)
+			if err != nil && !strings.Contains(err.Error(), "list is empty") {
+				t.Errorf("err = %q, want it to contain %q", err, "list is empty")
+			}
+
+			// Still empty after RefreshAfter: believed.
+			if jobs := jlOK(t)(jlFetchAt(s, dir, clock, cfg, 10*time.Minute+2*time.Hour)); len(jobs) != 0 {
+				t.Errorf("accepted empty list: got %d jobs, want 0", len(jobs))
+			}
+		})
+	}
+}
+
+// TestJSONLDFetch_FilterMatchesNothingWithStoredJobs (F2): when the board's
+// last job leaves, the list may still hold other URLs that the filter drops.
+// With stored jobs this is treated like an empty list (believed after
+// RefreshAfter); without one it stays the filter error (a typo in a slug).
+func TestJSONLDFetch_FilterMatchesNothingWithStoredJobs(t *testing.T) {
+	s := newJLSite(t)
+	cfg := JSONLDConfig{CacheDir: t.TempDir(), RefreshAfter: 2 * time.Hour}
+	slug := s.url("/sitemap.xml#/jobs/")
+	fetch := func(at time.Duration) ([]Job, error) {
+		s.forget()
+		return newJL(s, 0, cfg, &jlClock{jlStart.Add(at)}).Fetch(context.Background(), slug)
+	}
+	s.serveBoard("/sitemap.xml", "/jobs/a", "/about")
+	if jobs := jlOK(t)(fetch(0)); len(jobs) != 1 {
+		t.Fatalf("got %d jobs, want 1", len(jobs))
+	}
+
+	// The last job left; only /about is listed.
+	s.serveBoard("/sitemap.xml", "/about")
+	jobs, err := fetch(10 * time.Minute)
+	jlMustFail(t, jobs, err)
+	if err != nil && !strings.Contains(err.Error(), "believed if still empty at") {
+		t.Errorf("err = %q, want it to say when the empty board is believed", err)
+	}
+	jlWantRequests(t, s, "/sitemap.xml")
+
+	// Still so after RefreshAfter: believed, the job is delisted.
+	if jobs := jlOK(t)(fetch(10*time.Minute + 2*time.Hour)); len(jobs) != 0 {
+		t.Errorf("believed: got %d jobs, want 0", len(jobs))
+	}
+
+	// No stored job now, but the board is known: it stays empty, no error.
+	if jobs := jlOK(t)(fetch(3 * time.Hour)); len(jobs) != 0 {
+		t.Errorf("known empty board: got %d jobs, want 0", len(jobs))
+	}
+
+	// Lost cache file: the board is unknown again, so the filter error.
+	if err := os.RemoveAll(cfg.CacheDir); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err = fetch(4 * time.Hour)
+	jlMustFail(t, jobs, err)
+	if err != nil && !strings.Contains(err.Error(), "filter matches 0 of 1 urls") {
+		t.Errorf("unknown board: err = %q, want it to contain %q", err, "filter matches 0 of 1 urls")
+	}
+}
+
+// TestJSONLDFetch_PageThatAlwaysFailsBecomesNoJob (F3): a page that was
+// never read and fails jsonLDFailuresBeforeNoJob reads in a row (one per
+// fetch) is stored as "no job here", so the board can finish without it.
+func TestJSONLDFetch_PageThatAlwaysFailsBecomesNoJob(t *testing.T) {
+	if jsonLDFailuresBeforeNoJob != 3 {
+		t.Fatalf("jsonLDFailuresBeforeNoJob = %d, want 3", jsonLDFailuresBeforeNoJob)
+	}
+	captured := jlCaptureLog(t)
+	s := newJLSite(t)
+	s.serveBoard("/list", "/jobs/a", "/jobs/bad")
+	s.handle("/jobs/bad", jlHTML(jlJobPage(`{"@context":"https://schema.org","@type":"JobPosting","description":"<p>No title</p>"}`)))
+	dir := t.TempDir()
+	clock := &jlClock{jlStart}
+
+	for poll := 1; poll <= 2; poll++ {
+		jobs, err := jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Duration(poll)*time.Minute)
+		jlMustFail(t, jobs, err)
+		if err != nil && !strings.Contains(err.Error(), "1 of 2 job pages") {
+			t.Errorf("poll %d: err = %q, want it to contain %q", poll, err, "1 of 2 job pages")
+		}
+	}
+	if strings.Contains(captured.String(), "/jobs/bad") {
+		t.Errorf("logged before the third failure:\n%s", captured)
+	}
+
+	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 3*time.Minute))
+	if want := []string{"Job /jobs/a"}; !slices.Equal(jlTitles(jobs), want) {
+		t.Errorf("poll 3: titles = %q, want %q", jlTitles(jobs), want)
+	}
+	logged := captured.String()
+	for _, want := range []string{s.url("/list"), s.url("/jobs/bad"), "without a title"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log = %q, want it to name %q", logged, want)
+		}
+	}
+
+	// Now a fresh "no job here" entry: not read again soon.
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 4*time.Minute))
+	jlWantRequests(t, s, "/list")
+}
+
+// TestJSONLDFetch_NeverTriedPagesBeforeRepeatFailures (F3): pages with no
+// entry come first, then pages that failed before (fewest failures first,
+// then list order), then old entries.
+func TestJSONLDFetch_NeverTriedPagesBeforeRepeatFailures(t *testing.T) {
+	s := newJLSite(t)
+	s.handle("/jobs/p", jlStatus(500))
+	s.handle("/jobs/q", jlStatus(500))
+	s.handle("/jobs/new", jlHTML(jlJobPage(jlPosting("New"))))
+	list := func(paths ...string) {
+		urls := make([]string, len(paths))
+		for i, p := range paths {
+			urls[i] = s.url(p)
+		}
+		s.handle("/list", jlXML(jlURLSet(urls...)))
+	}
+	dir := t.TempDir()
+	clock := &jlClock{jlStart}
+	cfg := JSONLDConfig{PagesPerFetch: 1}
+	pollReads := func(poll int, want string) {
+		t.Helper()
+		jlFetchAt(s, dir, clock, cfg, time.Duration(poll)*time.Minute)
+		jlWantRequests(t, s, "/list", want)
+	}
+
+	list("/jobs/p", "/jobs/q")
+	pollReads(1, "/jobs/p") // p: 1 failure
+	pollReads(2, "/jobs/q") // never tried before p again; q: 1 failure
+	pollReads(3, "/jobs/p") // both 1 failure: list order; p: 2 failures
+	pollReads(4, "/jobs/q") // fewest failures first; q: 2 failures
+	list("/jobs/p", "/jobs/q", "/jobs/new")
+	pollReads(5, "/jobs/new") // never tried first, though last in the list
 }
 
 // TestJSONLDFetch_EmptyListWithoutStoredJobs (R3): with no job entry (all
@@ -2020,14 +2353,53 @@ func TestJSONLDFetch_NotFinishedErrorWording(t *testing.T) {
 			t.Errorf("err = %q names a later failure; only the first one", err)
 		}
 	})
+
+	t.Run("stopped by the fetch deadline", func(t *testing.T) {
+		// F4: the pause before page b would pass the deadline.
+		s := newJLSite(t)
+		s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c")
+		slug := s.url("/list")
+		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+		j.pageDelay = time.Hour
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		jobs, err := j.Fetch(ctx, slug)
+		jlMustFail(t, jobs, err)
+		if want := "jsonld " + slug + ": not finished: stopped by the fetch deadline after 1 of 3 job pages"; err.Error() != want {
+			t.Errorf("err =\n  %q\nwant\n  %q", err, want)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		// The answer that came with the cancel is not trusted: 0 pages.
+		s := newJLSite(t)
+		s.serveBoard("/list", "/jobs/a", "/jobs/b")
+		slug := s.url("/list")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s.handle("/jobs/a", func(w http.ResponseWriter, r *http.Request) {
+			jlHTML(jlJobPage(jlPosting("A")))(w, r)
+			cancel()
+		})
+		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+		jobs, err := j.Fetch(ctx, slug)
+		jlMustFail(t, jobs, err)
+		if want := "jsonld " + slug + ": not finished: cancelled after 0 of 2 job pages: context canceled"; err.Error() != want {
+			t.Errorf("err =\n  %q\nwant\n  %q", err, want)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want errors.Is context.Canceled", err)
+		}
+	})
 }
 
 // TestJSONLDFetch_HTMLEntitiesInFields (S5): title, each office part and each
 // department are HTML-unescaped, then trimmed. S10: an address given as an
 // array uses its first element.
 func TestJSONLDFetch_HTMLEntitiesInFields(t *testing.T) {
-	s := newJLSite(t)
-	s.handle("/jobs/a", jlHTML(jlJobPage(jlJSON(map[string]any{
+	jobs := jlFetchPages(t, jlJobPage(jlJSON(map[string]any{
 		"@type":                "JobPosting",
 		"title":                "  R&amp;D Engineer &#8211; GPU&nbsp;",
 		"occupationalCategory": " Research &amp; Development ",
@@ -2041,11 +2413,7 @@ func TestJSONLDFetch_HTMLEntitiesInFields(t *testing.T) {
 				map[string]any{"addressLocality": "Leipzig", "addressCountry": "DE"},
 			}},
 		},
-	}))))
-	s.handle("/list", jlXML(jlURLSet(s.url("/jobs/a"))))
-	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
-
-	jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/list")))
+	})))
 	if len(jobs) != 1 {
 		t.Fatalf("got %d jobs, want 1", len(jobs))
 	}
@@ -2058,6 +2426,87 @@ func TestJSONLDFetch_HTMLEntitiesInFields(t *testing.T) {
 	}
 	if want := []string{"Saint-Étienne, Auvergne-Rhône-Alpes, France", "Utrecht, NL"}; !slices.Equal(job.Offices, want) {
 		t.Errorf("Offices = %q, want %q", job.Offices, want)
+	}
+}
+
+// TestJSONLDFetch_HiddenCharactersRemoved (F11): control characters (a
+// terminal escape) and format characters (U+202E, zero-width space) are
+// removed from every text field; a tab becomes a space; the description
+// keeps its lines.
+func TestJSONLDFetch_HiddenCharactersRemoved(t *testing.T) {
+	jobs := jlFetchPages(t,
+		jlJobPage(jlJSON(map[string]any{
+			"@type":                "JobPosting",
+			"title":                "\x1b[31mGPU\u202e Engineer\u200b",
+			"description":          "<p>Line one\x1b[0m</p><p>Line\u202e two</p>",
+			"occupationalCategory": "Research\u200b & Development",
+			"employmentType":       "FULL\x07_TIME",
+			"jobLocation":          map[string]any{"address": map[string]any{"addressLocality": "Leip\u202ezig", "addressCountry": "DE"}},
+		})),
+		jlJobPage(jlJSON(map[string]any{"@type": "JobPosting", "title": "&#x202E;Senior\tEngineer"})),
+	)
+	if len(jobs) != 2 {
+		t.Fatalf("got %d jobs, want 2", len(jobs))
+	}
+	job := jobs[0]
+	if want := "[31mGPU Engineer"; job.Title != want {
+		t.Errorf("Title = %q, want %q", job.Title, want)
+	}
+	if want := "Line one[0m\nLine two"; job.Description != want {
+		t.Errorf("Description = %q, want %q", job.Description, want)
+	}
+	if want := []string{"Research & Development"}; !slices.Equal(job.Departments, want) {
+		t.Errorf("Departments = %q, want %q", job.Departments, want)
+	}
+	if want := "FULL_TIME"; job.EmploymentType != want {
+		t.Errorf("EmploymentType = %q, want %q", job.EmploymentType, want)
+	}
+	if want := []string{"Leipzig, DE"}; !slices.Equal(job.Offices, want) || job.Location != "Leipzig, DE" {
+		t.Errorf("Offices = %q, Location = %q, want %q", job.Offices, job.Location, want)
+	}
+	if want := "Senior Engineer"; jobs[1].Title != want {
+		t.Errorf("Title from HTML entities = %q, want %q", jobs[1].Title, want)
+	}
+}
+
+// TestJSONLDFetch_LongTextsAreCut (F11): each field has a limit in
+// runes; a cut text ends with "…" and stays valid UTF-8.
+func TestJSONLDFetch_LongTextsAreCut(t *testing.T) {
+	offices := make([]any, 5)
+	for i := range offices {
+		offices[i] = map[string]any{"address": map[string]any{"addressLocality": fmt.Sprintf("%d%s", i, strings.Repeat("ö", 400))}}
+	}
+	jobs := jlFetchPages(t, jlJobPage(jlJSON(map[string]any{
+		"@type":                "JobPosting",
+		"title":                strings.Repeat("é", 400),
+		"description":          "<p>" + strings.Repeat("a", 100_050) + "</p>",
+		"occupationalCategory": strings.Repeat("x", 400),
+		"employmentType":       strings.Repeat("y", 150),
+		"jobLocation":          offices,
+	})))
+	if len(jobs) != 1 {
+		t.Fatalf("got %d jobs, want 1", len(jobs))
+	}
+	job := jobs[0]
+	fields := []struct {
+		name     string
+		text     string
+		maxRunes int
+	}{
+		{"Title", job.Title, 300},
+		{"Description", job.Description, 100_000},
+		{"Department", job.Departments[0], 300},
+		{"EmploymentType", job.EmploymentType, 100},
+		{"Office", job.Offices[0], 300},
+		{"Location", job.Location, 1000},
+	}
+	for _, field := range fields {
+		if n := utf8.RuneCountInString(field.text); n != field.maxRunes {
+			t.Errorf("%s has %d runes, want %d", field.name, n, field.maxRunes)
+		}
+		if !strings.HasSuffix(field.text, "…") || !utf8.ValidString(field.text) {
+			t.Errorf("%s = %.40q...%q, want valid UTF-8 ending with …", field.name, field.text, field.text[max(0, len(field.text)-8):])
+		}
 	}
 }
 
@@ -2318,7 +2767,7 @@ func TestJSONLDFetch_CacheFolderNotWritable(t *testing.T) {
 }
 
 // TestJSONLDFetch_DeadlineSavesProgress: when the context deadline ends the
-// page loop (here: during the pause), the pages read so far are saved.
+// page loop (here: the pause would pass it), the pages read so far are saved.
 func TestJSONLDFetch_DeadlineSavesProgress(t *testing.T) {
 	s := newJLSite(t)
 	s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c")
@@ -2331,6 +2780,9 @@ func TestJSONLDFetch_DeadlineSavesProgress(t *testing.T) {
 	defer cancel()
 	jobs, err := j.Fetch(ctx, s.url("/list"))
 	jlMustFail(t, jobs, err)
+	if err != nil && !strings.Contains(err.Error(), "stopped by the fetch deadline after 1 of 3 job pages") {
+		t.Errorf("err = %q, want it to contain %q", err, "stopped by the fetch deadline after 1 of 3 job pages")
+	}
 	jlWantRequests(t, s, "/list", "/jobs/a")
 
 	// A new process reads only b and c.
@@ -2340,6 +2792,82 @@ func TestJSONLDFetch_DeadlineSavesProgress(t *testing.T) {
 		t.Errorf("got %d jobs, want 3", len(jobs))
 	}
 	jlWantRequests(t, s, "/list", "/jobs/b", "/jobs/c")
+}
+
+// newJLWithTimeout is newJL with a client whose Timeout (for one request)
+// is timeout.
+func newJLWithTimeout(s *jlSite, timeout time.Duration, cfg JSONLDConfig, clock *jlClock) *JSONLD {
+	client := *s.server.Client()
+	client.Timeout = timeout
+	j := NewJSONLD(&client, 0, cfg)
+	j.pageDelay = 0
+	j.now = clock.now
+	return j
+}
+
+// TestJSONLDFetch_StopWithACompleteCache (F4): when the page loop stops
+// early (the deadline, a cancel) but every listed page has an entry, the
+// old entries give the whole board, as after a 429.
+func TestJSONLDFetch_StopWithACompleteCache(t *testing.T) {
+	setup := func(t *testing.T) (*jlSite, string, *jlClock) {
+		s := newJLSite(t)
+		s.serveBoard("/list", "/jobs/a", "/jobs/b")
+		dir := t.TempDir()
+		clock := &jlClock{jlStart}
+		jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
+		s.handle("/jobs/a", jlHTML(jlJobPage(jlPosting("A v2"))))
+		clock.t = jlStart.Add(25 * time.Hour) // both entries are old
+		s.forget()
+		return s, dir, clock
+	}
+	wantOldTitles := func(t *testing.T, jobs []Job) {
+		t.Helper()
+		if want := []string{"Job /jobs/a", "Job /jobs/b"}; !slices.Equal(jlTitles(jobs), want) {
+			t.Errorf("titles = %q, want the old entries %q", jlTitles(jobs), want)
+		}
+	}
+
+	t.Run("cancelled while a page is read", func(t *testing.T) {
+		s, dir, clock := setup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s.handle("/jobs/a", func(w http.ResponseWriter, r *http.Request) {
+			jlHTML(jlJobPage(jlPosting("A v2")))(w, r)
+			cancel()
+		})
+
+		// The answer that came with the cancel is not trusted.
+		wantOldTitles(t, jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: dir}, clock).Fetch(ctx, s.url("/list"))))
+	})
+
+	t.Run("deadline closer than one more page", func(t *testing.T) {
+		s, dir, clock := setup(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		j := newJLWithTimeout(s, time.Minute, JSONLDConfig{CacheDir: dir}, clock)
+		wantOldTitles(t, jlOK(t)(j.Fetch(ctx, s.url("/list"))))
+		jlWantRequests(t, s, "/list")
+	})
+}
+
+// TestJSONLDFetch_NoPageStartedTooCloseToTheDeadline (F4): a page that may
+// take the client's whole Timeout (plus the pause) is not started when the
+// deadline is closer: it would be cut off and wasted.
+func TestJSONLDFetch_NoPageStartedTooCloseToTheDeadline(t *testing.T) {
+	s := newJLSite(t)
+	s.serveBoard("/list", "/jobs/a", "/jobs/b")
+	slug := s.url("/list")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	j := newJLWithTimeout(s, time.Minute, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+	jobs, err := j.Fetch(ctx, slug)
+	jlMustFail(t, jobs, err)
+	if want := "jsonld " + slug + ": not finished: stopped by the fetch deadline after 0 of 2 job pages"; err != nil && err.Error() != want {
+		t.Errorf("err =\n  %q\nwant\n  %q", err, want)
+	}
+	jlWantRequests(t, s, "/list")
 }
 
 // TestJSONLDFetch_ListItemWithOnlyID: a ListItem whose "item" is an object
@@ -2362,6 +2890,137 @@ func TestJSONLDFetch_ListItemWithOnlyID(t *testing.T) {
 		t.Errorf("SourceJobIDs = %q, want %q", jlIDs(jobs), want)
 	}
 	jlWantRequests(t, s, "/careers", "/jobs/1", "/jobs/2")
+}
+
+// TestJSONLDFetch_RelativeURLsAfterAListRedirect (F6): relative URLs of the
+// list resolve against the page actually reached, not against the slug:
+// /careers/ → 302 /en/jobs/ with item "1" is /en/jobs/1.
+func TestJSONLDFetch_RelativeURLsAfterAListRedirect(t *testing.T) {
+	s := newJLSite(t)
+	s.handle("/careers/", jlRedirect("/en/jobs/"))
+	s.handle("/en/jobs/", jlHTML(jlItemListPage(map[string]any{
+		"itemListElement": []any{jlListItem(1, "1")},
+	})))
+	s.handle("/en/jobs/1", jlHTML(jlJobPage(jlPosting("One"))))
+	s.handle("/careers/1", jlHTML(jlJobPage(jlPosting("Wrong page"))))
+	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+	jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/careers/")))
+	if want := []string{s.url("/en/jobs/1")}; !slices.Equal(jlIDs(jobs), want) {
+		t.Errorf("SourceJobIDs = %q, want %q", jlIDs(jobs), want)
+	}
+	jlWantRequests(t, s, "/careers/", "/en/jobs/", "/en/jobs/1")
+}
+
+// TestJSONLDDeepNestingIsCheap (F9): a block nested ~9,990 levels deep
+// (encoding/json allows 10,000) must not cost one decode per level: that
+// is quadratic, seconds of CPU per page. Nodes below jsonLDMaxDepth are
+// ignored; the JobPosting is still found.
+func TestJSONLDDeepNestingIsCheap(t *testing.T) {
+	if jsonLDMaxDepth != 16 {
+		t.Fatalf("jsonLDMaxDepth = %d, want 16", jsonLDMaxDepth)
+	}
+	const levels = 9990
+	deep := func(open, inner, close string) string {
+		return strings.Repeat(open, levels) + inner + strings.Repeat(close, levels)
+	}
+	cases := map[string][]string{
+		"mainEntity in mainEntity": {
+			`{"@type":"WebPage","mainEntity":` + deep(`{"@type":"WebPage","mainEntity":`, `{"@type":"WebPage"}`, `}`) + `}`,
+			jlPosting("Deep"),
+		},
+		"@type in nested arrays": {
+			`{"@type":` + deep(`[`, `"Thing"`, `]`) + `}`,
+			jlPosting("Deep"),
+		},
+		"name in nested objects": {
+			`{"@type":"JobPosting","title":"Deep","industry":` + deep(`{"name":`, `"Compute"`, `}`) + `}`,
+		},
+		"address in nested arrays": {
+			`{"@type":"JobPosting","title":"Deep","jobLocation":{"@type":"Place","address":` + deep(`[`, `{"addressLocality":"Leipzig"}`, `]`) + `}}`,
+		},
+	}
+	// Without the depth limit each case took 2-7 s (and far more with the
+	// race detector, which makes the code 5-20 times slower).
+	limit := time.Second
+	if jlRaceEnabled() {
+		limit = 5 * time.Second
+	}
+	for name, blocks := range cases {
+		t.Run(name, func(t *testing.T) {
+			page := []byte(jlJobPage(blocks...))
+			start := time.Now()
+			posting, found, err := firstJobPosting(page)
+			elapsed := time.Since(start)
+			if err != nil || !found {
+				t.Fatalf("firstJobPosting: found=%v err=%v, want the JobPosting", found, err)
+			}
+			if title := posting.toJob().Title; title != "Deep" {
+				t.Errorf("title = %q, want %q", title, "Deep")
+			}
+			if elapsed > limit {
+				t.Errorf("took %v, want well under %v", elapsed, limit)
+			}
+		})
+	}
+}
+
+// jlRaceEnabled reports whether the test binary runs with the race
+// detector (go test -race).
+func jlRaceEnabled() bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "-race" {
+			return setting.Value == "true"
+		}
+	}
+	return false
+}
+
+// TestJSONLDFetch_SiteTextInErrorsIsShortAndQuoted (F12): text the site
+// chose (a bad URL, numberOfItems, a redirect's host) appears in an error
+// cut to 200 bytes and quoted, so hidden characters show as escapes.
+func TestJSONLDFetch_SiteTextInErrorsIsShortAndQuoted(t *testing.T) {
+	long := strings.Repeat("x", 1000) + "\u202e"
+	cases := map[string]func(s *jlSite){
+		"bad URL in the list": func(s *jlSite) {
+			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
+				"itemListElement": []any{jlListItem(1, s.url("/jobs/%zz"+long))},
+			})))
+		},
+		"numberOfItems not a number": func(s *jlSite) {
+			s.handle("/list", jlHTML(jlItemListPage(map[string]any{
+				"numberOfItems":   long,
+				"itemListElement": []any{jlListItem(1, "/jobs/1")},
+			})))
+		},
+		"redirect to another host": func(s *jlSite) {
+			s.serveBoard("/list", "/jobs/1")
+			s.handle("/jobs/1", jlRedirect("https://"+long+".example.org/jobs/1"))
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newJLSite(t)
+			setup(s)
+			j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+			jobs, err := j.Fetch(context.Background(), s.url("/list"))
+			jlMustFail(t, jobs, err)
+			if err == nil {
+				return
+			}
+			if n := len(err.Error()); n > 600 {
+				t.Errorf("error has %d bytes, want the site's text cut to 200: %.300q", n, err)
+			}
+			if strings.ContainsRune(err.Error(), '\u202e') {
+				t.Errorf("error holds a raw U+202E: %.300q", err)
+			}
+		})
+	}
 }
 
 // TestJSONLDFetch_SitemapEncodingLabels (S9): UTF-8 in any case and ASCII
@@ -2408,6 +3067,12 @@ func TestJSONLDIsOnBoardHost(t *testing.T) {
 		{"https://jobs.example.com/sitemap.xml", "https://user:pw@jobs.example.com/jobs/1", false},
 		{"https://jobs.example.com/sitemap.xml", "https://www.example.com/jobs/1", false},
 		{"https://jobs.example.com/sitemap.xml", "https://jobs.example.com.example.org/jobs/1", false},
+		// F13: a non-ASCII host is another host; Unicode case folding
+		// (U+017F "ſ" → "s", U+212A Kelvin "K" → "k") must not match.
+		{"https://jobs.example.com/sitemap.xml", "https://job\u017f.example.com/jobs/1", false},
+		{"https://jobs.example.com/sitemap.xml", "https://jobs.example.com/jobs/\u017f", true},
+		{"https://k.example.com/sitemap.xml", "https://\u212a.example.com/jobs/1", false},
+		{"https://jöbs.example.com/sitemap.xml", "https://jöbs.example.com/jobs/1", false},
 	}
 	for _, tc := range cases {
 		if got := isOnBoardHost(mustParse(tc.board), mustParse(tc.candidate)); got != tc.want {

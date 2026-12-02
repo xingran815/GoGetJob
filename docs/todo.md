@@ -127,13 +127,40 @@ Which companies need which client is in the private
      on the next poll), so one bad answer never delists it.
    - A board whose list becomes empty fails for 24 h (`refresh_after`);
      only a list that stayed empty that long is believed (all its jobs
-     are then delisted).
+     are then delisted). The same for a new board with an empty list,
+     after a lost cache file, and for a `#filter` that matches nothing
+     while jobs are stored.
+   - A page that fails 3 polls in a row before it was ever read is taken
+     as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 24 polls = 12
      hours), then appears whole.
 
 Seen but not worth a client yet (one small company each): Gem (shaped
 like Greenhouse; cheap if needed), SAP SuccessFactors, rexx, Rippling,
 HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
+
+## JSON-LD client: later (review of #24)
+
+- **Slugs from the web UI** (Phase 3): today only `company add` takes a
+  slug. When the web UI does, refuse hosts that resolve to loopback,
+  private, link-local or CGNAT addresses: a `net.Dialer.Control` check
+  after DNS (it also catches a DNS answer that changes later). Add CSRF
+  protection to that form.
+- **Job text is hostile**: the site writes it. Phase 3 shows it with
+  `html/template` only (never `template.HTML`); Telegram alerts send plain
+  text, or escape it for `parse_mode`; LLM prompts put it between
+  delimiters, as data.
+- **A board that is still filling counts as failed**: a new big board
+  answers "not finished" for its first polls, and the poller counts each
+  one with `markFailure`. Idea: a sentinel error that the poller treats
+  like a rate limit. The poller is core code.
+- **`page_delay` is per board, not per host**: two boards on one host
+  (one sitemap, two filters) are read by two workers, so the host gets two
+  requests at the same time.
+- **A manual poll next to cron**: a cache save first removes the board's
+  old temp files. A manual `gogetjob poll` (cron holds `flock`, a manual
+  run may not) can remove the other process's temp file; that save fails
+  and the next poll reads those pages again. Nothing is lost.
 
 ## Pre-filter: German job boards
 
