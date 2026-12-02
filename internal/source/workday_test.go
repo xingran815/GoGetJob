@@ -944,27 +944,48 @@ func TestWorkday_CountryFacetIsRecognisedByItsValues(t *testing.T) {
 	}
 }
 
-func TestWorkday_NoCountryFacetIsAnError(t *testing.T) {
-	places := wdFacet("Location", "Example City", "Sample Town", "Japan", "Made-up Harbor", "Test Village",
-		"Demo Springs", "Fake Falls", "Mock Hill", "Pretend Bay", "Dummy Ridge")
+// A board without a country facet and without a site facet cannot be
+// filtered. Below the cap it is read whole, unfiltered; the pre-filter
+// then judges its jobs.
+func TestWorkday_NoUsablePlaceFacetReadsASmallBoardWhole(t *testing.T) {
+	ids := wdIDs("JR", 25)
 	tests := map[string]string{
-		"facets missing":              wdPage(3, wdIDs("JR", 3), ""),
-		"facets empty":                wdPage(3, wdIDs("JR", 3), "[]"),
-		"only a job category facet":   wdPage(3, wdIDs("JR", 3), wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales"))),
-		"only a facet of places":      wdPage(3, wdIDs("JR", 3), wdFacets(places)),
-		"only a group of non-country": wdPage(3, wdIDs("JR", 3), `[{"facetParameter":"locationGroup","values":[`+wdFacet("sites", "Example City", "Sample Town")+`]}]`),
+		"facets missing":              "",
+		"facets empty":                "[]",
+		"only a job category facet":   wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales")),
+		"places under another name":   wdFacets(wdFacet("Office", "Example City", "Sample Town", "Japan")),
+		"only a group of non-country": `[{"facetParameter":"locationGroup","values":[` + wdFacet("sites", "Example City", "Sample Town") + `]}]`,
 	}
-	for name, page := range tests {
+	for name, facets := range tests {
 		t.Run(name, func(t *testing.T) {
-			client, log := newTestWorkday(t, wdServe(page), "japan")
+			client, log := newTestWorkday(t, wdWholeBoard(ids, facets), "japan")
 			jobs, err := client.Fetch(context.Background(), wdSlug)
-			if err == nil || jobs != nil {
-				t.Errorf("Fetch = %v, %v; want nil and an error: a board with jobs but no country facet cannot be filtered", jobs, err)
+			if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+				t.Fatalf("Fetch = %v, %v; want all 25 jobs of the board", wdJobIDs(jobs), err)
 			}
-			if n := log.count(); n != 1 {
-				t.Errorf("%d requests, want 1", n)
+			if got := log.offsets(t); !slices.Equal(got, []int{0, 20}) {
+				t.Errorf("offsets = %v, want [0 20]: the board read page by page", got)
+			}
+			for index := range log.count() {
+				if got := log.appliedFacetsText(t, index); got != "{}" {
+					t.Errorf("request %d appliedFacets = %s, want {}: no filter", index, got)
+				}
 			}
 		})
+	}
+}
+
+// At the cap the whole board cannot be read: the jobs after the cut would
+// be delisted.
+func TestWorkday_NoUsablePlaceFacetAtTheCapIsAnError(t *testing.T) {
+	page := wdPage(2000, wdIDs("JR", 20), wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales")))
+	client, log := newTestWorkday(t, wdServe(page), "japan")
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err == nil || jobs != nil {
+		t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
+	}
+	if n := log.count(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
 	}
 }
 
@@ -1391,21 +1412,36 @@ func TestWorkday_OnlyStatus200IsRead(t *testing.T) {
 
 // A facet that only looks like the country facet must not decide that the
 // company has no wanted job: that answer delists every job of the company.
+// It is not used; without another usable facet the board is read whole.
 func TestWorkday_CountryFacetMustCoverTheWholeBoard(t *testing.T) {
 	// The real country facet is not recognised (names in another language,
 	// made up), and two offices in city states look like countries.
 	unknownCountries := wdFacetWithCount("Country", 10, "Nihon", "Brasilien", "Kanada", "Japan")
 	cityStateOffices := wdFacetWithCount("Office", 2, "Singapore", "Hong Kong")
-	firstPage := wdPage(40, wdIDs("ALL", 20), wdFacets(unknownCountries, cityStateOffices))
+	facets := wdFacets(unknownCountries, cityStateOffices)
 
-	client, log := newTestWorkday(t, wdServe(firstPage), "japan")
-	jobs, err := client.Fetch(context.Background(), wdSlug)
-	if err == nil || jobs != nil {
-		t.Errorf("Fetch = %#v, %v; want nil and an error: facet Office covers 4 of 40 jobs", jobs, err)
-	}
-	if n := log.count(); n != 1 {
-		t.Errorf("%d requests, want 1", n)
-	}
+	t.Run("below the cap: the whole board", func(t *testing.T) {
+		ids := wdIDs("ALL", 40)
+		client, log := newTestWorkday(t, wdWholeBoard(ids, facets), "japan")
+		jobs, err := client.Fetch(context.Background(), wdSlug)
+		if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+			t.Errorf("Fetch = %v, %v; want all 40 jobs: facet Office covers 4 of 40 jobs", wdJobIDs(jobs), err)
+		}
+		if got := log.appliedFacetsText(t, 0) + log.appliedFacetsText(t, 1); got != "{}{}" {
+			t.Errorf("appliedFacets = %s, want {}{}: no filter", got)
+		}
+	})
+
+	t.Run("at the cap: an error", func(t *testing.T) {
+		client, log := newTestWorkday(t, wdServe(wdPage(2000, wdIDs("ALL", 20), facets)), "japan")
+		jobs, err := client.Fetch(context.Background(), wdSlug)
+		if err == nil || jobs != nil {
+			t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
+		}
+		if n := log.count(); n != 1 {
+			t.Errorf("%d requests, want 1", n)
+		}
+	})
 }
 
 func TestWorkday_HalfCountryNamesMakeACountryFacet(t *testing.T) {
@@ -1425,8 +1461,8 @@ func TestWorkday_HalfCountryNamesMakeACountryFacet(t *testing.T) {
 		facets := wdFacets(wdFacet("Mixed", append(slices.Clone(fiveCountries[:4]), append(slices.Clone(fivePlaces), "Mock Hill")...)...))
 		client, _ := newTestWorkday(t, wdFilteredBoard(wdJobsPerCountry, facets), "peru")
 		jobs, err := client.Fetch(context.Background(), wdSlug)
-		if err == nil || jobs != nil {
-			t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
+		if err != nil || !slices.Equal(wdJobIDs(jobs), wdIDs("ALL", 10)) {
+			t.Errorf("Fetch = %v, %v; want the 10 jobs of the unfiltered board", wdJobIDs(jobs), err)
 		}
 	})
 }
