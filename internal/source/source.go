@@ -52,8 +52,9 @@ type SlugChecker interface {
 }
 
 // SlowSource is an optional extra of a Source: an ATS whose board needs
-// many requests names its own deadline for one Fetch. The poller uses it
-// instead of the poll's fetch timeout. A Source without it is fast enough.
+// many requests (Workday) or one slow, large answer (Lever) names its own
+// deadline for one Fetch. The poller uses it instead of the poll's fetch
+// timeout. A Source without it is fast enough.
 type SlowSource interface {
 	// FetchTimeout is the deadline for one Fetch of one board.
 	FetchTimeout() time.Duration

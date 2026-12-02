@@ -21,6 +21,13 @@ import (
 // {"ok":false,"error":"Document not found"}. Boards hosted in the EU live on
 // api.eu.lever.co instead, and the global host answers 404 for them, so
 // Fetch tries the EU host after a 404.
+//
+// A large board (~1 MB) takes 2–9 s to answer, longer than the poll's
+// default deadline, so the client names its own (FetchTimeout).
+
+// leverFetchTimeout is the deadline for one Fetch, both hosts together. The
+// default HTTP client gets the same timeout, so it does not cut in first.
+const leverFetchTimeout = 30 * time.Second
 
 type leverList struct {
 	Text    string `json:"text"`    // section heading, e.g. "What We Require"
@@ -67,14 +74,16 @@ type Lever struct {
 	maxBodyBytes int64
 }
 
-// compile-time interface check: ensure Lever implements Source
+// compile-time interface checks: ensure Lever implements Source and SlowSource
 var _ Source = (*Lever)(nil)
+var _ SlowSource = (*Lever)(nil)
 
 // NewLever returns a Lever client. A nil httpClient gets one with a
-// 10 second timeout; maxBodyBytes <= 0 means DefaultMaxBodyBytes.
+// 30 second timeout (leverFetchTimeout); maxBodyBytes <= 0 means
+// DefaultMaxBodyBytes.
 func NewLever(httpClient *http.Client, maxBodyBytes int64) *Lever {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = &http.Client{Timeout: leverFetchTimeout}
 	}
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = DefaultMaxBodyBytes
@@ -90,6 +99,12 @@ func NewLever(httpClient *http.Client, maxBodyBytes int64) *Lever {
 // Name returns "lever", the companies.ats value for this source.
 func (l *Lever) Name() string {
 	return "lever"
+}
+
+// FetchTimeout is the deadline for fetching one board: longer than the
+// poll's default, because a large board is one slow ~1 MB answer.
+func (l *Lever) FetchTimeout() time.Duration {
+	return leverFetchTimeout
 }
 
 // Fetch returns all published jobs on the given Lever board. Like the other
