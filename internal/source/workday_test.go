@@ -6,6 +6,7 @@ package source
 //	list request             POST .../wday/cxs/{tenant}/{site}/jobs, 20 per page
 //	filter                   locationKeep words pick country ids from the first page's facets
 //	never a half board       any doubt (total 2000+, repeated job, wrong count) is an error
+//	item without a path      skipped and logged; a list where no item has a path is an error
 //	detail request           GET .../wday/cxs/{tenant}/{site}{externalPath}
 
 import (
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1033,10 +1035,11 @@ func TestWorkday_AnyDoubtAboutTheBoardIsAnError(t *testing.T) {
 		{"board changed while reading: a job of page one shows again on page two",
 			pagesOf25(wdPage(0, []string{"JR1005", "JR1021", "JR1022", "JR1023", "JR1024"}, ""))},
 
-		// --- items without an id ---
-		{"externalPath empty", wdServe(`{"total":1,"jobPostings":[{"title":"T","externalPath":"","locationsText":"X","postedOn":"","bulletFields":[]}]}`)},
-		{"externalPath missing", wdServe(`{"total":1,"jobPostings":[` + noPath + `]}`)},
-		{"externalPath does not start with a slash", wdServe(`{"total":1,"jobPostings":[{"title":"T","externalPath":"job/Example-City/X_JR1","locationsText":"X","postedOn":"","bulletFields":[]}]}`)},
+		// --- no usable id: no item has a path, or a path has no id ---
+		{"no item has a path: the only one's is empty", wdServe(`{"total":1,"jobPostings":[{"title":"T","externalPath":"","locationsText":"X","postedOn":"","bulletFields":[]}]}`)},
+		{"no item has a path: the only one has none", wdServe(`{"total":1,"jobPostings":[` + noPath + `]}`)},
+		{"no item has a path: two odd items", wdServe(`{"total":2,"jobPostings":[` + wdItemWithoutPath + `,` + wdItemWithoutPath + `]}`)},
+		{"a path without a leading slash has no id", wdServe(`{"total":1,"jobPostings":[{"title":"T","externalPath":"job/Example-City/X_JR1","locationsText":"X","postedOn":"","bulletFields":[]}]}`)},
 
 		// --- a failing page ---
 		{"page two answers 500", pagesOf25(wdFail(500))},
@@ -1049,6 +1052,86 @@ func TestWorkday_AnyDoubtAboutTheBoardIsAnError(t *testing.T) {
 				t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
 			}
 		})
+	}
+}
+
+// --- one odd item without a path (issue #22, part C) ---
+
+// wdItemWithoutPath is a list item as seen on two real boards: no title,
+// no path, only bulletFields. The id is made up.
+const wdItemWithoutPath = `{"bulletFields":["JR9001"]}`
+
+// wdCaptureLog sends the standard logger's output to a buffer for this test.
+func wdCaptureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &buf
+}
+
+// wdSkipLines returns the logged lines about skipped items.
+func wdSkipLines(logged *bytes.Buffer) []string {
+	var skipLines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "skip item without path") {
+			skipLines = append(skipLines, strings.TrimSpace(line))
+		}
+	}
+	return skipLines
+}
+
+func TestWorkday_ItemWithoutPathIsSkippedAndLogged(t *testing.T) {
+	logged := wdCaptureLog(t)
+	client, _ := newTestWorkday(t, wdServe(wdReadFile(t, "testdata/workday_item_without_path.json")))
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil {
+		t.Fatalf("Fetch: %v; one odd item must not fail the whole board", err)
+	}
+	if got, want := wdJobIDs(jobs), []string{"JR1001", "JR1003"}; !slices.Equal(got, want) {
+		t.Errorf("job ids = %q, want %q (every job but the odd item)", got, want)
+	}
+
+	skipLines := wdSkipLines(logged)
+	if len(skipLines) != 1 {
+		t.Fatalf("logged %d skip lines %q, want 1", len(skipLines), skipLines)
+	}
+	want := `workday: skip item without path board=acme/wd3/External_Careers offset=1 bulletFields=["JR9001"]`
+	if !strings.HasSuffix(skipLines[0], want) {
+		t.Errorf("skip line = %q, want it to end with %q", skipLines[0], want)
+	}
+}
+
+// The skipped item is one of the total: total 25 = 20 jobs on page one +
+// 4 jobs and the odd item on page two. No third request is sent.
+func TestWorkday_SkippedItemCountsTowardTheTotal(t *testing.T) {
+	logged := wdCaptureLog(t)
+	ids := wdIDs("JR", 24)
+	pageTwo := `{"total":0,"jobPostings":[` + strings.Join([]string{
+		wdItem(ids[20]), wdItem(ids[21]), wdItemWithoutPath, wdItem(ids[22]), wdItem(ids[23]),
+	}, ",") + `]}`
+	handler := wdListHandler(func(offset int, applied map[string][]string) string {
+		if offset == 0 {
+			return wdPage(25, ids[:20], "")
+		}
+		return pageTwo
+	})
+	client, requests := newTestWorkday(t, handler)
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if got := wdJobIDs(jobs); !slices.Equal(got, ids) {
+		t.Errorf("job ids = %q, want the 24 jobs %q", got, ids)
+	}
+	if got, want := requests.offsets(t), []int{0, 20}; !slices.Equal(got, want) {
+		t.Errorf("request offsets = %v, want %v", got, want)
+	}
+	if skipLines := wdSkipLines(logged); len(skipLines) != 1 || !strings.Contains(skipLines[0], "offset=22") {
+		t.Errorf("skip lines = %q, want one with offset=22 (its place in the whole list)", skipLines)
 	}
 }
 
