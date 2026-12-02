@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,73 @@ func TestLeverName(t *testing.T) {
 	// Must match companies.ats in the database and the key in initSources.
 	if got := NewLever(nil, 0).Name(); got != "lever" {
 		t.Errorf("Name() = %q, want %q", got, "lever")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Deadline: a large board answers slowly (issue #22, part D).
+// ---------------------------------------------------------------------------
+
+// pollDefaultFetchTimeout is poller.DefaultFetchTimeout; that package
+// imports this one, so it cannot be imported here.
+const pollDefaultFetchTimeout = 8 * time.Second
+
+// Lever names its own deadline (SlowSource), longer than the poll's
+// default, and its default HTTP client must not cut in before it.
+func TestLeverFetchTimeout(t *testing.T) {
+	l := NewLever(nil, 0)
+
+	if got := l.FetchTimeout(); got != 30*time.Second {
+		t.Errorf("FetchTimeout() = %v, want 30s (a large board takes up to ~9s)", got)
+	}
+	if got := l.httpClient.Timeout; got < l.FetchTimeout() {
+		t.Errorf("default HTTP client timeout = %v, want at least FetchTimeout() = %v", got, l.FetchTimeout())
+	}
+}
+
+// A board that answers after 11 s (longer than the poll's 8 s default and
+// the old 10 s HTTP timeout) is read, with the real default HTTP client
+// and the deadline the poller gives a SlowSource. It waits 11 s, so
+// `go test -short` skips it.
+func TestLeverFetch_SlowBoardSucceeds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 11 s for a slow fake server")
+	}
+	t.Parallel()
+
+	const answerAfter = 11 * time.Second
+	body, err := os.ReadFile("testdata/lever_small.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(answerAfter):
+		case <-r.Context().Done(): // the client gave up: stop waiting
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+
+	l := NewLever(nil, 0) // the real default HTTP client, with its own timeout
+	l.baseURL = srv.URL
+	if l.FetchTimeout() <= answerAfter || answerAfter <= pollDefaultFetchTimeout {
+		t.Fatalf("test setup: want poll default %v < answer after %v < FetchTimeout %v",
+			pollDefaultFetchTimeout, answerAfter, l.FetchTimeout())
+	}
+
+	// The deadline the poller sets for a SlowSource.
+	ctx, cancel := context.WithTimeout(context.Background(), l.FetchTimeout())
+	defer cancel()
+
+	jobs, err := l.Fetch(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Fetch returned error: %v (a slow board must fit in the deadline)", err)
+	}
+	if len(jobs) != 2 {
+		t.Errorf("got %d jobs, want 2", len(jobs))
 	}
 }
 
