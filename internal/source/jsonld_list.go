@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // The list of a JSON-LD board is told apart by its content, not its URL:
@@ -44,13 +45,14 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // readJobURLs reads the list of the board and returns its job page URLs:
 // resolved, without "#fragment", without repeats, filtered, in list order.
-// Each is https on the board's host.
+// Each is https on the board's host. Relative URLs resolve against the list
+// page actually reached: /careers/ → 302 /en/jobs/ with item "1" is /en/jobs/1.
 func (j *JSONLD) readJobURLs(ctx context.Context, httpClient *http.Client, board jsonLDBoard) ([]string, error) {
 	listURL := board.listURL.String()
-	body, err := j.getListDocument(ctx, httpClient, listURL)
+	body, reachedURL, err := j.getListDocument(ctx, httpClient, listURL)
 	if err != nil {
 		if errors.Is(err, errNotFoundStatus) {
-			return nil, fmt.Errorf("list %s: %w", listURL, ErrNotFound)
+			return nil, fmt.Errorf("list %s: status %d: %w", listURL, http.StatusNotFound, ErrNotFound)
 		}
 		return nil, fmt.Errorf("list %s: %w", listURL, err)
 	}
@@ -58,9 +60,9 @@ func (j *JSONLD) readJobURLs(ctx context.Context, httpClient *http.Client, board
 	var listed []string
 	switch xmlRootName(body) {
 	case "urlset":
-		listed, err = urlSetLocs(body)
+		listed, err = urlSetLocs(body, 0)
 	case "sitemapindex":
-		listed, err = j.sitemapIndexLocs(ctx, httpClient, board, body)
+		listed, err = j.sitemapIndexLocs(ctx, httpClient, board, reachedURL, body)
 	default:
 		// A cut-off careers page may have lost a part of its ItemList.
 		if !htmlIsComplete(body) {
@@ -71,7 +73,7 @@ func (j *JSONLD) readJobURLs(ctx context.Context, httpClient *http.Client, board
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", listURL, err)
 	}
-	return board.jobURLs(listed)
+	return board.jobURLs(listed, reachedURL)
 }
 
 // errNotFoundStatus marks a 404 answer inside this file. The caller turns
@@ -80,22 +82,22 @@ func (j *JSONLD) readJobURLs(ctx context.Context, httpClient *http.Client, board
 var errNotFoundStatus = errors.New("status 404")
 
 // getListDocument requests a list document (the list or a child sitemap).
-// It returns the body of a 200 answer; 404 wraps errNotFoundStatus and
-// 429 wraps ErrRateLimited.
-func (j *JSONLD) getListDocument(ctx context.Context, httpClient *http.Client, documentURL string) ([]byte, error) {
-	statusCode, body, err := j.get(ctx, httpClient, documentURL)
+// It returns the body of a 200 answer and the URL that answered (after
+// redirects); 404 wraps errNotFoundStatus and 429 wraps ErrRateLimited.
+func (j *JSONLD) getListDocument(ctx context.Context, httpClient *http.Client, documentURL string) (body []byte, reachedURL *url.URL, err error) {
+	statusCode, body, reachedURL, err := j.get(ctx, httpClient, documentURL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	switch statusCode {
 	case http.StatusOK:
-		return body, nil
+		return body, reachedURL, nil
 	case http.StatusNotFound:
-		return nil, errNotFoundStatus
+		return nil, nil, errNotFoundStatus
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
+		return nil, nil, fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
 	default:
-		return nil, fmt.Errorf("unexpected status %d", statusCode)
+		return nil, nil, fmt.Errorf("unexpected status %d", statusCode)
 	}
 }
 
@@ -133,7 +135,7 @@ func checkSitemapEncoding(body []byte) error {
 	case "", "utf-8", "utf8", "us-ascii", "ascii":
 		return nil
 	default:
-		return fmt.Errorf("sitemap declares encoding %q, only UTF-8 is read", string(match[1]))
+		return fmt.Errorf("sitemap declares encoding %s, only UTF-8 is read", quoteSiteText(string(match[1])))
 	}
 }
 
@@ -149,11 +151,16 @@ func decodeSitemap(body []byte, v any) error {
 	return decoder.Decode(v)
 }
 
-// urlSetLocs returns every <loc> of a <urlset>, as sent.
-func urlSetLocs(body []byte) ([]string, error) {
+// urlSetLocs returns every <loc> of a <urlset>, as sent. listedBefore is
+// how many <loc>s the documents read before this one held: together they
+// may hold at most jsonLDMaxListedURLs.
+func urlSetLocs(body []byte, listedBefore int) ([]string, error) {
 	var urlSet jsonLDURLSet
 	if err := decodeSitemap(body, &urlSet); err != nil {
 		return nil, fmt.Errorf("decode sitemap: %w", err)
+	}
+	if listed := listedBefore + len(urlSet.URLs); listed > jsonLDMaxListedURLs {
+		return nil, fmt.Errorf("sitemaps list more than %d urls (%d so far): more likely a wrong slug than a board", jsonLDMaxListedURLs, listed)
 	}
 	locs := make([]string, 0, len(urlSet.URLs))
 	for i, entry := range urlSet.URLs {
@@ -167,8 +174,9 @@ func urlSetLocs(body []byte) ([]string, error) {
 
 // sitemapIndexLocs reads every child sitemap of a <sitemapindex>, in
 // order, and returns all their <loc>s. Every child must be on the board's
-// host and must be a <urlset>.
-func (j *JSONLD) sitemapIndexLocs(ctx context.Context, httpClient *http.Client, board jsonLDBoard, body []byte) ([]string, error) {
+// host and must be a <urlset>. A relative child URL resolves against
+// indexURL, the URL that answered with the index.
+func (j *JSONLD) sitemapIndexLocs(ctx context.Context, httpClient *http.Client, board jsonLDBoard, indexURL *url.URL, body []byte) ([]string, error) {
 	var index jsonLDSitemapIndex
 	if err := decodeSitemap(body, &index); err != nil {
 		return nil, fmt.Errorf("decode sitemap index: %w", err)
@@ -183,28 +191,28 @@ func (j *JSONLD) sitemapIndexLocs(ctx context.Context, httpClient *http.Client, 
 		if child.Loc == nil || strings.TrimSpace(*child.Loc) == "" {
 			return nil, fmt.Errorf("sitemap index <sitemap> %d has no <loc>", i+1)
 		}
-		childURL, err := board.resolve(strings.TrimSpace(*child.Loc))
+		childURL, err := resolveListedURL(indexURL, strings.TrimSpace(*child.Loc))
 		if err != nil {
 			return nil, fmt.Errorf("child sitemap %d: %w", i+1, err)
 		}
 		if !isOnBoardHost(board.listURL, childURL) {
-			return nil, fmt.Errorf("child sitemap %s is not https on %s without user info", childURL.Redacted(), board.listURL.Host)
+			return nil, fmt.Errorf("child sitemap %s is not https on %s without user info", quoteSiteText(childURL.Redacted()), board.listURL.Host)
 		}
 		childURLs = append(childURLs, childURL.String())
 	}
 
 	var locs []string
 	for _, childURL := range childURLs {
-		childBody, err := j.getListDocument(ctx, httpClient, childURL)
+		childBody, _, err := j.getListDocument(ctx, httpClient, childURL)
 		if err != nil {
 			// A 404 here stays a plain error (errNotFoundStatus is not
 			// ErrNotFound): the board exists.
 			return nil, fmt.Errorf("child sitemap %s: %w", childURL, err)
 		}
 		if root := xmlRootName(childBody); root != "urlset" {
-			return nil, fmt.Errorf("child sitemap %s: root element %q, want urlset", childURL, root)
+			return nil, fmt.Errorf("child sitemap %s: root element %s, want urlset", childURL, quoteSiteText(root))
 		}
-		childLocs, err := urlSetLocs(childBody)
+		childLocs, err := urlSetLocs(childBody, len(locs))
 		if err != nil {
 			return nil, fmt.Errorf("child sitemap %s: %w", childURL, err)
 		}
@@ -270,7 +278,7 @@ func (object jsonLDObject) itemListURLs() ([]string, error) {
 	if raw, sent := object["numberOfItems"]; sent {
 		count, ok := jsonLDCount(raw)
 		if !ok {
-			return nil, fmt.Errorf("numberOfItems %s is not a number", raw)
+			return nil, fmt.Errorf("numberOfItems %s is not a number", quoteSiteText(string(raw)))
 		}
 		if count != len(items) {
 			return nil, fmt.Errorf("numberOfItems is %d, but the list has %d items", count, len(items))
@@ -346,28 +354,39 @@ func listItemURL(raw json.RawMessage) string {
 	return strings.TrimSpace(string(itemObject.ID))
 }
 
-// resolve parses ref against the list URL and cuts off its #fragment.
-func (board jsonLDBoard) resolve(ref string) (*url.URL, error) {
-	resolved, err := board.listURL.Parse(ref)
+// resolveListedURL parses ref against baseURL (the list page as reached)
+// and cuts off its #fragment.
+func resolveListedURL(baseURL *url.URL, ref string) (*url.URL, error) {
+	resolved, err := baseURL.Parse(ref)
 	if err != nil {
-		return nil, fmt.Errorf("bad URL %q: %w", ref, err)
+		// The parse error repeats the whole ref: keep only its reason.
+		var parseErr *url.Error
+		if errors.As(err, &parseErr) {
+			err = parseErr.Err
+		}
+		return nil, fmt.Errorf("bad URL %s: %w", quoteSiteText(ref), err)
 	}
 	resolved.Fragment = ""
 	resolved.RawFragment = ""
 	return resolved, nil
 }
 
-// jobURLs turns the listed URLs into the job page URLs: resolved, without
-// fragment and repeats, then filtered. Every one left must be https on the
-// board's host without user info: no request ever leaves the host.
+// errFilterMatchesNothing marks a non-empty list whose URLs the filter
+// all drops. Fetch decides what it means once the page cache is loaded.
+var errFilterMatchesNothing = errors.New("no job page left")
+
+// jobURLs turns the listed URLs into the job page URLs: resolved against
+// baseURL (the list page as reached), without fragment and repeats, then
+// filtered. Every one left must be https on the board's host without user
+// info: no request ever leaves the host.
 //
 // A URL that cannot be parsed fails the list, unless the filter would
 // drop it anyway (its text does not contain the filter): an odd non-job
 // URL must not block the board.
-func (board jsonLDBoard) jobURLs(listed []string) ([]string, error) {
+func (board jsonLDBoard) jobURLs(listed []string, baseURL *url.URL) ([]string, error) {
 	var resolvedURLs []string
 	for _, ref := range listed {
-		resolved, err := board.resolve(ref)
+		resolved, err := resolveListedURL(baseURL, ref)
 		switch {
 		case err != nil && board.filter != "" && !strings.Contains(ref, board.filter):
 			continue
@@ -384,10 +403,10 @@ func (board jsonLDBoard) jobURLs(listed []string) ([]string, error) {
 		}
 	}
 	// A filter that matches nothing is more likely outdated (the site
-	// changed its paths) than a board without jobs: an empty board would
-	// delist every job.
+	// changed its paths) or a typo than a board without jobs: an empty
+	// board would delist every job. Fetch decides (filterMatchesNothingResult).
 	if board.filter != "" && len(listed) > 0 && len(jobURLs) == 0 {
-		return nil, fmt.Errorf("filter matches 0 of %d urls (filter %q)", len(listed), board.filter)
+		return nil, fmt.Errorf("filter matches 0 of %d urls (filter %q): %w", len(listed), board.filter, errFilterMatchesNothing)
 	}
 	if len(jobURLs) > jsonLDMaxJobURLs {
 		return nil, fmt.Errorf("%d job URLs, more than %d", len(jobURLs), jsonLDMaxJobURLs)
@@ -395,7 +414,7 @@ func (board jsonLDBoard) jobURLs(listed []string) ([]string, error) {
 	for _, jobURL := range jobURLs {
 		parsed, err := url.Parse(jobURL)
 		if err != nil || !isOnBoardHost(board.listURL, parsed) {
-			return nil, fmt.Errorf("job URL %s is not https on %s without user info", redactedURL(jobURL), board.listURL.Host)
+			return nil, fmt.Errorf("job URL %s is not https on %s without user info", quoteSiteText(redactedURL(jobURL)), board.listURL.Host)
 		}
 	}
 	return jobURLs, nil
@@ -408,6 +427,20 @@ func redactedURL(rawURL string) string {
 		return rawURL
 	}
 	return parsed.Redacted()
+}
+
+// quoteSiteText prepares text that the site chose for an error message:
+// cut to jsonLDMaxErrorTextBytes (at a rune start, then "…") and quoted
+// like %q, so a control or format character shows as an escape (\u202e).
+func quoteSiteText(text string) string {
+	if len(text) > jsonLDMaxErrorTextBytes {
+		cut := jsonLDMaxErrorTextBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "…"
+	}
+	return strconv.Quote(text)
 }
 
 // jsonLDCount reads a count that a site may send as a number or as text.

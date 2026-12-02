@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,11 +21,13 @@ import (
 //	 "empty_since": "...",                                  ← only while the list is empty
 //	 "entries": {"https://jobs.example.com/job/1": {"read_at": "...", "job": {...}},
 //	             "https://jobs.example.com/job/2": {"read_at": "...", "job": {...}, "misses": 1},
-//	             "https://jobs.example.com/job/3": {"read_at": "..."}}}   ← no job here
+//	             "https://jobs.example.com/job/3": {"read_at": "..."},     ← no job here
+//	             "https://jobs.example.com/job/4": {"read_at": "0001-01-01T00:00:00Z", "failures": 2}}}   ← never read yet
 //
 // A file that is missing or cannot be read counts as an empty cache: the
 // board then fails until its pages are read again. It never gives a part
-// of the board.
+// of the board. Such a cache is also "unknown": it cannot tell whether the
+// poller stored jobs of the board, so an empty list is not believed at once.
 
 // jsonLDCacheVersion changes when the file layout changes; an old file
 // then counts as an empty cache. 2: misses and empty_since.
@@ -36,11 +39,45 @@ const jsonLDCacheVersion = 2
 // delist a job.
 const jsonLDMissesBeforeNoJob = 3
 
+// jsonLDFailuresBeforeNoJob is how many failed reads in a row (one per
+// fetch) turn a page that was never read into "no job here". A page that
+// always fails (a JobPosting without a title) must not block the board
+// forever; the page is tried again at its next refresh.
+const jsonLDFailuresBeforeNoJob = 3
+
 // jsonLDCacheEntry is what one job page gave.
 type jsonLDCacheEntry struct {
-	ReadAt time.Time `json:"read_at"`          // when Job was read; a miss keeps it, so the page stays old
-	Job    *Job      `json:"job,omitempty"`    // nil = "no job here" (no JobPosting, 404 or 410)
-	Misses int       `json:"misses,omitempty"` // "no job here" answers in a row while Job is set
+	ReadAt   time.Time `json:"read_at"`            // when Job was read; a miss keeps it, so the page stays old; zero = never read
+	Job      *Job      `json:"job,omitempty"`      // nil = "no job here" (no JobPosting, 404 or 410)
+	Misses   int       `json:"misses,omitempty"`   // "no job here" answers in a row while Job is set
+	Failures int       `json:"failures,omitempty"` // failed reads in a row of a page never read (zero ReadAt)
+}
+
+// isTrusted reports whether the entry could have been written by this
+// client: a read time (or, for a page never read, a failure count), and a
+// job with a title.
+func (entry jsonLDCacheEntry) isTrusted() bool {
+	switch {
+	case entry.ReadAt.IsZero():
+		return entry.Job == nil && entry.Failures > 0
+	case entry.Job != nil:
+		return strings.TrimSpace(entry.Job.Title) != ""
+	default:
+		return true
+	}
+}
+
+// wasRead reports whether the page gave an answer: a job or "no job here".
+// An entry that only counts failures was never read.
+func (entry jsonLDCacheEntry) wasRead() bool {
+	return !entry.ReadAt.IsZero()
+}
+
+// isOld reports whether the entry is due to be read again: read longer
+// than refreshAfter ago, or read "after now" (the clock went back, and the
+// entry must not wait for it).
+func (entry jsonLDCacheEntry) isOld(now time.Time, refreshAfter time.Duration) bool {
+	return now.Sub(entry.ReadAt) > refreshAfter || entry.ReadAt.After(now)
 }
 
 // jsonLDCacheFile is the layout of one board's cache file.
@@ -56,6 +93,7 @@ type jsonLDCache struct {
 	entries    map[string]jsonLDCacheEntry
 	emptySince time.Time // see jsonLDCacheFile
 	changed    bool      // something to save: the file is written only then
+	isKnown    bool      // read from a valid file of this board; false = new board, or a lost or broken file
 }
 
 // cacheFilePath is the board's file: the host for people who look at the
@@ -75,7 +113,7 @@ func (j *JSONLD) cacheFilePath(slug string) string {
 }
 
 // loadCache reads the board's cache file. A missing or broken file gives
-// an empty cache; a broken one is logged.
+// an empty cache that is not known (isKnown false); a broken one is logged.
 func (j *JSONLD) loadCache(slug string) *jsonLDCache {
 	cache := &jsonLDCache{entries: make(map[string]jsonLDCacheEntry)}
 	path := j.cacheFilePath(slug)
@@ -97,15 +135,19 @@ func (j *JSONLD) loadCache(slug string) *jsonLDCache {
 		log.Printf("jsonld %s: page cache %s is of another version or board, starting empty", slug, path)
 		return cache
 	}
+	cache.isKnown = true
 	cache.emptySince = file.EmptySince
 	for pageURL, entry := range file.Entries {
-		// An entry without a read time, or a job without a title, was not
-		// written by this client: read the page again.
-		if entry.ReadAt.IsZero() || (entry.Job != nil && strings.TrimSpace(entry.Job.Title) == "") {
+		// An entry this client did not write counts as missing: the page
+		// is read again.
+		if !entry.isTrusted() {
 			continue
 		}
 		if entry.Job == nil || entry.Misses < 0 {
 			entry.Misses = 0
+		}
+		if entry.wasRead() {
+			entry.Failures = 0 // counted only for a page never read
 		}
 		cache.entries[pageURL] = entry
 	}
@@ -113,8 +155,8 @@ func (j *JSONLD) loadCache(slug string) *jsonLDCache {
 }
 
 // saveCache writes the board's cache file atomically: a temp file in the
-// same folder, then a rename. A crash leaves the old file or the new one,
-// never half a file.
+// same folder, synced to disk, then a rename. A crash (or a power cut)
+// leaves the old file or the new one, never half a file.
 func (j *JSONLD) saveCache(slug string, cache *jsonLDCache) error {
 	if err := os.MkdirAll(j.cacheDir, 0o755); err != nil {
 		return err
@@ -139,6 +181,13 @@ func (j *JSONLD) saveCache(slug string, cache *jsonLDCache) error {
 	}
 	tempPath := tempFile.Name()
 	if _, err := tempFile.Write(data); err != nil {
+		tempFile.Close()
+		os.Remove(tempPath)
+		return err
+	}
+	// Without Sync, a power cut after the rename can leave an empty file:
+	// the rename may reach the disk before the data does.
+	if err := tempFile.Sync(); err != nil {
 		tempFile.Close()
 		os.Remove(tempPath)
 		return err
@@ -174,6 +223,13 @@ func (cache *jsonLDCache) hasJobEntry() bool {
 	return false
 }
 
+// isKnownEmpty reports whether the cache shows a board that was empty
+// already: read from a valid file, no job entry, and no empty list waiting
+// to be believed. Only then can an empty list delist nothing.
+func (cache *jsonLDCache) isKnownEmpty() bool {
+	return cache.isKnown && !cache.hasJobEntry() && cache.emptySince.IsZero()
+}
+
 // removeAll removes every entry: the board's list is believed empty.
 func (cache *jsonLDCache) removeAll() {
 	if len(cache.entries) > 0 {
@@ -191,17 +247,22 @@ func (cache *jsonLDCache) setEmptySince(since time.Time) {
 	}
 }
 
-// keepOnly removes the entries of URLs that left the list.
-func (cache *jsonLDCache) keepOnly(jobURLs []string) {
+// keepOnly removes the entries of URLs that left the list once they are
+// old: a list that is short for one poll must not cost all those pages
+// again when it comes back. Kept entries are not returned (jobs takes the
+// listed URLs only). An entry that only counts failures goes at once.
+func (cache *jsonLDCache) keepOnly(jobURLs []string, now time.Time, refreshAfter time.Duration) {
 	listed := make(map[string]bool, len(jobURLs))
 	for _, jobURL := range jobURLs {
 		listed[jobURL] = true
 	}
-	for pageURL := range cache.entries {
-		if !listed[pageURL] {
-			delete(cache.entries, pageURL)
-			cache.changed = true
+	for pageURL, entry := range cache.entries {
+		isFreshAnswer := entry.wasRead() && !entry.isOld(now, refreshAfter)
+		if listed[pageURL] || isFreshAnswer {
+			continue
 		}
+		delete(cache.entries, pageURL)
+		cache.changed = true
 	}
 }
 
@@ -225,33 +286,54 @@ func (cache *jsonLDCache) setNoJob(pageURL string, readAt time.Time) {
 	cache.changed = true
 }
 
-// pagesToRead returns the URLs to request, in order: first those with no
-// entry (list order), then the old ones (oldest first). An entry is old
-// when it is older than refreshAfter, or read "after now": the clock went
-// back, and the entry must not wait for it.
+// addFailedRead counts a failed read of a page never read (no entry, or
+// one that only counts failures) and returns its failures in a row. A page
+// read before keeps its entry and gives 0: its last answer still holds.
+func (cache *jsonLDCache) addFailedRead(pageURL string) (failures int) {
+	entry := cache.entries[pageURL]
+	if entry.wasRead() {
+		return 0
+	}
+	entry.Failures++
+	cache.entries[pageURL] = entry
+	cache.changed = true
+	return entry.Failures
+}
+
+// pagesToRead returns the URLs to request, in this order:
+//
+//  1. never tried     no entry                                       list order
+//  2. failed before   an entry that only counts failures             fewest failures first, then list order
+//  3. old             read longer than refreshAfter ago (isOld)      oldest first
 func (cache *jsonLDCache) pagesToRead(jobURLs []string, now time.Time, refreshAfter time.Duration) []string {
-	var missing, old []string
+	var neverTried, failedBefore, old []string
 	for _, jobURL := range jobURLs {
 		entry, ok := cache.entries[jobURL]
 		switch {
 		case !ok:
-			missing = append(missing, jobURL)
-		case now.Sub(entry.ReadAt) > refreshAfter, entry.ReadAt.After(now):
+			neverTried = append(neverTried, jobURL)
+		case !entry.wasRead():
+			failedBefore = append(failedBefore, jobURL)
+		case entry.isOld(now, refreshAfter):
 			old = append(old, jobURL)
 		}
 	}
-	// Stable: entries read at the same time keep their list order.
+	// Stable: equal entries keep their list order.
+	slices.SortStableFunc(failedBefore, func(a, b string) int {
+		return cmp.Compare(cache.entries[a].Failures, cache.entries[b].Failures)
+	})
 	slices.SortStableFunc(old, func(a, b string) int {
 		return cache.entries[a].ReadAt.Compare(cache.entries[b].ReadAt)
 	})
-	return append(missing, old...)
+	return slices.Concat(neverTried, failedBefore, old)
 }
 
-// countEntries is how many of the listed URLs have an entry.
+// countEntries is how many of the listed URLs have an entry that was read.
+// An entry that only counts failures does not count: the page gave nothing.
 func (cache *jsonLDCache) countEntries(jobURLs []string) int {
 	count := 0
 	for _, jobURL := range jobURLs {
-		if _, ok := cache.entries[jobURL]; ok {
+		if cache.entries[jobURL].wasRead() {
 			count++
 		}
 	}

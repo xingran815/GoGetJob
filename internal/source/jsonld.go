@@ -1,14 +1,17 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // JSON-LD is not an ATS: it is the schema.org JobPosting block that many
@@ -55,11 +58,13 @@ const (
 )
 
 const (
-	jsonLDFetchTimeout     = 5 * time.Minute // deadline for one board: 50 pages, a second apart
-	jsonLDMaxJobURLs       = 5000            // a longer list is more likely a wrong slug than a board
-	jsonLDMaxChildSitemaps = 20              // most child sitemaps of one sitemap index
-	jsonLDMaxRedirects     = 10              // the same limit as Go's default client
-	jsonLDHTMLTailBytes    = 1024            // </html> must be this close to the end of a page
+	jsonLDFetchTimeout      = 5 * time.Minute // deadline for one board: 50 pages, a second apart
+	jsonLDMaxJobURLs        = 5000            // a longer list is more likely a wrong slug than a board
+	jsonLDMaxListedURLs     = 50000           // most <loc>s of the list and its child sitemaps together, before the filter
+	jsonLDMaxChildSitemaps  = 20              // most child sitemaps of one sitemap index
+	jsonLDMaxRedirects      = 10              // the same limit as Go's default client
+	jsonLDHTMLTailBytes     = 1024            // </html> must be this close to the end of a page
+	jsonLDMaxErrorTextBytes = 200             // most bytes of the site's text quoted in one error (quoteSiteText)
 )
 
 // JSONLD fetches jobs from career sites that embed a schema.org JobPosting
@@ -120,8 +125,9 @@ func (j *JSONLD) FetchTimeout() time.Duration {
 	return jsonLDFetchTimeout
 }
 
-// CheckSlug reports whether slug is an https URL with a host, with an
-// optional "#filter". It sends no request.
+// CheckSlug reports whether slug is an https URL with an ASCII host, with
+// an optional "#filter", and no hidden character anywhere. It sends no
+// request.
 func (j *JSONLD) CheckSlug(slug string) error {
 	_, err := parseJSONLDSlug(slug)
 	return err
@@ -134,9 +140,15 @@ type jsonLDBoard struct {
 }
 
 // parseJSONLDSlug splits slug into the list URL and the filter after "#".
+// A hidden character (isHiddenCharacter) anywhere, the filter included,
+// is refused: the slug would not read as what it is.
 func parseJSONLDSlug(slug string) (jsonLDBoard, error) {
 	if strings.TrimSpace(slug) == "" {
 		return jsonLDBoard{}, errors.New("empty slug, want an https list URL such as https://jobs.example.com/sitemap.xml")
+	}
+	if at := strings.IndexFunc(slug, isHiddenCharacter); at >= 0 {
+		hidden, _ := utf8.DecodeRuneInString(slug[at:])
+		return jsonLDBoard{}, fmt.Errorf("hidden character %U at byte %d (a control or format character)", hidden, at)
 	}
 	listText, filter, _ := strings.Cut(slug, "#")
 	listURL, err := url.Parse(listText)
@@ -150,17 +162,31 @@ func parseJSONLDSlug(slug string) (jsonLDBoard, error) {
 		return jsonLDBoard{}, errors.New("no host, want https://host/path")
 	case listURL.User != nil:
 		return jsonLDBoard{}, errors.New("user info in the URL is not allowed")
+	case !isASCII(listURL.Host):
+		return jsonLDBoard{}, fmt.Errorf("host %q is not ASCII, use its xn-- form (punycode)", listURL.Host)
 	}
 	return jsonLDBoard{listURL: listURL, filter: filter}, nil
 }
 
 // isOnBoardHost reports whether candidate may be requested for the board
-// of boardURL: scheme https, no user info, and the same host ignoring
-// case. The port is part of the host.
+// of boardURL: scheme https, no user info, and the same host and port,
+// compared in ASCII lower case. A non-ASCII host is another host: DNS sees
+// its xn-- form, and Unicode case folding would make "ſ" (U+017F) equal "s".
 func isOnBoardHost(boardURL, candidate *url.URL) bool {
 	return candidate.Scheme == "https" &&
 		candidate.User == nil &&
-		strings.EqualFold(candidate.Host, boardURL.Host)
+		isASCII(candidate.Host) &&
+		bytes.Equal(asciiLower([]byte(candidate.Host)), asciiLower([]byte(boardURL.Host)))
+}
+
+// isASCII reports whether text holds only ASCII bytes.
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // Fetch returns every job of the board named slug (a list URL). Like the
@@ -168,7 +194,8 @@ func isOnBoardHost(boardURL, candidate *url.URL) bool {
 // empty list returns an empty slice and nil.
 //
 // It succeeds only when every listed job page has an entry in the page
-// cache: a half board would delist every job that is missing. A board
+// cache (a job or "no job here"): a half board would delist every job
+// that is missing. A board
 // that needs more pages than one Fetch may read fails with
 // "not finished: <read> of <listed> job pages read" until the cache holds
 // all of them.
@@ -183,41 +210,50 @@ func (j *JSONLD) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	httpClient := j.clientOnBoardHost(board)
 
 	// 1. The list.
-	jobURLs, err := j.readJobURLs(ctx, httpClient, board)
-	if err != nil {
-		return nil, fmt.Errorf("jsonld %s: %w", slug, err)
+	jobURLs, listErr := j.readJobURLs(ctx, httpClient, board)
+	isFilterEmpty := errors.Is(listErr, errFilterMatchesNothing)
+	if listErr != nil && !isFilterEmpty {
+		return nil, fmt.Errorf("jsonld %s: %w", slug, listErr)
 	}
 
 	// 2. The cache.
 	cache := j.loadCache(slug)
+	if isFilterEmpty {
+		return j.filterMatchesNothingResult(slug, cache, listErr)
+	}
 	if len(jobURLs) == 0 {
-		return j.emptyListResult(slug, cache)
+		return j.emptyListResult(slug, cache, "list is empty")
 	}
 	cache.setEmptySince(time.Time{})
-	cache.keepOnly(jobURLs)
+	cache.keepOnly(jobURLs, j.now(), j.refreshAfter)
 
 	// 3. The pages that are missing or old. The cache is saved even when
 	// this stops early, so the next poll goes on from here.
-	pages := j.readJobPages(ctx, httpClient, cache, jobURLs)
+	pages := j.readJobPages(ctx, httpClient, slug, cache, jobURLs)
 	if err := j.saveCacheIfChanged(slug, cache); err != nil {
 		return nil, err
 	}
 
-	// 4. Whole board or nothing.
+	// 4. Whole board or nothing. A loop that stopped early (a 429, the
+	// deadline) still gives the whole board when every listed page has an
+	// entry: the pages not refreshed keep their old entries.
 	readCount := cache.countEntries(jobURLs)
-	if pages.stoppedBy != nil || readCount < len(jobURLs) {
+	if readCount < len(jobURLs) {
 		return nil, pages.notFinishedError(slug, readCount, len(jobURLs))
 	}
 	return cache.jobs(jobURLs), nil
 }
 
-// emptyListResult decides what a list with no job URL means. While the
-// cache holds jobs, it is believed only after it stayed empty for
-// refreshAfter: a site that shows an empty list for a while (a deploy, a
-// broken search backend) must not delist the whole board.
-func (j *JSONLD) emptyListResult(slug string, cache *jsonLDCache) ([]Job, error) {
+// emptyListResult decides what a list with no job URL means. It is
+// believed at once only when the cache shows a board that was empty
+// already (isKnownEmpty). Otherwise it is believed only after it stayed
+// empty for refreshAfter:
+//
+//	the cache holds jobs      a site may show an empty list for a while (a deploy, a broken search backend)
+//	the cache is not known    a new board, or a lost cache file: the poller may have stored jobs
+func (j *JSONLD) emptyListResult(slug string, cache *jsonLDCache, whatIsEmpty string) ([]Job, error) {
 	now := j.now()
-	if cache.hasJobEntry() {
+	if !cache.isKnownEmpty() {
 		// A time after now means the clock went back: start again from now.
 		if cache.emptySince.IsZero() || cache.emptySince.After(now) {
 			cache.setEmptySince(now)
@@ -226,8 +262,12 @@ func (j *JSONLD) emptyListResult(slug string, cache *jsonLDCache) ([]Job, error)
 			if err := j.saveCacheIfChanged(slug, cache); err != nil {
 				return nil, err
 			}
+			doubt := "the page cache holds jobs"
+			if !cache.hasJobEntry() {
+				doubt = "the page cache cannot tell whether jobs were stored (a new board, or a lost cache file)"
+			}
 			believedAt := cache.emptySince.Add(j.refreshAfter).UTC().Format(time.RFC3339)
-			return nil, fmt.Errorf("jsonld %s: list is empty while the page cache holds jobs; believed if still empty at %s", slug, believedAt)
+			return nil, fmt.Errorf("jsonld %s: %s while %s; believed if still empty at %s", slug, whatIsEmpty, doubt, believedAt)
 		}
 	}
 	cache.removeAll()
@@ -236,6 +276,18 @@ func (j *JSONLD) emptyListResult(slug string, cache *jsonLDCache) ([]Job, error)
 		return nil, err
 	}
 	return []Job{}, nil
+}
+
+// filterMatchesNothingResult decides what a non-empty list means whose
+// URLs the filter all drops. For an unknown board (no valid cache file) it is
+// an error: more likely a typo in a new slug. For a known board the last job
+// may have closed: it is treated like an empty list, also once that empty
+// list is believed.
+func (j *JSONLD) filterMatchesNothingResult(slug string, cache *jsonLDCache, listErr error) ([]Job, error) {
+	if !cache.isKnown {
+		return nil, fmt.Errorf("jsonld %s: %w", slug, listErr)
+	}
+	return j.emptyListResult(slug, cache, listErr.Error())
 }
 
 // saveCacheIfChanged writes the cache file only when this fetch changed
@@ -259,7 +311,7 @@ func (j *JSONLD) clientOnBoardHost(board jsonLDBoard) *http.Client {
 			return fmt.Errorf("stopped after %d redirects", jsonLDMaxRedirects)
 		}
 		if !isOnBoardHost(board.listURL, request.URL) {
-			return fmt.Errorf("redirect to %s://%s leaves the board's host", request.URL.Scheme, request.URL.Host)
+			return fmt.Errorf("redirect to %s leaves the board's host", quoteSiteText(request.URL.Scheme+"://"+request.URL.Host))
 		}
 		return nil
 	}
@@ -270,18 +322,29 @@ func (j *JSONLD) clientOnBoardHost(board jsonLDBoard) *http.Client {
 type jobPagesRead struct {
 	rateLimited  bool   // a page answered 429; the loop stopped there
 	firstFailure string // "<url>: <reason>" of the first page read that failed; "" = none
-	stoppedBy    error  // the context ended (the poller's deadline); the loop stopped there
+	stoppedBy    error  // the context ended (the poller's deadline, a cancel); the loop stopped there
+	outOfTime    bool   // one more page would not fit before the deadline; the loop stopped there
 }
 
-// notFinishedError says how far the board is, and why a page failed.
+// notFinishedError says how far the board is, why the loop stopped, and
+// why a page failed.
+//
+//	not finished: 150 of 1184 job pages read
+//	not finished: stopped by the fetch deadline after 150 of 1184 job pages
 func (pages jobPagesRead) notFinishedError(slug string, readCount, listedCount int) error {
 	message := fmt.Sprintf("jsonld %s: not finished: %d of %d job pages read", slug, readCount, listedCount)
+	switch {
+	case errors.Is(pages.stoppedBy, context.Canceled):
+		message = fmt.Sprintf("jsonld %s: not finished: cancelled after %d of %d job pages", slug, readCount, listedCount)
+	case pages.stoppedBy != nil, pages.outOfTime:
+		message = fmt.Sprintf("jsonld %s: not finished: stopped by the fetch deadline after %d of %d job pages", slug, readCount, listedCount)
+	}
 	if pages.firstFailure != "" {
 		message += "; first failure: " + pages.firstFailure
 	}
 	switch {
 	case pages.stoppedBy != nil:
-		return fmt.Errorf("%s; stopped: %w", message, pages.stoppedBy)
+		return fmt.Errorf("%s: %w", message, pages.stoppedBy)
 	case pages.rateLimited:
 		return fmt.Errorf("%s: %w", message, ErrRateLimited)
 	default:
@@ -289,10 +352,10 @@ func (pages jobPagesRead) notFinishedError(slug string, readCount, listedCount i
 	}
 }
 
-// readJobPages reads the pages that have no entry (in list order), then
-// the old ones (oldest first), at most pagesPerFetch, with a pause between
-// two requests, and stores what each gave in the cache.
-func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, cache *jsonLDCache, jobURLs []string) jobPagesRead {
+// readJobPages reads the pages that were never read, then the old ones
+// (order: pagesToRead), at most pagesPerFetch, with a pause between two
+// requests, and stores what each gave in the cache.
+func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug string, cache *jsonLDCache, jobURLs []string) jobPagesRead {
 	var pages jobPagesRead
 	toRead := cache.pagesToRead(jobURLs, j.now(), j.refreshAfter)
 	if len(toRead) > j.pagesPerFetch {
@@ -300,11 +363,10 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, cach
 	}
 
 	for i, pageURL := range toRead {
-		if i > 0 {
-			if err := sleepContext(ctx, j.pageDelay); err != nil {
-				pages.stoppedBy = err
-				return pages
-			}
+		outOfTime, err := j.waitForPage(ctx, httpClient, i)
+		if outOfTime || err != nil {
+			pages.outOfTime, pages.stoppedBy = outOfTime, err
+			return pages
 		}
 		result, job, reason := j.readJobPage(ctx, httpClient, pageURL)
 		if err := ctx.Err(); err != nil {
@@ -324,11 +386,51 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, cach
 			pages.rateLimited = true
 			return pages
 		case jobPageFailed:
-			// The old entry (if any) stays with its old read time, so the
-			// page is tried again on the next fetch.
+			// A page read before keeps its old entry and read time, so it
+			// is tried again on the next fetch. A page never read counts
+			// the failure.
+			j.countFailedRead(slug, cache, pageURL, reason)
 		}
 	}
 	return pages
+}
+
+// waitForPage pauses before page number i of the loop: pageDelay, but no
+// pause before the first page. Instead it says why the loop must stop:
+// outOfTime when the pause and a request that takes the client's whole
+// Timeout would not fit before the deadline (a page cut off by the
+// deadline is not trusted, so it would be wasted), or err when ctx ended.
+func (j *JSONLD) waitForPage(ctx context.Context, httpClient *http.Client, i int) (outOfTime bool, err error) {
+	pause := j.pageDelay
+	if i == 0 {
+		pause = 0
+	}
+	if !hasTimeLeft(ctx, pause+httpClient.Timeout) {
+		return true, nil
+	}
+	return false, sleepContext(ctx, pause)
+}
+
+// hasTimeLeft reports whether needed fits before the deadline of ctx. A
+// context without a deadline always has time.
+func hasTimeLeft(ctx context.Context, needed time.Duration) bool {
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		return true
+	}
+	return time.Until(deadline) >= needed
+}
+
+// countFailedRead records a failed read of pageURL. A page never read that
+// failed jsonLDFailuresBeforeNoJob reads in a row becomes "no job here", so
+// the board can finish without it; one log line says so.
+func (j *JSONLD) countFailedRead(slug string, cache *jsonLDCache, pageURL string, reason error) {
+	failures := cache.addFailedRead(pageURL)
+	if failures < jsonLDFailuresBeforeNoJob {
+		return
+	}
+	cache.setNoJob(pageURL, j.now())
+	log.Printf("jsonld %s: page %s failed %d reads in a row; stored as no job here until its next refresh; last reason: %v", slug, pageURL, failures, reason)
 }
 
 // sleepContext waits for d, or less when ctx ends first.
@@ -359,7 +461,7 @@ const (
 // readJobPage requests one job page and reads its first JobPosting.
 // reason says why the read failed or was rate limited; nil otherwise.
 func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageURL string) (result jobPageResult, job Job, reason error) {
-	statusCode, body, err := j.get(ctx, httpClient, pageURL)
+	statusCode, body, _, err := j.get(ctx, httpClient, pageURL)
 	if err != nil {
 		return jobPageFailed, Job{}, err
 	}
@@ -393,32 +495,41 @@ func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageU
 	return jobPageHasJob, job, nil
 }
 
-// get requests requestURL. It returns the status, and the body only for a
-// 200 answer. A body above maxBodyBytes, or shorter than its
-// Content-Length, is an error.
-func (j *JSONLD) get(ctx context.Context, httpClient *http.Client, requestURL string) (statusCode int, body []byte, err error) {
+// get requests requestURL. It returns the status, the body only for a 200
+// answer, and the URL that answered: after redirects (which stay on the
+// board's host), it is not requestURL. A body above maxBodyBytes, or
+// shorter than its Content-Length, is an error.
+func (j *JSONLD) get(ctx context.Context, httpClient *http.Client, requestURL string) (statusCode int, body []byte, reachedURL *url.URL, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		return 0, nil, fmt.Errorf("build request: %w", err)
+		return 0, nil, nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("fetch: %w", err)
+		// Do's error repeats the URL; after a redirect, the Location the
+		// site sent (any length, any text). Keep only the reason: the
+		// callers name the URL they asked for.
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			err = requestErr.Err
+		}
+		return 0, nil, nil, fmt.Errorf("fetch: %w", err)
 	}
 	defer resp.Body.Close()
+	reachedURL = resp.Request.URL
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, nil, nil
+		return resp.StatusCode, nil, reachedURL, nil
 	}
 
 	// Read one byte past the limit: getting it means the body is too big.
 	body, err = io.ReadAll(io.LimitReader(resp.Body, j.maxBodyBytes+1))
 	if err != nil {
-		return 0, nil, fmt.Errorf("read body: %w", err)
+		return 0, nil, nil, fmt.Errorf("read body: %w", err)
 	}
 	if int64(len(body)) > j.maxBodyBytes {
-		return 0, nil, fmt.Errorf("response larger than %d bytes", j.maxBodyBytes)
+		return 0, nil, nil, fmt.Errorf("response larger than %d bytes", j.maxBodyBytes)
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, body, reachedURL, nil
 }
