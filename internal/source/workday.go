@@ -237,6 +237,14 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if firstPage.Total == 0 && len(firstPage.JobPostings) == 0 {
 		return []Job{}, nil // an empty board
 	}
+	// One odd item without a path is skipped wherever it is (see
+	// readAllPages). But if no item of the board's first page has a path,
+	// the list's format may have changed: skipping them all would delist
+	// the whole board. Checked once per board, here, not per query.
+	if len(firstPage.JobPostings) > 0 && !slices.ContainsFunc(firstPage.JobPostings, workdayPosting.hasPath) {
+		return nil, fmt.Errorf("workday %s: none of the %d items on the first page has a path: the list's format may have changed",
+			slug, len(firstPage.JobPostings))
+	}
 
 	// 2. Without location.keep words: the whole board, page by page.
 	if len(w.locationKeep) == 0 {
@@ -896,12 +904,12 @@ func splitIntoLowerWords(text string) []string {
 //	a job seen before              → the board changed while reading, or we
 //	                                 are past the end (the first page again)
 //	a path without an id           → cannot be saved
-//	no item has a path             → the list's format may have changed
 //	more or fewer items than total → the board changed while reading
 //
 // One odd item without a path (seen: no title, only bulletFields) is
 // skipped and logged. It has no id, so it was never saved, and leaving it
-// out delists nothing.
+// out delists nothing. Fetch checks once per board that not every item
+// lacks a path; a query whose only item is odd then gives no job.
 //
 // Two cases stay unseen, because only the first page says the total: a
 // total that is too low, and a job that closes on a page already read
@@ -962,11 +970,6 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 
 	if offset != total {
 		return nil, fmt.Errorf("read %d items, but the first page said %d: the board changed while reading", offset, total)
-	}
-	// Skipping is for one odd item. If every item lacks a path, the API
-	// changed; an empty list would delist the whole board.
-	if len(jobs) == 0 && total > 0 {
-		return nil, fmt.Errorf("none of the %d items has a path: the list's format may have changed", total)
 	}
 	return jobs, nil
 }
