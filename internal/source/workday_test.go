@@ -6,7 +6,7 @@ package source
 //	list request             POST .../wday/cxs/{tenant}/{site}/jobs, 20 per page
 //	filter                   locationKeep words pick country ids from the first page's facets
 //	never a half board       any doubt (total 2000+, repeated job, wrong count) is an error
-//	item without a path      skipped and logged; a list where no item has a path is an error
+//	item without a path      skipped and logged; a board whose first page has no path is an error
 //	detail request           GET .../wday/cxs/{tenant}/{site}{externalPath}
 
 import (
@@ -1153,6 +1153,37 @@ func TestWorkday_SkippedItemCountsTowardTheTotal(t *testing.T) {
 	}
 	if skipLines := wdSkipLines(logged); len(skipLines) != 1 || !strings.Contains(skipLines[0], "offset=22") {
 		t.Errorf("skip lines = %q, want one with offset=22 (its place in the whole list)", skipLines)
+	}
+}
+
+// The no-path rule is checked once per board, not per query: a country
+// query whose only item is odd gives no job, and the remote jobs are kept.
+func TestWorkday_QueryWithOnlyAnOddItemKeepsTheOtherJobs(t *testing.T) {
+	logged := wdCaptureLog(t)
+	facets := wdFacets(wdFacetWithCount("Country", 1, wdWorld...), wdLocationType) // 9 countries, 1 job each
+	handler := wdListHandler(func(offset int, applied map[string][]string) string {
+		switch {
+		case len(applied) == 0:
+			return wdPage(9, wdIDs("ALL", 9), facets)
+		case applied["locationType"] != nil:
+			return wdPage(wdJobsPerCountry, wdIDs("RM", wdJobsPerCountry), "")
+		}
+		return `{"total":1,"jobPostings":[` + wdItemWithoutPath + `]}` // the wanted country
+	})
+	client, requests := newTestWorkday(t, handler, "japan", "remote")
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil {
+		t.Fatalf("Fetch: %v; one odd item in one query must not fail the whole board", err)
+	}
+	if got, want := wdJobIDs(jobs), wdIDs("RM", wdJobsPerCountry); !slices.Equal(got, want) {
+		t.Errorf("job ids = %q, want the remote jobs %q", got, want)
+	}
+	if n := requests.count(); n != 3 {
+		t.Errorf("%d requests, want 3: unfiltered, wanted country, remote", n)
+	}
+	if skipLines := wdSkipLines(logged); len(skipLines) != 1 {
+		t.Errorf("skip lines = %q, want 1", skipLines)
 	}
 }
 
