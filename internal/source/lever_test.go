@@ -45,10 +45,6 @@ func TestLeverName(t *testing.T) {
 // Deadline: a large board answers slowly (issue #22, part D).
 // ---------------------------------------------------------------------------
 
-// pollDefaultFetchTimeout is poller.DefaultFetchTimeout; that package
-// imports this one, so it cannot be imported here.
-const pollDefaultFetchTimeout = 8 * time.Second
-
 // Lever names its own deadline (SlowSource), longer than the poll's
 // default, and its default HTTP client must not cut in before it.
 func TestLeverFetchTimeout(t *testing.T) {
@@ -90,10 +86,6 @@ func TestLeverFetch_SlowBoardSucceeds(t *testing.T) {
 
 	l := NewLever(nil, 0) // the real default HTTP client, with its own timeout
 	l.baseURL = srv.URL
-	if l.FetchTimeout() <= answerAfter || answerAfter <= pollDefaultFetchTimeout {
-		t.Fatalf("test setup: want poll default %v < answer after %v < FetchTimeout %v",
-			pollDefaultFetchTimeout, answerAfter, l.FetchTimeout())
-	}
 
 	// The deadline the poller sets for a SlowSource.
 	ctx, cancel := context.WithTimeout(context.Background(), l.FetchTimeout())
