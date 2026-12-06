@@ -394,7 +394,7 @@ func TestWorkday_BadSlugMakesNoRequest(t *testing.T) {
 		t.Run("FetchDetail: "+name, func(t *testing.T) {
 			client, log := newTestWorkday(t, wdServe("{}"))
 			detail, err := client.FetchDetail(context.Background(), slug, JobRef{URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail(%q) = %+v, %v; want a zero Detail and an error", slug, detail, err)
 			}
 			if n := log.count(); n != 0 {
@@ -1339,6 +1339,61 @@ func TestWorkday_DetailTurnsHTMLIntoLines(t *testing.T) {
 	}
 }
 
+// The list says only "2 Locations" for a job with several places; the
+// detail has them. All place names here are made up.
+func TestWorkday_DetailListsEveryPlace(t *testing.T) {
+	tests := map[string]struct {
+		locationJSON string // the location fields of the detail answer
+		wantLocation string
+		wantOffices  []string
+	}{
+		"one place": {
+			`"location": "Example City", "additionalLocations": []`,
+			"Example City", []string{"Example City"},
+		},
+		"main place first, then the additional ones": {
+			`"location": "Example City", "additionalLocations": ["Other City", "Third City"]`,
+			"Example City; Other City; Third City", []string{"Example City", "Other City", "Third City"},
+		},
+		"spaces around a place are cut": {
+			`"location": " Example City ", "additionalLocations": ["  Other City"]`,
+			"Example City; Other City", []string{"Example City", "Other City"},
+		},
+		"an empty main place is left out": {
+			`"location": "", "additionalLocations": ["Other City"]`,
+			"Other City", []string{"Other City"},
+		},
+		"an empty or blank additional place is left out": {
+			`"location": "Example City", "additionalLocations": ["", "   ", "Other City"]`,
+			"Example City; Other City", []string{"Example City", "Other City"},
+		},
+		"no place at all: both stay empty": {
+			`"location": "", "additionalLocations": []`,
+			"", nil,
+		},
+		"no location fields: both stay empty": {
+			`"title": "Platform Engineer"`,
+			"", nil,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			body := `{"jobPostingInfo": {"jobDescription": "<p>About the job</p>", ` + tc.locationJSON + `}}`
+			client, _ := newTestWorkday(t, wdServe(body))
+			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
+			if err != nil {
+				t.Fatalf("FetchDetail: %v", err)
+			}
+			if detail.Location != tc.wantLocation {
+				t.Errorf("Location = %q, want %q", detail.Location, tc.wantLocation)
+			}
+			if !slices.Equal(detail.Offices, tc.wantOffices) {
+				t.Errorf("Offices = %q, want %q", detail.Offices, tc.wantOffices)
+			}
+		})
+	}
+}
+
 func TestWorkday_DetailURLMustBeAJobPageOfThisBoard(t *testing.T) {
 	tests := map[string]string{
 		"empty URL":                             "",
@@ -1355,7 +1410,7 @@ func TestWorkday_DetailURLMustBeAJobPageOfThisBoard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, log := newTestWorkday(t, wdServe(wdReadFile(t, "testdata/workday_small_detail.json")))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1", URL: url})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail(%q) = %+v, %v; want a zero Detail and an error", url, detail, err)
 			}
 			if n := log.count(); n != 0 {
@@ -1376,7 +1431,7 @@ func TestWorkday_DetailWithoutDescriptionIsAnError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, _ := newTestWorkday(t, wdServe(body))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail = %+v, %v; want a zero Detail and an error", detail, err)
 			}
 		})
@@ -1389,7 +1444,7 @@ func TestWorkday_DetailStatuses(t *testing.T) {
 			client, _ := newTestWorkday(t, wdStatus(test.code))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
 			checkSentinel(t, err, test.wantErr)
-			if detail != (Detail{}) {
+			if !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("detail = %+v, want zero", detail)
 			}
 		})
@@ -1415,7 +1470,7 @@ func TestWorkday_DetailOtherFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			client, _ := newWorkdayWith(t, test.handler, test.maxBody, nil)
 			detail, err := client.FetchDetail(test.ctx, wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail = %+v, %v; want a zero Detail and an error", detail, err)
 			}
 		})

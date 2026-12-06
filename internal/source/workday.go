@@ -130,8 +130,9 @@ type workdayCountry struct {
 	Alpha2Code string `json:"alpha2Code"` // "DE"; only inside jobRequisitionLocation
 }
 
-// workdayPostingDetail is the answer of the detail request. Only
-// jobDescription is used; the rest is kept for later analysis.
+// workdayPostingDetail is the answer of the detail request. Used are
+// jobDescription, location and additionalLocations; the rest is kept for
+// later analysis.
 type workdayPostingDetail struct {
 	JobPostingInfo struct {
 		ID                     string         `json:"id"`
@@ -263,8 +264,9 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	return jobs, nil
 }
 
-// FetchDetail fetches the description of one job. The request is built
-// from ref.URL, the job's public page, which must be on this board. Any
+// FetchDetail fetches the description and the real places of one job (the
+// list says only "2 Locations" for a job with several places). The request
+// is built from ref.URL, the job's public page, which must be on this board. Any
 // failure returns a zero Detail: ErrNotFound when the job is gone (404),
 // ErrRateLimited on 429.
 func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Detail, error) {
@@ -294,7 +296,25 @@ func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Det
 	if description == "" {
 		return Detail{}, fmt.Errorf("workday %s: job %s: the description is empty", slug, ref.SourceJobID)
 	}
-	return Detail{Description: description}, nil
+
+	// Offices: the main location first, then the additional ones; empty
+	// ones are left out. Location is the same list as one text, joined
+	// with "; " because the pre-filter judges each ";" part on its own:
+	// ["Example City" "Other City"] -> "Example City; Other City".
+	mainLocation := posting.JobPostingInfo.Location
+	var location []string
+	for _, loc := range append([]string{mainLocation}, posting.JobPostingInfo.AdditionalLocations...) {
+		loc = strings.TrimSpace(loc)
+		if loc != "" {
+			location = append(location, loc)
+		}
+	}
+
+	return Detail{
+		Description: description,
+		Location:    strings.Join(location, "; "),
+		Offices:     location,
+	}, nil
 }
 
 // workdaySlugPart is what one of the three slug parts may contain. The
