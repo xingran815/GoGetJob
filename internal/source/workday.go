@@ -1041,6 +1041,8 @@ func (posting workdayPosting) toJob(board workdayBoard, today time.Time) Job {
 		Offices:     offices,
 		URL:         board.jobPagesURL() + externalPath,
 		PostedAt:    postedAtFromRelativeText(posting.PostedOn, today),
+
+		PostedAtIsEstimate: true, // "Posted 3 Days Ago"; the detail has the exact date
 	}
 }
 

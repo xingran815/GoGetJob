@@ -386,6 +386,7 @@ func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
 	listed := job("1", "GPU Engineer")
 	listed.Description = ""                  // a list without descriptions, as Workday's
 	listed.PostedAt = "2026-11-19T00:00:00Z" // the list's estimate
+	listed.PostedAtIsEstimate = true
 	src.set("acme", listed)
 	run(t, db, src, t1)
 
@@ -410,6 +411,31 @@ func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
 	if postedAt, employmentType := datesOf(t, db, acme, "1"); postedAt != "2026-11-20T00:00:00Z" || employmentType != "Full time" {
 		t.Errorf("after a changed list: posted_at = %q, employment_type = %q; want the list's date, the known type kept",
 			postedAt, employmentType)
+	}
+}
+
+// An exact list date (SmartRecruiters' releasedDate) still wins after a
+// detail fetch: only an estimate is kept out.
+func TestRun_ExactListDateWinsAfterDetail(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	listed := job("1", "GPU Engineer")
+	listed.PostedAt = "2026-11-01T09:00:00Z"
+	src.set("acme", listed)
+	run(t, db, src, t1)
+
+	if _, err := db.Exec(`UPDATE jobs SET detail_fetched_at = ? WHERE company_id = ? AND source_job_id = '1'`,
+		ts(t1), acme); err != nil {
+		t.Fatal(err)
+	}
+
+	reposted := listed
+	reposted.PostedAt = "2026-12-01T09:00:00Z" // same content, same hash
+	src.set("acme", reposted)
+	run(t, db, src, t2)
+	if postedAt, _ := datesOf(t, db, acme, "1"); postedAt != "2026-12-01T09:00:00Z" {
+		t.Errorf("posted_at = %q, want the list's new exact date", postedAt)
 	}
 }
 

@@ -536,6 +536,9 @@ func TestWorkday_PostedAtComesFromTheClockAndTheText(t *testing.T) {
 			if jobs[0].PostedAt != test.want {
 				t.Errorf("PostedAt = %q, want %q", jobs[0].PostedAt, test.want)
 			}
+			if !jobs[0].PostedAtIsEstimate {
+				t.Error("PostedAtIsEstimate = false, want true: the list only has a relative text")
+			}
 		})
 	}
 }

@@ -25,9 +25,11 @@ import (
 // After a detail fetch (detail_fetched_at set) the row may hold the
 // detail's values: the real places instead of "2 Locations", the exact date
 // instead of "Posted 3 Days Ago". While the content hash stays the same,
-// location, offices and posted_at keep them; when it changes, the list's
-// values win and the job goes back to 'new'. An unknown employment_type
-// (NULL) from the source never overwrites a known one.
+// location and offices keep them, and so does posted_at when the list's
+// date is only an estimate (job.PostedAtIsEstimate, the one "?" after
+// VALUES); an exact list date always wins. When the hash changes, the
+// list's values win and the job goes back to 'new'. An unknown
+// employment_type (NULL) from the source never overwrites a known one.
 //
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
@@ -79,7 +81,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			        THEN offices
 			        ELSE excluded.offices END,
 			    posted_at    = CASE WHEN excluded.posted_at = ''
-			            OR (detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash)
+			            OR (? AND detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash)
 			        THEN posted_at
 			        ELSE excluded.posted_at END,
 			    employment_type = COALESCE(excluded.employment_type, employment_type),
@@ -91,6 +93,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			!job.Hidden, // column is_listed: 1 = shown on the board
 			depts, offices, job.PostedAt,
 			nullIfEmpty(job.EmploymentType), // NULL = unknown
+			job.PostedAtIsEstimate,          // the "?" in posted_at's CASE
 		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
