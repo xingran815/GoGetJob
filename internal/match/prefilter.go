@@ -64,12 +64,9 @@ const (
 // returns decisionUnknown: a job that no rule drops is kept. It is pure:
 // no DB, no network, same answer for the same input.
 func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason string) {
-	// 1. Employment type: drop only types on the drop list. Contract is
-	// never on it; an unknown type ("") matches nothing, so it is kept.
-	for _, dropType := range cfg.EmploymentTypeDrop {
-		if strings.EqualFold(job.EmploymentType, dropType) {
-			return decisionDrop, "employment_type: " + dropType
-		}
+	// 1. Employment type: see decideEmploymentType.
+	if result, reason := decideEmploymentType(job.EmploymentType, cfg.EmploymentTypeDrop); result == decisionDrop {
+		return result, reason
 	}
 
 	// 2. Department: a drop phrase as whole words in any one of the job's
@@ -96,6 +93,20 @@ func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason stri
 
 	// 4. Location: see decideLocation.
 	return decideLocation(job.Location, cfg.Location)
+}
+
+// decideEmploymentType is the employment type step of decide, on its own
+// so the detail stage can judge a type the list did not have (Workday).
+// Only types on the drop list drop: decisionDrop with a reason such as
+// "employment_type: Intern", else decisionUnknown. Contract is never on
+// the list; an unknown type ("") matches nothing.
+func decideEmploymentType(employmentType string, dropTypes []string) (result decision, reason string) {
+	for _, dropType := range dropTypes {
+		if strings.EqualFold(employmentType, dropType) {
+			return decisionDrop, "employment_type: " + dropType
+		}
+	}
+	return decisionUnknown, ""
 }
 
 // decideLocation is the location step of decide, on its own so the detail

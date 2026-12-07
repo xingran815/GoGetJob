@@ -103,8 +103,8 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //
 //	checked  jobs loaded: 'kept' and still listed
 //	fetched  requests that worked; the job is now 'detailed' (or dropped)
-//	dropped  of the fetched jobs: those whose new location the pre-filter
-//	         drops; now 'filtered_out' with reason "location: …"
+//	dropped  of the fetched jobs: those whose new employment type or location
+//	         the pre-filter drops; now 'filtered_out' with its reason
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
 //	waiting  no request this run: the cap was used up, or the ATS said slow down
 //	stuck    no request any more: attempts reached maxDetailAttempts

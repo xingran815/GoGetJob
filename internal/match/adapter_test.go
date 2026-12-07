@@ -83,7 +83,9 @@ func callDetailStage(ctx context.Context, db *sql.DB, sources map[string]testDet
 		Sources:        map[string]source.Source{},
 		MaxPerRun:      maxRequests,
 		RequestTimeout: testDetailTimeout,
-		Location:       toConfig(words).Location, // only used when a detail brings places
+		// Only used when a detail brings a new employment type or places.
+		EmploymentTypeDrop: words.EmploymentTypeDrop,
+		Location:           toConfig(words).Location,
 	}
 	for ats, entry := range sources {
 		if entry.hasDetail {
