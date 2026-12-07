@@ -267,8 +267,8 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 // FetchDetail fetches the description, the real places, the posting date
 // and the employment type of one job. The list says only "2 Locations" for
 // a job with several places, "Posted 30+ Days Ago" for an older one, and
-// nothing about the employment type. The request
-// is built from ref.URL, the job's public page, which must be on this board. Any
+// nothing about the employment type. The request is built
+// from ref.URL, the job's public page, which must be on this board. Any
 // failure returns a zero Detail: ErrNotFound when the job is gone (404),
 // ErrRateLimited on 429.
 func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Detail, error) {
@@ -1040,7 +1040,7 @@ func (posting workdayPosting) toJob(board workdayBoard, today time.Time) Job {
 		Location:    location,
 		Offices:     offices,
 		URL:         board.jobPagesURL() + externalPath,
-		PostedAt:    postedAtFromRelativeText(posting.PostedOn, today), // an estimate; the detail has the exact date
+		PostedAt:    postedAtFromRelativeText(posting.PostedOn, today),
 	}
 }
 

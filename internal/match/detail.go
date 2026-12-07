@@ -317,9 +317,7 @@ func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Deta
 
 	// 2. The job's row: places, description, date, type.
 	if newLocation := changedValue(job.Location, detail.Location); newLocation != "" {
-		// The offices are the same places, one by one. A detail without
-		// them leaves the column as the list wrote it (source.Detail: nil =
-		// keep the list's value): offices stays nil, and COALESCE keeps it.
+		// A detail without offices keeps the list's (source.Detail: nil = keep).
 		var offices any // nil → SQL NULL → the stored value stays
 		if len(detail.Offices) > 0 {
 			encoded, err := util.EncodeList(detail.Offices)

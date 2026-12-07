@@ -21,9 +21,6 @@ import (
 // {"ok":false,"error":"Document not found"}. Boards hosted in the EU live on
 // api.eu.lever.co instead, and the global host answers 404 for them, so
 // Fetch tries the EU host after a 404.
-//
-// A large board (~1 MB) takes 2–9 s to answer, longer than the poll's
-// default deadline, so the client names its own (FetchTimeout).
 
 // leverFetchTimeout is the deadline for one Fetch, both hosts together. The
 // default HTTP client gets the same timeout, so it does not cut in first.
@@ -79,8 +76,7 @@ var _ Source = (*Lever)(nil)
 var _ SlowSource = (*Lever)(nil)
 
 // NewLever returns a Lever client. A nil httpClient gets one with a
-// 30 second timeout (leverFetchTimeout); maxBodyBytes <= 0 means
-// DefaultMaxBodyBytes.
+// timeout of leverFetchTimeout; maxBodyBytes <= 0 means DefaultMaxBodyBytes.
 func NewLever(httpClient *http.Client, maxBodyBytes int64) *Lever {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: leverFetchTimeout}

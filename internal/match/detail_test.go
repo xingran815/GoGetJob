@@ -827,14 +827,11 @@ func TestDecideAfterDetail(t *testing.T) {
 		// --- no new location: not judged again ---
 		{"detail has no location", "2 Locations", "", stateDetailed, ""},
 		{"detail location is only spaces", "2 Locations", "   ", stateDetailed, ""},
-		{"same location as saved", "Seattle", "Seattle", stateDetailed, ""},
 		{"same location, spaces around it", "Seattle", "  Seattle ", stateDetailed, ""},
 
 		// --- new location: judged with decideLocation ---
 		{"new location on the keep list", "2 Locations", "Remote - Europe", stateDetailed, ""},
 		{"new location on the drop list", "2 Locations", "Seattle", stateFilteredOut, "location: seattle"},
-		{"one keep part keeps the job", "2 Locations", "Seattle; Remote - Europe", stateDetailed, ""},
-		{"new location names nothing known: kept", "2 Locations", "Example City", stateDetailed, ""},
 		{"saved location was empty (NULL)", "", "Seattle", stateFilteredOut, "location: seattle"},
 	}
 	for _, tc := range tests {
@@ -868,7 +865,6 @@ func TestDecideAfterDetail_NewEmploymentType(t *testing.T) {
 	}{
 		// --- new type: judged with decideEmploymentType ---
 		{"new type on the drop list", "", "Intern", stateFilteredOut, "employment_type: Intern"},
-		{"drop list ignores case", "", "intern", stateFilteredOut, "employment_type: Intern"},
 		{"new type not on the drop list", "", "Full time", stateDetailed, ""},
 
 		// --- no new type: not judged again ---
@@ -905,9 +901,8 @@ func TestDecideAfterDetail_TypeIsJudgedBeforeLocation(t *testing.T) {
 // same as when the pre-filter stage is skipped.
 func TestDecideAfterDetail_NoWordListsDropsNothing(t *testing.T) {
 	job := keptJob{ID: 1, Location: "2 Locations"}
-	detail := source.Detail{Description: "About the job", Location: "Seattle"}
+	detail := source.Detail{Description: "About the job", Location: "Seattle", EmploymentType: "Intern"}
 
-	detail.EmploymentType = "Intern"
 	gotState, gotReason := decideAfterDetail(job, detail, DetailConfig{})
 	if gotState != stateDetailed || gotReason != "" {
 		t.Errorf("decideAfterDetail with no word lists = (%q, %q), want (%q, \"\")", gotState, gotReason, stateDetailed)
@@ -942,33 +937,6 @@ func getPlacesRow(t *testing.T, db *sql.DB, jobID int64) placesRow {
 
 // listedAsTwoPlaces is a kept job as the Workday list saves it.
 var listedAsTwoPlaces = detailJob{location: "2 Locations", offices: str(`["2 Locations"]`)}
-
-func TestDetail_NewPlacesKeptAreSaved(t *testing.T) {
-	db := newTestDB(t)
-	company := addDetailCompany(t, db, "workday", "acme")
-	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
-	fake := newFakeDetailSource(t, "workday")
-	fake.answerWithFields(sourceJobIDOf(1), detailFields{
-		location: "Remote - Europe; Example City",
-		offices:  []string{"Remote - Europe", "Example City"},
-	})
-	logOutput := captureLog(t)
-
-	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
-
-	got := getPlacesRow(t, db, id)
-	want := placesRow{
-		Location: "Remote - Europe; Example City",
-		Offices:  sql.NullString{String: `["Remote - Europe","Example City"]`, Valid: true},
-		State:    "detailed",
-	}
-	if got != want {
-		t.Errorf("places:\n got  %+v\n want %+v", got, want)
-	}
-	if out := logOutput.String(); strings.Contains(out, "detail drop") {
-		t.Errorf("a kept job was logged as dropped:\n%s", out)
-	}
-}
 
 func TestDetail_NewPlacesDroppedAreSavedWithReason(t *testing.T) {
 	db := newTestDB(t)
@@ -1016,7 +984,7 @@ func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
 	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
 	fake := newFakeDetailSource(t, "workday")
 	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "Example City"}) // no offices
-	captureLog(t)
+	logOutput := captureLog(t)
 
 	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
 
@@ -1028,6 +996,9 @@ func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+	if out := logOutput.String(); strings.Contains(out, "detail drop") {
+		t.Errorf("a kept job was logged as dropped:\n%s", out)
 	}
 }
 

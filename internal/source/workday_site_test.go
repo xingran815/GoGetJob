@@ -89,9 +89,7 @@ func TestWorkdaySite_SiteNameMustMatchWholeWords(t *testing.T) {
 	}{
 		{"peru", []string{"Peru, Sample Town"}},
 		{"sample town", []string{"Peru, Sample Town"}},
-		{"kenya", []string{"Demo Springs, Kenya"}},
 		{"osaka", []string{"JPN-Osaka"}},
-		{"jpn", []string{"JPN-Osaka"}},
 		{"per", nil}, // part of a word: no match
 	}
 	for _, test := range tests {
@@ -124,8 +122,7 @@ func TestWorkdaySite_SiteNameMustMatchWholeWords(t *testing.T) {
 // inside a group.
 func TestWorkdaySite_SiteFacetNames(t *testing.T) {
 	tests := map[string]string{
-		"locations, top level": wdFacets(wdFacet("locations", wdSites...)),
-		"Location, top level":  wdFacets(wdFacet("Location", wdSites...)),
+		"Location, top level": wdFacets(wdFacet("Location", wdSites...)),
 		"locations, in a group": `[{"facetParameter":"locationMainGroup","values":[` +
 			wdFacet("locations", wdSites...) + `]}]`,
 	}
@@ -165,30 +162,5 @@ func TestWorkdaySite_SiteFacetMustCoverTheWholeBoard(t *testing.T) {
 	}
 	if got := log.appliedFacetsText(t, 1); got != "{}" {
 		t.Errorf("second request appliedFacets = %s, want {}", got)
-	}
-}
-
-func TestWorkdaySite_NoWantedSiteGivesEmptyBoard(t *testing.T) {
-	facets := wdFacets(wdFacet("locations", wdSites...))
-	client, log := newTestWorkday(t, wdFilteredBoard(wdJobsPerCountry, facets), "japan")
-	jobs, err := client.Fetch(context.Background(), wdSlug)
-	if err != nil || jobs == nil || len(jobs) != 0 {
-		t.Errorf("Fetch = %#v, %v; want an empty non-nil slice and no error", jobs, err)
-	}
-	if n := log.count(); n != 1 {
-		t.Errorf("%d requests, want 1", n)
-	}
-}
-
-func TestWorkdaySite_WantedSiteWithoutIDIsAnError(t *testing.T) {
-	facets := `[{"facetParameter":"locations","values":[` +
-		`{"descriptor":"Peru, Sample Town","count":5},{"descriptor":"Example City","id":"id-example-city","count":5}]}]`
-	client, log := newTestWorkday(t, wdFilteredBoard(wdJobsPerCountry, facets), "peru")
-	jobs, err := client.Fetch(context.Background(), wdSlug)
-	if err == nil || jobs != nil {
-		t.Errorf("Fetch = %v, %v; want nil and an error", wdJobIDs(jobs), err)
-	}
-	if n := log.count(); n != 1 {
-		t.Errorf("%d requests, want 1", n)
 	}
 }

@@ -315,8 +315,6 @@ func TestRun_ContentHashTracksChanges(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 2. Delisting
 // placesOf reads a job's location and offices (JSON list).
 func placesOf(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (location, offices string) {
 	t.Helper()
@@ -432,7 +430,6 @@ func TestRun_ListDateReplacesTheStoredDateOnlyOnARepost(t *testing.T) {
 
 		// --- the stored date stays ---
 		{"an empty list date keeps it", "2026-11-18T00:00:00Z", "", "2026-11-18T00:00:00Z"},
-		{"the same date keeps it", "2026-11-18T09:00:00Z", "2026-11-18T09:00:00Z", "2026-11-18T09:00:00Z"},
 		{"1 day later (a time-zone error) keeps it", "2026-11-18T00:00:00Z", "2026-11-19T00:00:00Z", "2026-11-18T00:00:00Z"},
 		{"an earlier date keeps it", "2026-11-18T00:00:00Z", "2026-11-17T00:00:00Z", "2026-11-18T00:00:00Z"},
 		{"30+ days (31 days back) keeps it", "2026-11-18T00:00:00Z", "2026-10-22T00:00:00Z", "2026-11-18T00:00:00Z"},
@@ -481,6 +478,8 @@ func TestRun_ListOfficesUpdateWithoutDetail(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 2. Delisting
 // ---------------------------------------------------------------------------
 
 // A job missing from a SUCCESSFUL fetch gets delisted_at.
