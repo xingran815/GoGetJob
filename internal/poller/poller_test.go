@@ -365,6 +365,54 @@ func TestRun_DetailPlacesSurviveTheSameList(t *testing.T) {
 	}
 }
 
+// datesOf reads a job's posted_at and employment_type ("" for NULL).
+func datesOf(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (postedAt, employmentType string) {
+	t.Helper()
+	err := db.QueryRow(`SELECT COALESCE(posted_at, ''), COALESCE(employment_type, '') FROM jobs
+		WHERE company_id = ? AND source_job_id = ?`, companyID, sourceJobID).Scan(&postedAt, &employmentType)
+	if err != nil {
+		t.Fatalf("dates of job %d/%s: %v", companyID, sourceJobID, err)
+	}
+	return postedAt, employmentType
+}
+
+// Issue #22 part B: the detail stage stores the exact posted date and the
+// employment type. The next poll's estimate ("Posted 3 Days Ago") and its
+// missing type must not undo that; a changed list brings its own date.
+func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	listed := job("1", "GPU Engineer")
+	listed.Description = ""                  // a list without descriptions, as Workday's
+	listed.PostedAt = "2026-11-19T00:00:00Z" // the list's estimate
+	src.set("acme", listed)
+	run(t, db, src, t1)
+
+	// The detail stage stores the exact date and the type (what saveDetail writes).
+	if _, err := db.Exec(`UPDATE jobs SET posted_at = ?, employment_type = ?, detail_fetched_at = ?
+		WHERE company_id = ? AND source_job_id = '1'`,
+		"2026-11-18T00:00:00Z", "Full time", ts(t1), acme); err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, db, src, t2) // the same list again: same estimate, no type
+	if postedAt, employmentType := datesOf(t, db, acme, "1"); postedAt != "2026-11-18T00:00:00Z" || employmentType != "Full time" {
+		t.Errorf("after the same list: posted_at = %q, employment_type = %q; want the detail's values kept",
+			postedAt, employmentType)
+	}
+
+	changed := listed
+	changed.Title = "Senior GPU Engineer" // the content hash changes
+	changed.PostedAt = "2026-11-20T00:00:00Z"
+	src.set("acme", changed)
+	run(t, db, src, t3)
+	if postedAt, employmentType := datesOf(t, db, acme, "1"); postedAt != "2026-11-20T00:00:00Z" || employmentType != "Full time" {
+		t.Errorf("after a changed list: posted_at = %q, employment_type = %q; want the list's date, the known type kept",
+			postedAt, employmentType)
+	}
+}
+
 // A row the detail stage never touched takes the list's values every time,
 // even when only the offices change (Greenhouse sends location and offices
 // as two separate fields, so the hash can stay the same).

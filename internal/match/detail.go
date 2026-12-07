@@ -268,7 +268,8 @@ func changedLocation(job keptJob, detail source.Detail) string {
 
 // saveDetail stores what a detail request brought and moves the job to
 // newState ('detailed' or 'filtered_out', see decideAfterDetail) with
-// reason ("" = none). A changed location is stored with its offices. All
+// reason ("" = none). A changed location is stored with its offices; a
+// posted date or employment type only when the detail has one. All
 // rows change together, in one small transaction, opened only after the
 // request has answered.
 func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Detail, newState, reason, changedAt string) error {
@@ -299,11 +300,18 @@ func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Deta
 		}
 	}
 
+	// posted_at, employment_type: an empty value (the detail does not know)
+	// keeps what the list wrote. NULLIF turns "" into NULL, COALESCE then
+	// keeps the stored value.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE jobs
-		SET description = ?, detail_fetched_at = ?
+		SET description     = ?,
+		    detail_fetched_at = ?,
+		    posted_at       = COALESCE(NULLIF(?, ''), posted_at),
+		    employment_type = COALESCE(NULLIF(?, ''), employment_type)
 		WHERE id = ?`,
-		detail.Description, changedAt, job.ID); err != nil {
+		detail.Description, changedAt,
+		strings.TrimSpace(detail.PostedAt), strings.TrimSpace(detail.EmploymentType), job.ID); err != nil {
 		return fmt.Errorf("detail: save job %d: description: %w", job.ID, err)
 	}
 	// "AND state = stateKept": never overwrite a state set since the load.

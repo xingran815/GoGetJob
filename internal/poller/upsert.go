@@ -22,12 +22,12 @@ import (
 // board that stops telling the date ("Posted 30+ Days Ago") keeps the date
 // we saw earlier. A job first seen without a date is stored without one.
 //
-// location and offices: the detail stage may have replaced the list's
-// "2 Locations" with the real places (detail_fetched_at is then set). The
-// same list again (same content hash) must not undo that, so such a row
-// keeps them. When the hash changes, the list's values are taken and the
-// job goes back to 'new', so it is judged and detailed again. A row the
-// detail stage never touched always takes the list's values.
+// After a detail fetch (detail_fetched_at set) the row may hold the
+// detail's values: the real places instead of "2 Locations", the exact date
+// instead of "Posted 3 Days Ago". While the content hash stays the same,
+// location, offices and posted_at keep them; when it changes, the list's
+// values win and the job goes back to 'new'. An unknown employment_type
+// (NULL) from the source never overwrites a known one.
 //
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
@@ -79,9 +79,10 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			        THEN offices
 			        ELSE excluded.offices END,
 			    posted_at    = CASE WHEN excluded.posted_at = ''
+			            OR (detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash)
 			        THEN posted_at
 			        ELSE excluded.posted_at END,
-			    employment_type = excluded.employment_type,
+			    employment_type = COALESCE(excluded.employment_type, employment_type),
 			    delisted_at  = NULL
 			RETURNING id, first_seen_at, content_changed_at`
 

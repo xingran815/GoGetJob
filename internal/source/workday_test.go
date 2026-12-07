@@ -1339,6 +1339,38 @@ func TestWorkday_DetailTurnsHTMLIntoLines(t *testing.T) {
 	}
 }
 
+// The list has no employment type and says "Posted 30+ Days Ago" for an
+// older job; the detail has both (fixture: "2026-11-26", "Full time").
+func TestWorkday_DetailBringsPostedAtAndEmploymentType(t *testing.T) {
+	client, _ := newTestWorkday(t, wdServe(wdReadFile(t, "testdata/workday_small_detail.json")))
+	detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
+	if err != nil {
+		t.Fatalf("FetchDetail: %v", err)
+	}
+	if want := "2026-11-26T00:00:00Z"; detail.PostedAt != want {
+		t.Errorf("PostedAt = %q, want %q (the list's format)", detail.PostedAt, want)
+	}
+	if want := "Full time"; detail.EmploymentType != want {
+		t.Errorf("EmploymentType = %q, want %q", detail.EmploymentType, want)
+	}
+}
+
+func TestPostedAtFromDate(t *testing.T) {
+	tests := map[string]string{
+		"2026-11-26":               "2026-11-26T00:00:00Z",
+		" 2026-11-26 ":             "2026-11-26T00:00:00Z", // spaces around it are cut
+		"":                         "",                     // no date: unknown
+		"26.11.2026":               "",                     // not a plain date
+		"2026-11-26T08:00:00.000Z": "",                     // a timestamp, not a date: unknown rather than guessed
+		"2026-13-01":               "",                     // no such month
+	}
+	for startDate, want := range tests {
+		if got := postedAtFromDate(startDate); got != want {
+			t.Errorf("postedAtFromDate(%q) = %q, want %q", startDate, got, want)
+		}
+	}
+}
+
 // The list says only "2 Locations" for a job with several places; the
 // detail has them. All place names here are made up.
 func TestWorkday_DetailListsEveryPlace(t *testing.T) {

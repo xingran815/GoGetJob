@@ -131,8 +131,8 @@ type workdayCountry struct {
 }
 
 // workdayPostingDetail is the answer of the detail request. Used are
-// jobDescription, location and additionalLocations; the rest is kept for
-// later analysis.
+// jobDescription, location, additionalLocations, startDate and timeType;
+// the rest is kept for later analysis.
 type workdayPostingDetail struct {
 	JobPostingInfo struct {
 		ID                     string         `json:"id"`
@@ -264,8 +264,10 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	return jobs, nil
 }
 
-// FetchDetail fetches the description and the real places of one job (the
-// list says only "2 Locations" for a job with several places). The request
+// FetchDetail fetches the description, the real places, the posting date
+// and the employment type of one job. The list says only "2 Locations" for
+// a job with several places, "Posted 30+ Days Ago" for an older one, and
+// nothing about the employment type. The request
 // is built from ref.URL, the job's public page, which must be on this board. Any
 // failure returns a zero Detail: ErrNotFound when the job is gone (404),
 // ErrRateLimited on 429.
@@ -311,10 +313,27 @@ func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Det
 	}
 
 	return Detail{
-		Description: description,
-		Location:    strings.Join(location, "; "),
-		Offices:     location,
+		Description:    description,
+		Location:       strings.Join(location, "; "),
+		Offices:        location,
+		PostedAt:       postedAtFromDate(posting.JobPostingInfo.StartDate),
+		EmploymentType: strings.TrimSpace(posting.JobPostingInfo.TimeType),
 	}, nil
+}
+
+// postedAtFromDate turns the detail's startDate into the format of
+// Job.PostedAt (see postedAtFromRelativeText), so list and detail agree.
+// Anything that is not a plain date gives "" (unknown).
+//
+//	"2026-11-26" → "2026-11-26T00:00:00Z"
+//	""           → ""
+//	"26.11.2026" → ""
+func postedAtFromDate(startDate string) string {
+	date, err := time.Parse(time.DateOnly, strings.TrimSpace(startDate))
+	if err != nil {
+		return ""
+	}
+	return date.Format(time.RFC3339) // time.Parse gives UTC midnight
 }
 
 // workdaySlugPart is what one of the three slug parts may contain. The

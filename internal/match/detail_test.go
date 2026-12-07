@@ -76,7 +76,7 @@ type fakeDetailSource struct {
 
 	mu           sync.Mutex
 	descriptions map[string]string       // source_job_id → description to return
-	places       map[string]detailPlaces // source_job_id → places to return; none = no places
+	fields       map[string]detailFields // source_job_id → other detail fields to return; none = empty
 	errs         map[string]error        // source_job_id → error to return
 	calls        []detailCall
 	duringCall   func() // runs inside every request, before it answers
@@ -84,14 +84,16 @@ type fakeDetailSource struct {
 
 func newFakeDetailSource(t *testing.T, name string) *fakeDetailSource {
 	return &fakeDetailSource{t: t, name: name,
-		descriptions: map[string]string{}, places: map[string]detailPlaces{}, errs: map[string]error{}}
+		descriptions: map[string]string{}, fields: map[string]detailFields{}, errs: map[string]error{}}
 }
 
-// detailPlaces are the places a detail answer brings (source.Detail's
-// Location and Offices). All place names in these tests are made up.
-type detailPlaces struct {
-	location string
-	offices  []string
+// detailFields are what a detail answer brings besides the description
+// (source.Detail's other fields). All place names here are made up.
+type detailFields struct {
+	location       string
+	offices        []string
+	postedAt       string
+	employmentType string
 }
 
 // Name is the ATS name this source answers for.
@@ -136,18 +138,18 @@ func (f *fakeDetailSource) answerWith(sourceJobID, description string) {
 	delete(f.errs, sourceJobID)
 }
 
-// answerWithPlaces makes requests for this job also bring places.
-func (f *fakeDetailSource) answerWithPlaces(sourceJobID string, places detailPlaces) {
+// answerWithFields makes requests for this job also bring these fields.
+func (f *fakeDetailSource) answerWithFields(sourceJobID string, fields detailFields) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.places[sourceJobID] = places
+	f.fields[sourceJobID] = fields
 }
 
-// placesOf returns the places set for this job; none = no places.
-func (f *fakeDetailSource) placesOf(sourceJobID string) detailPlaces {
+// fieldsOf returns the fields set for this job; none = all empty.
+func (f *fakeDetailSource) fieldsOf(sourceJobID string) detailFields {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.places[sourceJobID]
+	return f.fields[sourceJobID]
 }
 
 // failWith makes requests for this job fail with err.
@@ -184,6 +186,8 @@ type detailJob struct {
 	attempts         int
 	location         string  // jobs.location; "" means 'Remote'
 	offices          *string // jobs.offices, a JSON list; nil = NULL
+	postedAt         *string // jobs.posted_at; nil = NULL
+	employmentType   *string // jobs.employment_type; nil = NULL
 }
 
 // sourceJobIDOf and urlOf say what addDetailJob stores for job number n.
@@ -220,10 +224,12 @@ func addDetailJob(t *testing.T, db *sql.DB, companyID int64, n int, j detailJob)
 	}
 	res, err := db.Exec(`
 		INSERT INTO jobs (company_id, source_job_id, title, location, offices, url, description, content_hash,
-		                  first_seen_at, last_seen_at, content_changed_at, detail_fetched_at, delisted_at)
-		VALUES (?, ?, 'GPU Engineer', ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?)`,
+		                  first_seen_at, last_seen_at, content_changed_at, detail_fetched_at, delisted_at,
+		                  posted_at, employment_type)
+		VALUES (?, ?, 'GPU Engineer', ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?, ?, ?)`,
 		companyID, sourceJobIDOf(n), j.location, j.offices, urlOf(n), j.description,
-		oldTime, oldTime, j.contentChangedAt, j.detailFetchedAt, delistedAt)
+		oldTime, oldTime, j.contentChangedAt, j.detailFetchedAt, delistedAt,
+		j.postedAt, j.employmentType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +896,7 @@ func TestDetail_NewPlacesKeptAreSaved(t *testing.T) {
 	company := addDetailCompany(t, db, "workday", "acme")
 	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
 	fake := newFakeDetailSource(t, "workday")
-	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{
 		location: "Remote - Europe; Example City",
 		offices:  []string{"Remote - Europe", "Example City"},
 	})
@@ -917,7 +923,7 @@ func TestDetail_NewPlacesDroppedAreSavedWithReason(t *testing.T) {
 	company := addDetailCompany(t, db, "workday", "acme")
 	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
 	fake := newFakeDetailSource(t, "workday")
-	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{
 		location: "Seattle; Other City",
 		offices:  []string{"Seattle", "Other City"},
 	})
@@ -957,7 +963,7 @@ func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
 	company := addDetailCompany(t, db, "workday", "acme")
 	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
 	fake := newFakeDetailSource(t, "workday")
-	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{location: "Example City"}) // no offices
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "Example City"}) // no offices
 	captureLog(t)
 
 	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
@@ -973,31 +979,87 @@ func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
 	}
 }
 
-// A detail without places, or with the same location, changes no place.
-func TestDetail_NoNewPlacesChangeNothing(t *testing.T) {
-	tests := map[string]detailPlaces{
-		"no places":     {},
-		"same location": {location: "2 Locations", offices: []string{"Other City"}},
+// The same location as saved writes no place, not even new offices.
+func TestDetail_SameLocationWritesNoPlaces(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "2 Locations", offices: []string{"Other City"}})
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "2 Locations",
+		Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true},
+		State:    "detailed",
 	}
-	for name, places := range tests {
-		t.Run(name, func(t *testing.T) {
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 11. Posted date and employment type from the detail (issue #22 part B)
+// ---------------------------------------------------------------------------
+
+// datesRow is the posted date and employment type stored for a job.
+type datesRow struct {
+	PostedAt       sql.NullString
+	EmploymentType sql.NullString
+}
+
+func getDatesRow(t *testing.T, db *sql.DB, jobID int64) datesRow {
+	t.Helper()
+	var r datesRow
+	if err := db.QueryRow(`SELECT posted_at, employment_type FROM jobs WHERE id = ?`, jobID).
+		Scan(&r.PostedAt, &r.EmploymentType); err != nil {
+		t.Fatalf("dates of job %d: %v", jobID, err)
+	}
+	return r
+}
+
+func TestDetail_PostedAtAndEmploymentType(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored detailJob    // what the list saved
+		answer detailFields // what the detail brings
+		want   datesRow
+	}{
+		{
+			name:   "the detail fills what the list did not know",
+			stored: detailJob{},
+			answer: detailFields{postedAt: "2026-11-26T00:00:00Z", employmentType: "Full time"},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-26T00:00:00Z", Valid: true}, EmploymentType: sql.NullString{String: "Full time", Valid: true}},
+		},
+		{
+			name:   "the detail's exact date replaces the list's estimate",
+			stored: detailJob{postedAt: str("2026-11-25T00:00:00Z")},
+			answer: detailFields{postedAt: "2026-11-26T00:00:00Z"},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-26T00:00:00Z", Valid: true}},
+		},
+		{
+			name:   "an empty detail keeps what the list wrote",
+			stored: detailJob{postedAt: str("2026-11-25T00:00:00Z"), employmentType: str("Contract")},
+			answer: detailFields{postedAt: "  ", employmentType: ""},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-25T00:00:00Z", Valid: true}, EmploymentType: sql.NullString{String: "Contract", Valid: true}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			db := newTestDB(t)
 			company := addDetailCompany(t, db, "workday", "acme")
-			id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+			id := addDetailJob(t, db, company, 1, tc.stored)
 			fake := newFakeDetailSource(t, "workday")
-			fake.answerWithPlaces(sourceJobIDOf(1), places)
+			fake.answerWithFields(sourceJobIDOf(1), tc.answer)
 			captureLog(t)
 
 			runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
 
-			got := getPlacesRow(t, db, id)
-			want := placesRow{
-				Location: "2 Locations",
-				Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true},
-				State:    "detailed",
-			}
-			if got != want {
-				t.Errorf("places:\n got  %+v\n want %+v", got, want)
+			if got := getDatesRow(t, db, id); got != tc.want {
+				t.Errorf("posted_at, employment_type:\n got  %+v\n want %+v", got, tc.want)
 			}
 		})
 	}

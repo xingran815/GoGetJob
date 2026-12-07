@@ -106,6 +106,12 @@ func (f fakeWithDetail) FetchDetail(ctx context.Context, slug string, ref source
 	if err != nil {
 		return source.Detail{}, err
 	}
-	places := f.placesOf(ref.SourceJobID)
-	return source.Detail{Description: description, Location: places.location, Offices: places.offices}, nil
+	fields := f.fieldsOf(ref.SourceJobID)
+	return source.Detail{
+		Description:    description,
+		Location:       fields.location,
+		Offices:        fields.offices,
+		PostedAt:       fields.postedAt,
+		EmploymentType: fields.employmentType,
+	}, nil
 }
