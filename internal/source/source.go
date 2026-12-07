@@ -18,10 +18,6 @@ type Job struct {
 	PostedAt       string
 	Hidden         bool   // Ashby has non-public jobs; zero value = shown on the board
 	EmploymentType string // "FullTime", "Contract" ...
-	// PostedAtIsEstimate: PostedAt was worked out from a text like "Posted
-	// 3 Days Ago" (Workday's list), not sent as a date. An estimate never
-	// overwrites the exact date a detail request stored.
-	PostedAtIsEstimate bool
 }
 
 // JobRef names one job on a board: what a source needs to ask for its detail.

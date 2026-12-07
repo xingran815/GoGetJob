@@ -469,9 +469,9 @@ func TestWorkday_MapsListItemsToJobs(t *testing.T) {
 			"R-2001-1", "Data Engineer", "2 Locations",
 			wdBoardURL + "/job/Some_Place/Senior-Engineer_R-2001-1", "2031-11-20T00:00:00Z",
 		},
-		{ // no "_" in the last segment: the whole segment; empty location; "30+" has no date
+		{ // no "_" in the last segment: the whole segment; empty location; "30+" is 31 days back
 			"JR1003", "Analyst", "",
-			wdBoardURL + "/job/Example-City/JR1003", "",
+			wdBoardURL + "/job/Example-City/JR1003", "2031-10-29T00:00:00Z",
 		},
 		{
 			"JR1004", "Support Engineer", "Sample Town",
@@ -515,9 +515,9 @@ func TestWorkday_PostedAtComesFromTheClockAndTheText(t *testing.T) {
 		{"N days ago counts back N days", "Posted 9 Days Ago", wdNow, "2031-11-20T00:00:00Z"},
 		{"1 Day Ago is yesterday too", "Posted 1 Day Ago", wdNow, "2031-11-28T00:00:00Z"},
 		{"counting back crosses a month end", "Posted 30 Days Ago", wdNow, "2031-10-30T00:00:00Z"},
+		{"30+ days counts as 31 days", "Posted 30+ Days Ago", wdNow, "2031-10-29T00:00:00Z"},
 
 		// --- no date ---
-		{"30+ days has no date", "Posted 30+ Days Ago", wdNow, ""},
 		{"empty text has no date", "", wdNow, ""},
 		{"unknown text has no date", "Posted Last Week", wdNow, ""},
 
@@ -535,9 +535,6 @@ func TestWorkday_PostedAtComesFromTheClockAndTheText(t *testing.T) {
 			}
 			if jobs[0].PostedAt != test.want {
 				t.Errorf("PostedAt = %q, want %q", jobs[0].PostedAt, test.want)
-			}
-			if !jobs[0].PostedAtIsEstimate {
-				t.Error("PostedAtIsEstimate = false, want true: the list only has a relative text")
 			}
 		})
 	}

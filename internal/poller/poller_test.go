@@ -377,8 +377,9 @@ func datesOf(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (pos
 }
 
 // Issue #22 part B: the detail stage stores the exact posted date and the
-// employment type. The next poll's estimate ("Posted 3 Days Ago") and its
-// missing type must not undo that; a changed list brings its own date.
+// employment type. The next poll's estimate ("Posted 3 Days Ago", one day
+// off) and its missing type must not undo that, not even when the content
+// changes: only a repost replaces the date (see the next test).
 func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
 	db := newTestDB(t)
 	acme := addCompany(t, db, "acme", "greenhouse", true)
@@ -386,7 +387,6 @@ func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
 	listed := job("1", "GPU Engineer")
 	listed.Description = ""                  // a list without descriptions, as Workday's
 	listed.PostedAt = "2026-11-19T00:00:00Z" // the list's estimate
-	listed.PostedAtIsEstimate = true
 	src.set("acme", listed)
 	run(t, db, src, t1)
 
@@ -405,37 +405,57 @@ func TestRun_DetailDateAndTypeSurviveTheSameList(t *testing.T) {
 
 	changed := listed
 	changed.Title = "Senior GPU Engineer" // the content hash changes
-	changed.PostedAt = "2026-11-20T00:00:00Z"
 	src.set("acme", changed)
 	run(t, db, src, t3)
-	if postedAt, employmentType := datesOf(t, db, acme, "1"); postedAt != "2026-11-20T00:00:00Z" || employmentType != "Full time" {
-		t.Errorf("after a changed list: posted_at = %q, employment_type = %q; want the list's date, the known type kept",
+	if postedAt, employmentType := datesOf(t, db, acme, "1"); postedAt != "2026-11-18T00:00:00Z" || employmentType != "Full time" {
+		t.Errorf("after a changed list: posted_at = %q, employment_type = %q; want the detail's values kept",
 			postedAt, employmentType)
 	}
 }
 
-// An exact list date (SmartRecruiters' releasedDate) still wins after a
-// detail fetch: only an estimate is kept out.
-func TestRun_ExactListDateWinsAfterDetail(t *testing.T) {
-	db := newTestDB(t)
-	acme := addCompany(t, db, "acme", "greenhouse", true)
-	src := newFakeSource()
-	listed := job("1", "GPU Engineer")
-	listed.PostedAt = "2026-11-01T09:00:00Z"
-	src.set("acme", listed)
-	run(t, db, src, t1)
+// A list date replaces a stored one only on a repost: the list's date is
+// within 10 days of today and at least 2 days later. The same rule for
+// every ATS, estimate or exact date. Poll 2 runs at t2 = 2026-11-22.
+func TestRun_ListDateReplacesTheStoredDateOnlyOnARepost(t *testing.T) {
+	tests := []struct {
+		name     string
+		stored   string // poll 1's date
+		listDate string // poll 2's date
+		want     string
+	}{
+		// --- the list date is used ---
+		{"a first date fills an empty field", "", "2026-11-19T00:00:00Z", "2026-11-19T00:00:00Z"},
+		{"a repost replaces an old date", "2026-11-01T00:00:00Z", "2026-11-22T00:00:00Z", "2026-11-22T00:00:00Z"},
+		{"exactly 2 days later is a repost", "2026-11-18T00:00:00Z", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z"},
+		{"exactly 10 days before today is in the window", "2026-10-01T00:00:00Z", "2026-11-12T00:00:00Z", "2026-11-12T00:00:00Z"},
+		{"offsets are compared as times", "2026-11-10T09:00:00-05:00", "2026-11-20T09:00:00-05:00", "2026-11-20T09:00:00-05:00"},
 
-	if _, err := db.Exec(`UPDATE jobs SET detail_fetched_at = ? WHERE company_id = ? AND source_job_id = '1'`,
-		ts(t1), acme); err != nil {
-		t.Fatal(err)
+		// --- the stored date stays ---
+		{"an empty list date keeps it", "2026-11-18T00:00:00Z", "", "2026-11-18T00:00:00Z"},
+		{"the same date keeps it", "2026-11-18T09:00:00Z", "2026-11-18T09:00:00Z", "2026-11-18T09:00:00Z"},
+		{"1 day later (a time-zone error) keeps it", "2026-11-18T00:00:00Z", "2026-11-19T00:00:00Z", "2026-11-18T00:00:00Z"},
+		{"an earlier date keeps it", "2026-11-18T00:00:00Z", "2026-11-17T00:00:00Z", "2026-11-18T00:00:00Z"},
+		{"30+ days (31 days back) keeps it", "2026-11-18T00:00:00Z", "2026-10-22T00:00:00Z", "2026-11-18T00:00:00Z"},
+		{"11 days before today is out of the window", "2026-10-01T00:00:00Z", "2026-11-11T00:00:00Z", "2026-10-01T00:00:00Z"},
+		{"an unreadable list date keeps it", "2026-11-18T00:00:00Z", "next week", "2026-11-18T00:00:00Z"},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db := newTestDB(t)
+			acme := addCompany(t, db, "acme", "greenhouse", true)
+			src := newFakeSource()
+			listed := job("1", "GPU Engineer")
+			listed.PostedAt = test.stored
+			src.set("acme", listed)
+			run(t, db, src, t1)
 
-	reposted := listed
-	reposted.PostedAt = "2026-12-01T09:00:00Z" // same content, same hash
-	src.set("acme", reposted)
-	run(t, db, src, t2)
-	if postedAt, _ := datesOf(t, db, acme, "1"); postedAt != "2026-12-01T09:00:00Z" {
-		t.Errorf("posted_at = %q, want the list's new exact date", postedAt)
+			listed.PostedAt = test.listDate // same content, same hash
+			src.set("acme", listed)
+			run(t, db, src, t2)
+			if postedAt, _ := datesOf(t, db, acme, "1"); postedAt != test.want {
+				t.Errorf("stored %q, list says %q: posted_at = %q, want %q", test.stored, test.listDate, postedAt, test.want)
+			}
+		})
 	}
 }
 

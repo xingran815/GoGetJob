@@ -1040,9 +1040,7 @@ func (posting workdayPosting) toJob(board workdayBoard, today time.Time) Job {
 		Location:    location,
 		Offices:     offices,
 		URL:         board.jobPagesURL() + externalPath,
-		PostedAt:    postedAtFromRelativeText(posting.PostedOn, today),
-
-		PostedAtIsEstimate: true, // "Posted 3 Days Ago"; the detail has the exact date
+		PostedAt:    postedAtFromRelativeText(posting.PostedOn, today), // an estimate; the detail has the exact date
 	}
 }
 
@@ -1056,18 +1054,21 @@ func jobIDFromExternalPath(externalPath string) string {
 	return lastSegment[strings.LastIndex(lastSegment, "_")+1:]
 }
 
-// workdayPostedDaysAgo matches "Posted 9 Days Ago" and "Posted 1 Day Ago",
-// but not "Posted 30+ Days Ago".
-var workdayPostedDaysAgo = regexp.MustCompile(`(?i)^posted (\d+) days? ago$`)
+// workdayPostedDaysAgo matches "Posted 9 Days Ago", "Posted 1 Day Ago" and
+// "Posted 30+ Days Ago". Group 1 is the number, group 2 the "+" if any.
+var workdayPostedDaysAgo = regexp.MustCompile(`(?i)^posted (\d+)(\+?) days? ago$`)
 
-// postedAtFromRelativeText computes the posting date from Workday's
-// relative text, as a UTC date at 00:00 in RFC 3339.
+// postedAtFromRelativeText estimates the posting date from Workday's
+// relative text, as a UTC date at 00:00 in RFC 3339. "N+" (more than N
+// days) counts as N+1 days. Any other text gives "" (unknown).
 //
 //	today = 2026-11-29:
 //	"Posted Today"        → "2026-11-29T00:00:00Z"
 //	"Posted Yesterday"    → "2026-11-28T00:00:00Z"
 //	"Posted 9 Days Ago"   → "2026-11-20T00:00:00Z"
-//	"Posted 30+ Days Ago" → "" (the real date is unknown), like any other text
+//	"Posted 30+ Days Ago" → "2026-10-29T00:00:00Z" (31 days back)
+//
+// The upsert keeps a stored date unless this one looks like a repost.
 func postedAtFromRelativeText(postedOn string, today time.Time) string {
 	postedOn = strings.TrimSpace(postedOn)
 	daysAgo := 0
@@ -1086,6 +1087,9 @@ func postedAtFromRelativeText(postedOn string, today time.Time) string {
 			return "" // a number too long to be a day count
 		}
 		daysAgo = days
+		if match[2] == "+" {
+			daysAgo++ // "30+": at least 31 days
+		}
 	}
 
 	midnight := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)

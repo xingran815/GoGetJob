@@ -18,17 +18,23 @@ import (
 // offices are stored as JSON arrays, posted_at and employment_type as the
 // ATS sends them (employment_type NULL when unknown).
 //
-// An empty posted_at from the source never overwrites a stored date: a
-// board that stops telling the date ("Posted 30+ Days Ago") keeps the date
-// we saw earlier. A job first seen without a date is stored without one.
+// posted_at: a list date fills an empty one. A stored date is replaced
+// only when the list's date looks like a repost: within repostWindowDays
+// of today (now's day, the "?" in posted_at's CASE) AND at least
+// repostMinDaysLater days later. The same rule for every ATS, so the
+// upsert never needs to know whether a date is an estimate:
+//
+//	stored        list says (today 11-22)              result
+//	(empty)       11-19                                11-19
+//	11-18 exact   11-19 (estimate, 1 day off by zone)  11-18 (< 2 days later)
+//	11-18         10-22 ("Posted 30+ Days Ago")        11-18 (earlier)
+//	11-01         11-22 ("Posted Today": a repost)     11-22
+//	11-18         (empty)                              11-18
 //
 // After a detail fetch (detail_fetched_at set) the row may hold the
-// detail's values: the real places instead of "2 Locations", the exact date
-// instead of "Posted 3 Days Ago". While the content hash stays the same,
-// location and offices keep them, and so does posted_at when the list's
-// date is only an estimate (job.PostedAtIsEstimate, the one "?" after
-// VALUES); an exact list date always wins. When the hash changes, the
-// list's values win and the job goes back to 'new'. An unknown
+// detail's real places instead of "2 Locations". While the content hash
+// stays the same, location and offices keep them. When the hash changes,
+// the list's values win and the job goes back to 'new'. An unknown
 // employment_type (NULL) from the source never overwrites a known one.
 //
 // The job's applications row (the work queue) is written in the same
@@ -80,10 +86,13 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    offices      = CASE WHEN detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash
 			        THEN offices
 			        ELSE excluded.offices END,
-			    posted_at    = CASE WHEN excluded.posted_at = ''
-			            OR (? AND detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash)
-			        THEN posted_at
-			        ELSE excluded.posted_at END,
+			    posted_at    = CASE
+			        WHEN excluded.posted_at = '' THEN posted_at
+			        WHEN COALESCE(posted_at, '') = '' THEN excluded.posted_at
+			        WHEN julianday(excluded.posted_at) >= julianday(date(?), '-` + repostWindowDays + ` days')
+			         AND julianday(excluded.posted_at) >= julianday(posted_at) + ` + repostMinDaysLater + `
+			            THEN excluded.posted_at -- a repost
+			        ELSE posted_at END, -- also when a date cannot be read (julianday is NULL)
 			    employment_type = COALESCE(excluded.employment_type, employment_type),
 			    delisted_at  = NULL
 			RETURNING id, first_seen_at, content_changed_at`
@@ -93,7 +102,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			!job.Hidden, // column is_listed: 1 = shown on the board
 			depts, offices, job.PostedAt,
 			nullIfEmpty(job.EmploymentType), // NULL = unknown
-			job.PostedAtIsEstimate,          // the "?" in posted_at's CASE
+			now,                             // the "?" in posted_at's CASE: today
 		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
@@ -132,6 +141,13 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 	}
 	return counts, nil
 }
+
+// The repost rule for posted_at (see upsert). Text, because they go into
+// the SQL.
+const (
+	repostWindowDays   = "10" // the list's date is at most this many days before today
+	repostMinDaysLater = "2"  // and this many days later than the stored one: a 1-day time-zone error is no repost
+)
 
 // upsertCounts counts what upsert saw: new = first seen in this run,
 // changed = seen before, content changed in this run.
