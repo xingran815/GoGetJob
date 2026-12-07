@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 
 	"gogetjob/internal/source"
+	"gogetjob/internal/util"
 )
 
 // upsert inserts each job of one company, or updates it if
@@ -34,11 +34,11 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 		}
 		seen[job.SourceJobID] = true
 
-		depts, err := jsonList(job.Departments)
+		depts, err := util.EncodeList(job.Departments)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: departments: %w", job.SourceJobID, companyID, err)
 		}
-		offices, err := jsonList(job.Offices)
+		offices, err := util.EncodeList(job.Offices)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: offices: %w", job.SourceJobID, companyID, err)
 		}
@@ -141,17 +141,4 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
-}
-
-// jsonList encodes a list for a TEXT column as a JSON array. A nil slice
-// becomes "[]", not "null", so "no departments" reads the same either way.
-func jsonList(items []string) (string, error) {
-	if items == nil {
-		items = []string{}
-	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
 }

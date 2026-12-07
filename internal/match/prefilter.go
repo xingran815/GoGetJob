@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
 	"strings"
 	"unicode"
+
+	"gogetjob/internal/util"
 )
 
 // PrefilterConfig holds the pre-filter's word lists, read from the private
@@ -204,14 +205,13 @@ func loadNewJobs(ctx context.Context, db *sql.DB) ([]PrefilterJob, error) {
 		if err := rows.Scan(&job.ID, &job.Title, &job.Location, &job.EmploymentType, &departmentsJSON); err != nil {
 			return nil, fmt.Errorf("prefilter: load new jobs: scan: %w", err)
 		}
-		if departmentsJSON != "" {
-			// Unreadable departments are missing data: the job is judged
-			// without them, never dropped or skipped because of them.
-			if err := json.Unmarshal([]byte(departmentsJSON), &job.Departments); err != nil {
-				log.Printf("match: prefilter job=%d: departments ignored: %v", job.ID, err)
-				job.Departments = nil
-			}
+		// Unreadable departments are missing data: the job is judged
+		// without them, never dropped or skipped because of them.
+		departments, err := util.DecodeList(departmentsJSON)
+		if err != nil {
+			log.Printf("match: prefilter job=%d: departments ignored: %v", job.ID, err)
 		}
+		job.Departments = departments // nil on error, and for a NULL column
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
