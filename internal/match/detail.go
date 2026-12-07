@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gogetjob/internal/source"
+	"gogetjob/internal/util"
 )
 
 // DefaultDetailMaxPerRun is the cap of detail requests in one run, used
@@ -26,6 +27,7 @@ type DetailConfig struct {
 	Sources        map[string]source.Source // keyed by companies.ats, e.g. "greenhouse"
 	MaxPerRun      int                      // most detail requests in one run; 0 = none
 	RequestTimeout time.Duration            // deadline of one detail request; must be > 0
+	Location       LocationWords            // the words to judge a new location
 }
 
 // keptJob is one job waiting in state 'kept', with what the stage needs
@@ -36,6 +38,7 @@ type keptJob struct {
 	Slug             string // companies.ats_slug: the board name
 	SourceJobID      string // the job's id inside the ATS
 	URL              string // the job's public page
+	Location         string // the job's location, as saved in jobs.location
 	Attempts         int    // failed detail requests so far
 	ContentChangedAt string // UTC RFC 3339
 	DetailFetchedAt  string // UTC RFC 3339; "" = never fetched
@@ -53,9 +56,10 @@ type detailCounts struct {
 // A delisted job (delisted_at set) is left alone: nobody can apply to it.
 func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
 	// COALESCE: a NULL detail_fetched_at means "never fetched", read as "".
-	// A NULL content_changed_at (no row has one today) is read as "" too.
+	// A NULL content_changed_at (no row has one today) is read as "" too,
+	// and so is a NULL location (missing data).
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, c.ats, c.ats_slug, j.source_job_id, j.url,
+		SELECT j.id, c.ats, c.ats_slug, j.source_job_id, j.url, COALESCE(j.location, ''),
 		       a.attempts, COALESCE(j.content_changed_at, ''), COALESCE(j.detail_fetched_at, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
@@ -71,7 +75,7 @@ func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
 	var jobs []keptJob
 	for rows.Next() {
 		var job keptJob
-		if err := rows.Scan(&job.ID, &job.ATS, &job.Slug, &job.SourceJobID, &job.URL,
+		if err := rows.Scan(&job.ID, &job.ATS, &job.Slug, &job.SourceJobID, &job.URL, &job.Location,
 			&job.Attempts, &job.ContentChangedAt, &job.DetailFetchedAt); err != nil {
 			return nil, fmt.Errorf("detail: load kept jobs: scan: %w", err)
 		}
@@ -193,7 +197,8 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 			counts.failed++
 			log.Printf("match: detail failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxDetailAttempts, err)
 		default:
-			if err := saveDetail(ctx, db, job.ID, detail.Description, changedAt); err != nil {
+			newState, reason := decideAfterDetail(job, detail, cfg.Location)
+			if err := saveDetail(ctx, db, job, detail, newState, reason, changedAt); err != nil {
 				return counts, err
 			}
 			counts.fetched++
@@ -220,33 +225,85 @@ func fetchOneDetail(ctx context.Context, fetcher source.DetailFetcher, job keptJ
 	return detail, nil
 }
 
-// saveDetail stores a fetched description and moves the job to 'detailed'.
-// The two rows change together, in one small transaction, opened only
-// after the request has answered.
-func saveDetail(ctx context.Context, db *sql.DB, jobID int64, description, changedAt string) error {
+// decideAfterDetail decides the job's next state once its detail is in.
+// Only the location can change the pre-filter's answer: title,
+// departments and employment type were judged already. It is pure: the
+// saved location comes from loadKeptJobs, so no DB is needed.
+//
+//	no new location (empty, or same as saved) → 'detailed'
+//	new location, decideLocation keeps it     → 'detailed'
+//	new location, decideLocation drops it     → 'filtered_out', "location: …"
+//
+// reason is "" unless the job is dropped.
+func decideAfterDetail(job keptJob, detail source.Detail, words LocationWords) (newState, reason string) {
+	newLocation := changedLocation(job, detail)
+	if newLocation == "" {
+		return stateDetailed, ""
+	}
+	result, reason := decideLocation(newLocation, words)
+	if result == decisionDrop {
+		return stateFilteredOut, reason
+	}
+	return stateDetailed, ""
+}
+
+// changedLocation returns the detail's location when it differs from the
+// saved one, and "" when the detail has none or the same one.
+// "2 Locations" saved, "Example City; Other City" in the detail → the latter.
+func changedLocation(job keptJob, detail source.Detail) string {
+	newLocation := strings.TrimSpace(detail.Location)
+	if newLocation == job.Location {
+		return ""
+	}
+	return newLocation
+}
+
+// saveDetail stores what a detail request brought and moves the job to
+// newState ('detailed' or 'filtered_out', see decideAfterDetail) with
+// reason ("" = none). A changed location is stored with its offices. All
+// rows change together, in one small transaction, opened only after the
+// request has answered.
+func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Detail, newState, reason, changedAt string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("detail: save job %d: begin: %w", jobID, err)
+		return fmt.Errorf("detail: save job %d: begin: %w", job.ID, err)
 	}
 	defer tx.Rollback() // does nothing after a successful Commit
+
+	if newLocation := changedLocation(job, detail); newLocation != "" {
+		// in workday, the office is derived from the location, so save it too.
+		offices, err := util.EncodeList(detail.Offices)
+		if err != nil {
+			return fmt.Errorf("detail: save job %d: offices: %w", job.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE jobs
+			SET location = ?, offices = ?
+			WHERE id = ?`,
+			newLocation, offices, job.ID); err != nil {
+			return fmt.Errorf("detail: save job %d: update location: %w", job.ID, err)
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE jobs
 		SET description = ?, detail_fetched_at = ?
 		WHERE id = ?`,
-		description, changedAt, jobID); err != nil {
-		return fmt.Errorf("detail: save job %d: description: %w", jobID, err)
+		detail.Description, changedAt, job.ID); err != nil {
+		return fmt.Errorf("detail: save job %d: description: %w", job.ID, err)
 	}
 	// "AND state = stateKept": never overwrite a state set since the load.
+	// reason: NULL for 'detailed', "location: …" for 'filtered_out', as
+	// RunPrefilter writes it.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE applications
-		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+		SET state = ?, reason = ?, state_changed_at = ?, attempts = 0, error = NULL
 		WHERE job_id = ? AND state = ?`,
-		stateDetailed, changedAt, jobID, stateKept); err != nil {
-		return fmt.Errorf("detail: save job %d: state: %w", jobID, err)
+		newState, nullIfEmpty(reason), changedAt, job.ID, stateKept); err != nil {
+		return fmt.Errorf("detail: save job %d: state: %w", job.ID, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("detail: save job %d: commit: %w", jobID, err)
+		return fmt.Errorf("detail: save job %d: commit: %w", job.ID, err)
 	}
 	return nil
 }

@@ -774,3 +774,57 @@ func TestDetail_ReadyJobDropsItsOldError(t *testing.T) {
 	wantRow(t, "ready job with an old failure", getDetailRow(t, db, id),
 		detailRow{State: "detailed", StateChangedAt: detailNowText, Description: sql.NullString{String: "Stored text.", Valid: true}})
 }
+
+// --- decideAfterDetail ---
+
+// Issue #22 part B: a Workday job listed as "2 Locations" is kept by the
+// pre-filter (the text names no place). Its detail brings the real places,
+// and decideAfterDetail judges the job again on them. Only the location is
+// judged again: title, departments and employment type were judged already.
+// The word lists are `words` from prefilter_test.go (made up).
+func TestDecideAfterDetail(t *testing.T) {
+	tests := []struct {
+		name           string
+		savedLocation  string // jobs.location, as loadKeptJobs reads it
+		detailLocation string // source.Detail.Location
+		wantState      string
+		wantReason     string
+	}{
+		// --- no new location: not judged again ---
+		{"detail has no location", "2 Locations", "", stateDetailed, ""},
+		{"detail location is only spaces", "2 Locations", "   ", stateDetailed, ""},
+		{"same location as saved", "Seattle", "Seattle", stateDetailed, ""},
+		{"same location, spaces around it", "Seattle", "  Seattle ", stateDetailed, ""},
+
+		// --- new location: judged with decideLocation ---
+		{"new location on the keep list", "2 Locations", "Remote - Europe", stateDetailed, ""},
+		{"new location on the drop list", "2 Locations", "Seattle", stateFilteredOut, "location: seattle"},
+		{"one keep part keeps the job", "2 Locations", "Seattle; Remote - Europe", stateDetailed, ""},
+		{"new location names nothing known: kept", "2 Locations", "Example City", stateDetailed, ""},
+		{"saved location was empty (NULL)", "", "Seattle", stateFilteredOut, "location: seattle"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := keptJob{ID: 1, Location: tc.savedLocation}
+			detail := source.Detail{Description: "About the job", Location: tc.detailLocation}
+
+			gotState, gotReason := decideAfterDetail(job, detail, toConfig(words).Location)
+			if gotState != tc.wantState || gotReason != tc.wantReason {
+				t.Errorf("decideAfterDetail(saved %q, detail %q) = (%q, %q), want (%q, %q)",
+					tc.savedLocation, tc.detailLocation, gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+		})
+	}
+}
+
+// Without word lists (no profile/prefilter.yaml) nothing is dropped, the
+// same as when the pre-filter stage is skipped.
+func TestDecideAfterDetail_NoWordListsDropsNothing(t *testing.T) {
+	job := keptJob{ID: 1, Location: "2 Locations"}
+	detail := source.Detail{Description: "About the job", Location: "Seattle"}
+
+	gotState, gotReason := decideAfterDetail(job, detail, LocationWords{})
+	if gotState != stateDetailed || gotReason != "" {
+		t.Errorf("decideAfterDetail with no word lists = (%q, %q), want (%q, \"\")", gotState, gotReason, stateDetailed)
+	}
+}

@@ -94,11 +94,21 @@ func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason stri
 		}
 	}
 
-	// 4. Location: judge each part on its own. One keep part keeps the
-	// job; else the first drop part drops it; else (nothing known) keep.
+	// 4. Location: see decideLocation.
+	return decideLocation(job.Location, cfg.Location)
+}
+
+// decideLocation is the location step of decide, on its own so the detail
+// stage can judge a job again when its detail brings the real places.
+// Each part is judged on its own: one keep part keeps the job; else the
+// first drop part drops it, with a reason such as "location: us"; else
+// (nothing known) keep. Like decide, it never returns decisionUnknown.
+//
+//	"Example City; Remote - US" → keep if one part is on the keep list
+func decideLocation(location string, words LocationWords) (result decision, reason string) {
 	firstDropWord := ""
-	for _, part := range splitLocationParts(job.Location) {
-		partDecision, partDropWord := judgeLocationPart(splitWords(part), cfg.Location)
+	for _, part := range splitLocationParts(location) {
+		partDecision, partDropWord := judgeLocationPart(splitWords(part), words)
 		if partDecision == decisionKeep {
 			return decisionKeep, ""
 		}
