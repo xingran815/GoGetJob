@@ -317,6 +317,76 @@ func TestRun_ContentHashTracksChanges(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // 2. Delisting
+// placesOf reads a job's location and offices (JSON list).
+func placesOf(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (location, offices string) {
+	t.Helper()
+	err := db.QueryRow(`SELECT location, offices FROM jobs WHERE company_id = ? AND source_job_id = ?`,
+		companyID, sourceJobID).Scan(&location, &offices)
+	if err != nil {
+		t.Fatalf("places of job %d/%s: %v", companyID, sourceJobID, err)
+	}
+	return location, offices
+}
+
+// Issue #22 part B: the detail stage replaces a Workday list's
+// "2 Locations" with the real places. The same list again must not undo
+// that; a changed list must win. All place names are made up.
+func TestRun_DetailPlacesSurviveTheSameList(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	listed := job("1", "GPU Engineer")
+	listed.Description = "" // a list without descriptions, as Workday's
+	listed.Location = "2 Locations"
+	listed.Offices = []string{"2 Locations"}
+	src.set("acme", listed)
+	run(t, db, src, t1)
+
+	// The detail stage stores the real places (what saveDetail writes).
+	if _, err := db.Exec(`UPDATE jobs SET location = ?, offices = ?, detail_fetched_at = ?
+		WHERE company_id = ? AND source_job_id = '1'`,
+		"Example City; Other City", `["Example City","Other City"]`, ts(t1), acme); err != nil {
+		t.Fatal(err)
+	}
+
+	run(t, db, src, t2) // the same list again
+	if location, offices := placesOf(t, db, acme, "1"); location != "Example City; Other City" ||
+		offices != `["Example City","Other City"]` {
+		t.Errorf("after the same list: places = %q, %s; want the detail's places kept", location, offices)
+	}
+
+	changed := listed
+	changed.Location = "3 Locations" // the list changed: its content hash too
+	changed.Offices = []string{"3 Locations"}
+	src.set("acme", changed)
+	run(t, db, src, t3)
+	if location, offices := placesOf(t, db, acme, "1"); location != "3 Locations" || offices != `["3 Locations"]` {
+		t.Errorf("after a changed list: places = %q, %s; want the list's new values", location, offices)
+	}
+}
+
+// A row the detail stage never touched takes the list's values every time,
+// even when only the offices change (Greenhouse sends location and offices
+// as two separate fields, so the hash can stay the same).
+func TestRun_ListOfficesUpdateWithoutDetail(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	listed := job("1", "GPU Engineer")
+	listed.Offices = []string{"Example City"}
+	src.set("acme", listed)
+	run(t, db, src, t1)
+
+	moved := listed
+	moved.Offices = []string{"Example City", "Other City"} // same location, same hash
+	src.set("acme", moved)
+	run(t, db, src, t2)
+
+	if _, offices := placesOf(t, db, acme, "1"); offices != `["Example City","Other City"]` {
+		t.Errorf("offices = %s, want the list's new offices", offices)
+	}
+}
+
 // ---------------------------------------------------------------------------
 
 // A job missing from a SUCCESSFUL fetch gets delisted_at.

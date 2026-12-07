@@ -22,6 +22,13 @@ import (
 // board that stops telling the date ("Posted 30+ Days Ago") keeps the date
 // we saw earlier. A job first seen without a date is stored without one.
 //
+// location and offices: the detail stage may have replaced the list's
+// "2 Locations" with the real places (detail_fetched_at is then set). The
+// same list again (same content hash) must not undo that, so such a row
+// keeps them. When the hash changes, the list's values are taken and the
+// job goes back to 'new', so it is judged and detailed again. A row the
+// detail stage never touched always takes the list's values.
+//
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
 // how many changed, for the run summary.
@@ -54,7 +61,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (company_id, source_job_id) DO UPDATE SET
 			    title        = excluded.title,
-			    location     = excluded.location,
+			    location     = CASE WHEN detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash
+			        THEN location
+			        ELSE excluded.location END,
 			    url          = excluded.url,
 			    description  = CASE WHEN excluded.description = ''
 			        THEN description
@@ -66,7 +75,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    last_seen_at = excluded.last_seen_at,
 			    is_listed    = excluded.is_listed,
 			    departments  = excluded.departments,
-			    offices      = excluded.offices,
+			    offices      = CASE WHEN detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash
+			        THEN offices
+			        ELSE excluded.offices END,
 			    posted_at    = CASE WHEN excluded.posted_at = ''
 			        THEN posted_at
 			        ELSE excluded.posted_at END,

@@ -83,6 +83,7 @@ func callDetailStage(ctx context.Context, db *sql.DB, sources map[string]testDet
 		Sources:        map[string]source.Source{},
 		MaxPerRun:      maxRequests,
 		RequestTimeout: testDetailTimeout,
+		Location:       toConfig(words).Location, // only used when a detail brings places
 	}
 	for ats, entry := range sources {
 		if entry.hasDetail {
@@ -105,5 +106,6 @@ func (f fakeWithDetail) FetchDetail(ctx context.Context, slug string, ref source
 	if err != nil {
 		return source.Detail{}, err
 	}
-	return source.Detail{Description: description}, nil
+	places := f.placesOf(ref.SourceJobID)
+	return source.Detail{Description: description, Location: places.location, Offices: places.offices}, nil
 }

@@ -75,15 +75,23 @@ type fakeDetailSource struct {
 	name string // the ATS name, same as companies.ats
 
 	mu           sync.Mutex
-	descriptions map[string]string // source_job_id → description to return
-	errs         map[string]error  // source_job_id → error to return
+	descriptions map[string]string       // source_job_id → description to return
+	places       map[string]detailPlaces // source_job_id → places to return; none = no places
+	errs         map[string]error        // source_job_id → error to return
 	calls        []detailCall
 	duringCall   func() // runs inside every request, before it answers
 }
 
 func newFakeDetailSource(t *testing.T, name string) *fakeDetailSource {
 	return &fakeDetailSource{t: t, name: name,
-		descriptions: map[string]string{}, errs: map[string]error{}}
+		descriptions: map[string]string{}, places: map[string]detailPlaces{}, errs: map[string]error{}}
+}
+
+// detailPlaces are the places a detail answer brings (source.Detail's
+// Location and Offices). All place names in these tests are made up.
+type detailPlaces struct {
+	location string
+	offices  []string
 }
 
 // Name is the ATS name this source answers for.
@@ -128,6 +136,20 @@ func (f *fakeDetailSource) answerWith(sourceJobID, description string) {
 	delete(f.errs, sourceJobID)
 }
 
+// answerWithPlaces makes requests for this job also bring places.
+func (f *fakeDetailSource) answerWithPlaces(sourceJobID string, places detailPlaces) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.places[sourceJobID] = places
+}
+
+// placesOf returns the places set for this job; none = no places.
+func (f *fakeDetailSource) placesOf(sourceJobID string) detailPlaces {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.places[sourceJobID]
+}
+
 // failWith makes requests for this job fail with err.
 func (f *fakeDetailSource) failWith(sourceJobID string, err error) {
 	f.mu.Lock()
@@ -160,6 +182,8 @@ type detailJob struct {
 	detailFetchedAt  *string // jobs.detail_fetched_at
 	delisted         bool
 	attempts         int
+	location         string  // jobs.location; "" means 'Remote'
+	offices          *string // jobs.offices, a JSON list; nil = NULL
 }
 
 // sourceJobIDOf and urlOf say what addDetailJob stores for job number n.
@@ -187,15 +211,18 @@ func addDetailJob(t *testing.T, db *sql.DB, companyID int64, n int, j detailJob)
 	if j.contentChangedAt == "" {
 		j.contentChangedAt = oldTime
 	}
+	if j.location == "" {
+		j.location = "Remote"
+	}
 	var delistedAt *string
 	if j.delisted {
 		delistedAt = str(oldTime)
 	}
 	res, err := db.Exec(`
-		INSERT INTO jobs (company_id, source_job_id, title, location, url, description, content_hash,
+		INSERT INTO jobs (company_id, source_job_id, title, location, offices, url, description, content_hash,
 		                  first_seen_at, last_seen_at, content_changed_at, detail_fetched_at, delisted_at)
-		VALUES (?, ?, 'GPU Engineer', 'Remote', ?, ?, 'hash', ?, ?, ?, ?, ?)`,
-		companyID, sourceJobIDOf(n), urlOf(n), j.description,
+		VALUES (?, ?, 'GPU Engineer', ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?)`,
+		companyID, sourceJobIDOf(n), j.location, j.offices, urlOf(n), j.description,
 		oldTime, oldTime, j.contentChangedAt, j.detailFetchedAt, delistedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -647,7 +674,7 @@ func TestDetail_SummaryLogLine(t *testing.T) {
 	runDetailStage(t, db, map[string]testDetailSource{
 		"greenhouse": {fakeA, true}, "lever": {fakeB, true}, "custom": {fakeListOnly, false}}, 3, detailNow)
 
-	want := "match: detail checked=8 fetched=1 failed=1 waiting=2 stuck=1"
+	want := "match: detail checked=8 fetched=1 dropped=0 failed=1 waiting=2 stuck=1"
 	if out := logOutput.String(); !strings.Contains(out, want) {
 		t.Errorf("log is missing %q\nlog:\n%s", want, out)
 	}
@@ -826,5 +853,152 @@ func TestDecideAfterDetail_NoWordListsDropsNothing(t *testing.T) {
 	gotState, gotReason := decideAfterDetail(job, detail, LocationWords{})
 	if gotState != stateDetailed || gotReason != "" {
 		t.Errorf("decideAfterDetail with no word lists = (%q, %q), want (%q, \"\")", gotState, gotReason, stateDetailed)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 10. A detail that brings the real places (issue #22 part B)
+// ---------------------------------------------------------------------------
+
+// placesRow is what the detail stage stores about a job's places.
+type placesRow struct {
+	Location string
+	Offices  sql.NullString // JSON list
+	State    string
+	Reason   sql.NullString
+}
+
+func getPlacesRow(t *testing.T, db *sql.DB, jobID int64) placesRow {
+	t.Helper()
+	var r placesRow
+	err := db.QueryRow(`
+		SELECT j.location, j.offices, a.state, a.reason
+		FROM applications a JOIN jobs j ON j.id = a.job_id
+		WHERE j.id = ?`, jobID).
+		Scan(&r.Location, &r.Offices, &r.State, &r.Reason)
+	if err != nil {
+		t.Fatalf("places of job %d: %v", jobID, err)
+	}
+	return r
+}
+
+// listedAsTwoPlaces is a kept job as the Workday list saves it.
+var listedAsTwoPlaces = detailJob{location: "2 Locations", offices: str(`["2 Locations"]`)}
+
+func TestDetail_NewPlacesKeptAreSaved(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{
+		location: "Remote - Europe; Example City",
+		offices:  []string{"Remote - Europe", "Example City"},
+	})
+	logOutput := captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "Remote - Europe; Example City",
+		Offices:  sql.NullString{String: `["Remote - Europe","Example City"]`, Valid: true},
+		State:    "detailed",
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+	if out := logOutput.String(); strings.Contains(out, "detail drop") {
+		t.Errorf("a kept job was logged as dropped:\n%s", out)
+	}
+}
+
+func TestDetail_NewPlacesDroppedAreSavedWithReason(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{
+		location: "Seattle; Other City",
+		offices:  []string{"Seattle", "Other City"},
+	})
+	logOutput := captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "Seattle; Other City",
+		Offices:  sql.NullString{String: `["Seattle","Other City"]`, Valid: true},
+		State:    "filtered_out",
+		Reason:   sql.NullString{String: "location: seattle", Valid: true},
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+	// The description is saved too: the drop happens after a working request.
+	if row := getDetailRow(t, db, id); !row.Description.Valid || !row.DetailFetchedAt.Valid {
+		t.Errorf("description or detail_fetched_at not saved: %+v", row)
+	}
+	out := logOutput.String()
+	for _, want := range []string{
+		fmt.Sprintf("match: detail drop job=%d reason=location: seattle", id),
+		"match: detail checked=1 fetched=1 dropped=1 failed=0 waiting=0 stuck=0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log is missing %q\nlog:\n%s", want, out)
+		}
+	}
+}
+
+// source.Detail: nil Offices = keep the list's value. The new location is
+// still saved and judged.
+func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithPlaces(sourceJobIDOf(1), detailPlaces{location: "Example City"}) // no offices
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "Example City",
+		Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true}, // untouched
+		State:    "detailed",
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+}
+
+// A detail without places, or with the same location, changes no place.
+func TestDetail_NoNewPlacesChangeNothing(t *testing.T) {
+	tests := map[string]detailPlaces{
+		"no places":     {},
+		"same location": {location: "2 Locations", offices: []string{"Other City"}},
+	}
+	for name, places := range tests {
+		t.Run(name, func(t *testing.T) {
+			db := newTestDB(t)
+			company := addDetailCompany(t, db, "workday", "acme")
+			id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+			fake := newFakeDetailSource(t, "workday")
+			fake.answerWithPlaces(sourceJobIDOf(1), places)
+			captureLog(t)
+
+			runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+			got := getPlacesRow(t, db, id)
+			want := placesRow{
+				Location: "2 Locations",
+				Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true},
+				State:    "detailed",
+			}
+			if got != want {
+				t.Errorf("places:\n got  %+v\n want %+v", got, want)
+			}
+		})
 	}
 }

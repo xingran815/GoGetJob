@@ -47,6 +47,7 @@ type keptJob struct {
 // detailCounts are the numbers of the summary log line (see RunDetail).
 type detailCounts struct {
 	fetched int
+	dropped int // part of fetched: the new location dropped the job
 	failed  int
 	waiting int
 	stuck   int
@@ -153,6 +154,7 @@ func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt str
 //	its ATS said slow down        → no request, counted waiting
 //	the cap is used up            → no request, counted waiting
 //	request works                 → description saved, 'detailed', counted fetched
+//	  … and its new location drops → 'filtered_out' with reason, also counted dropped
 //	request: ErrRateLimited       → row unchanged; no more requests to that ATS
 //	request: any other error      → stays 'kept', attempts + 1, error saved, counted failed
 //
@@ -202,6 +204,12 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 				return counts, err
 			}
 			counts.fetched++
+			// saveDetail has committed: the log never shows a drop that
+			// was rolled back. Same line shape as the pre-filter's drops.
+			if newState == stateFilteredOut {
+				counts.dropped++
+				log.Printf("match: detail drop job=%d reason=%s", job.ID, reason)
+			}
 		}
 	}
 	return counts, nil
@@ -271,14 +279,20 @@ func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Deta
 	defer tx.Rollback() // does nothing after a successful Commit
 
 	if newLocation := changedLocation(job, detail); newLocation != "" {
-		// in workday, the office is derived from the location, so save it too.
-		offices, err := util.EncodeList(detail.Offices)
-		if err != nil {
-			return fmt.Errorf("detail: save job %d: offices: %w", job.ID, err)
+		// The offices are the same places, one by one. A detail without
+		// them leaves the column as the list wrote it (source.Detail: nil =
+		// keep the list's value): offices stays nil, and COALESCE keeps it.
+		var offices any // nil → SQL NULL → the stored value stays
+		if len(detail.Offices) > 0 {
+			encoded, err := util.EncodeList(detail.Offices)
+			if err != nil {
+				return fmt.Errorf("detail: save job %d: offices: %w", job.ID, err)
+			}
+			offices = encoded
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE jobs
-			SET location = ?, offices = ?
+			SET location = ?, offices = COALESCE(?, offices)
 			WHERE id = ?`,
 			newLocation, offices, job.ID); err != nil {
 			return fmt.Errorf("detail: save job %d: update location: %w", job.ID, err)
