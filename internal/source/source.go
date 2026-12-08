@@ -76,6 +76,16 @@ type HostPerBoard interface {
 	BoardHost(slug string) string
 }
 
+// PoolNamer is an optional extra of a Source whose boards do not share one
+// rate limit (JSON-LD: each site has its own). The poller gives each pool
+// name its own workers. A Source without it is one pool: all its boards
+// share the limit of the ATS.
+type PoolNamer interface {
+	// PoolName names the pool of the board named slug, e.g.
+	// "jsonld jobs.example.com". Boards with the same name share workers.
+	PoolName(slug string) string
+}
+
 // Source is one ATS's public job board API.
 type Source interface {
 	// Name is the ATS name, the same as companies.ats in the DB (e.g. "greenhouse").

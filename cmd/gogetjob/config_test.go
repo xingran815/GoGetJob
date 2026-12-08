@@ -19,22 +19,30 @@ func TestLoadPollConfig(t *testing.T) {
 		content string
 		noFile  bool // true: the config file doesn't exist
 
-		wantWorkers int
-		wantTimeout time.Duration
-		wantMaxBody int64
-		wantErr     string // "" means no error
+		wantWorkers      int
+		wantRequestDelay time.Duration // a missing key gives poller.DefaultRequestDelay, not 0
+		wantTimeout      time.Duration
+		wantMaxBody      int64
+		wantErr          string // "" means no error
 	}{
-		{name: "missing file: all defaults", noFile: true},
-		{name: "empty file: all defaults", content: ""},
-		{name: "only comments: all defaults", content: "# nothing set\n# poll:\n"},
-		{name: "keys commented out: all defaults", content: "poll:\n  # workers: 3\n"},
+		{name: "missing file: all defaults", noFile: true, wantRequestDelay: poller.DefaultRequestDelay},
+		{name: "empty file: all defaults", content: "", wantRequestDelay: poller.DefaultRequestDelay},
+		{name: "only comments: all defaults", content: "# nothing set\n# poll:\n", wantRequestDelay: poller.DefaultRequestDelay},
+		{name: "keys commented out: all defaults", content: "poll:\n  # workers_per_ats: 2\n", wantRequestDelay: poller.DefaultRequestDelay},
 		{
-			name:        "every key set",
-			content:     "poll:\n  workers: 5\n  fetch_timeout: 1m30s\n  max_body_mb: 30\n",
-			wantWorkers: 5,
-			wantTimeout: 90 * time.Second,
-			wantMaxBody: 30 << 20,
+			name:             "every key set",
+			content:          "poll:\n  workers_per_ats: 5\n  request_delay: 250ms\n  fetch_timeout: 1m30s\n  max_body_mb: 30\n",
+			wantWorkers:      5,
+			wantRequestDelay: 250 * time.Millisecond,
+			wantTimeout:      90 * time.Second,
+			wantMaxBody:      30 << 20,
 		},
+		{name: "request_delay 0s means no pause, not the default", content: "poll:\n  request_delay: 0s\n", wantRequestDelay: 0},
+		{name: "negative request_delay", content: "poll:\n  request_delay: -1s\n", wantErr: "poll.request_delay"},
+		{name: "bad request_delay (no unit)", content: "poll:\n  request_delay: 1\n", wantErr: "poll.request_delay"},
+		{name: "old key workers names the new key", content: "poll:\n  workers: 3\n", wantErr: "replaced by poll.workers_per_ats"},
+		{name: "old key workers with no value is still an error", content: "poll:\n  workers:\n", wantErr: "replaced by poll.workers_per_ats"},
+		{name: "negative workers_per_ats", content: "poll:\n  workers_per_ats: -1\n", wantErr: "poll.workers_per_ats"},
 		{name: "bad duration", content: "poll:\n  fetch_timeout: 8\n", wantErr: "poll.fetch_timeout"},
 		{name: "unknown key in poll (typo)", content: "poll:\n  worker: 5\n", wantErr: "field worker not found"},
 		{name: "unknown top-level key", content: "pol:\n  workers: 5\n", wantErr: "field pol not found"},
@@ -61,8 +69,11 @@ func TestLoadPollConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadPollConfig: %v", err)
 			}
-			if cfg.Workers != tt.wantWorkers {
-				t.Errorf("Workers = %d, want %d", cfg.Workers, tt.wantWorkers)
+			if cfg.WorkersPerATS != tt.wantWorkers {
+				t.Errorf("WorkersPerATS = %d, want %d", cfg.WorkersPerATS, tt.wantWorkers)
+			}
+			if cfg.RequestDelay != tt.wantRequestDelay {
+				t.Errorf("RequestDelay = %v, want %v", cfg.RequestDelay, tt.wantRequestDelay)
 			}
 			if cfg.FetchTimeout != tt.wantTimeout {
 				t.Errorf("FetchTimeout = %v, want %v", cfg.FetchTimeout, tt.wantTimeout)
@@ -140,7 +151,7 @@ func TestLoadDetailConfig(t *testing.T) {
 	}{
 		{name: "missing file: defaults", noFile: true,
 			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: poller.DefaultFetchTimeout},
-		{name: "only poll keys: defaults", content: "poll:\n  workers: 5\n",
+		{name: "only poll keys: defaults", content: "poll:\n  workers_per_ats: 5\n",
 			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: poller.DefaultFetchTimeout},
 		{name: "no detail timeout: the poll fetch timeout is used", content: "poll:\n  fetch_timeout: 3s\n",
 			wantMaxPerRun: match.DefaultDetailMaxPerRun, wantTimeout: 3 * time.Second},
@@ -203,7 +214,7 @@ func TestLoadJSONLDConfig(t *testing.T) {
 		wantErr string // "" means no error
 	}{
 		{name: "missing file: defaults", noFile: true, want: defaults},
-		{name: "only poll keys: defaults", content: "poll:\n  workers: 5\n", want: defaults},
+		{name: "only poll keys: defaults", content: "poll:\n  workers_per_ats: 5\n", want: defaults},
 		{name: "keys commented out: defaults", content: "jsonld:\n  # page_delay: 1s\n", want: defaults},
 		{
 			name:    "every key set",

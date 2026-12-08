@@ -221,7 +221,7 @@ func TestQueue_FailedSaveLeavesNoRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := runCfg(db, src, Config{Workers: 1, FetchTimeout: time.Second, Now: func() time.Time { return t1 }})
+	err := runCfg(db, src, Config{WorkersPerATS: 1, FetchTimeout: time.Second, Now: func() time.Time { return t1 }})
 	if err == nil {
 		t.Fatal("Run returned nil, want the save error")
 	}

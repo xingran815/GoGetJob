@@ -22,7 +22,7 @@ there is no clean stop and no message.
 ```
 Ctrl-C ─▶ main: signal cancels ctx
             │
-Run:        ├─ stop handing out companies (select: send or ctx done)
+handle:     ├─ stop taking companies from the queue (check ctx first)
             ├─ workers finish the company in hand; a fetch cut off by
             │  the cancel is NOT counted as markFailure
             └─ after wg.Wait: if ctx was cancelled → return "poll cancelled"
@@ -33,8 +33,9 @@ Four small changes:
 
 1. `main.go`: build ctx from the signals (Ctrl-C = SIGINT, and SIGTERM,
    which cron/systemd send) instead of `context.Background()`.
-2. `Run`, send loop: wait for "a worker took it" **or** "ctx cancelled";
-   on cancel, stop sending.
+2. `handle`, queue loop: before taking the next company, check ctx; on
+   cancel, stop (since #29 each pool's queue is filled at once, so `Run`
+   has no send loop to stop).
 3. `process`: if the fetch failed *because* the run was cancelled, skip
    `markFailure` (the company did nothing wrong).
 4. End of `Run`: if ctx was cancelled, return that as the error, so `main`
@@ -46,6 +47,14 @@ Agreed rule for now (simple): a 429 (`source.ErrRateLimited`) is logged, sets
 `last_polled_at`, leaves `consecutive_failures` alone and delists nothing.
 A company stuck behind rate limits shows up as an old `last_success_at`
 (e.g. older than ~2h → flag it in the UI / alert, Phase 3).
+
+Prevention since #29 (stage 1, the lists): one worker pool per ATS (JSON-LD:
+one per site) with at most `poll.workers_per_ats` (2) workers, and a pause of
+`poll.request_delay` (1 s) before every request of a worker except its first.
+A 429 error names the `Retry-After` header; it is only logged.
+Since the pause makes a board take longer to read, watch the poll log for
+"board changed while reading" (SmartRecruiters, Workday): a busy board may
+fail it more often.
 
 Detail stage (#30): a 429 stops only the host it came from, for the rest of
 the run (Workday: that tenant; SmartRecruiters: all its companies). One
@@ -63,9 +72,26 @@ Possible fixes, depending on what we find:
 
 - After the first 429 from an ATS in a run, skip that ATS's other companies
   for the rest of the run.
-- Fewer workers per ATS, or a short pause between requests to one ATS.
+- Fewer workers per ATS, or a longer pause (`poll.request_delay`).
 - Counting rate-limited runs per company (rejected for now: needs a new
   column, and `last_success_at` already gives the signal).
+
+### After #29 and #30: tune the pause and the concurrency
+
+The numbers in #29 and #30 are first guesses, chosen without a single 429:
+1 s pause and 2 workers per ATS for the lists, 250 ms pause and one loop for
+the details. Adjust them per ATS once there is data:
+
+- **Too fast** (a 429 shows up): use the logged `Retry-After` value and the
+  ATS it came from. Raise that ATS's pause, or lower its workers to 1.
+- **Too slow** (no 429 for weeks, but a run takes long or a backlog waits):
+  lower that ATS's pause or raise its workers, one step at a time.
+- What to look at: 429 lines per ATS, the length of a poll run, the time one
+  answer takes, `waiting=N` in the `match: detail` line.
+- This needs the pause and the worker count as settings **per ATS**; #29 and
+  #30 have one value for all.
+- Later, maybe: do it in the run itself (slow down after a 429, speed up
+  again after clean runs). Only when adjusting by hand becomes a burden.
 
 ## Company list: add AI labs and agent companies
 
@@ -100,10 +126,12 @@ Which companies need which client is in the private
      So does a board of 2,000 or more jobs whose country facet misses a
      job: it is read whole, not by sites (#22), and fails until every
      job has a country again; nothing is delisted.
-   - Time: one board has 5 minutes for all its queries, about a second
-     per page of 20 jobs. More than roughly 5,000 jobs for one board
-     (wanted countries plus remote) runs out of time and fails every
-     poll; nothing is delisted. Measured: 2,567 jobs took 160 s.
+   - Time: one board has 10 minutes for all its queries (5 before #29).
+     Since #29 a page of 20 jobs takes about 1.9 s (0.9 s answer, 1 s
+     pause). More than roughly 5,000 jobs for one board (wanted countries
+     plus remote, plus the facet queries) runs out of time and fails every
+     poll; nothing is delisted. Measured before the pause: 2,567 jobs took
+     160 s; with the pause about 290 to 340 s.
    - ~~Place, date and employment type are in the detail answer, not in
      the list: needs more fields in `source.Detail`.~~ Done (#22): the
      detail fills them, and the detail stage judges a new place or type.
@@ -119,7 +147,7 @@ Which companies need which client is in the private
    slug = the https list URL (sitemap, sitemap index, or a page with an
    `ItemList`), optional `#filter`. One request per job page, so pages
    are cached on disk (`jsonld.cache_dir`) and read again after a day,
-   at most 50 per poll; a board appears only when every listed page has
+   at most 200 per poll; a board appears only when every listed page has
    been read. Open:
    - Career pages with plain links and no `ItemList`, gzip sitemaps, and
      microdata (`itemtype=`) instead of JSON-LD are not read.
@@ -141,7 +169,7 @@ Which companies need which client is in the private
      while jobs are stored.
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
-   - A new big board fails its first polls (1,184 pages = 24 polls = 12
+   - A new big board fails its first polls (1,184 pages = 6 polls = 3
      hours), then appears whole.
 
 Seen but not worth a client yet (one small company each): Gem (shaped
@@ -163,9 +191,10 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
   answers "not finished" for its first polls, and the poller counts each
   one with `markFailure`. Idea: a sentinel error that the poller treats
   like a rate limit. The poller is core code.
-- **`page_delay` is per board, not per host**: two boards on one host
-  (one sitemap, two filters) are read by two workers, so the host gets two
-  requests at the same time.
+- **`page_delay` is per worker, not per host**: since #29 two boards on one
+  host (one sitemap, two filters) share that host's pool, at most
+  `poll.workers_per_ats` (2) workers. Each worker pauses on its own, so the
+  host can still get two requests at the same time.
 - **A manual poll next to cron**: a cache save first removes the board's
   old temp files. A manual `gogetjob poll` (cron holds `flock`, a manual
   run may not) can remove the other process's temp file; that save fails

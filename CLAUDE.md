@@ -90,6 +90,10 @@ git config core.hooksPath .githooks
 - Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
   A failed fetch never delists anything. So `Source.Fetch` must return
   `(nil, err)` on any failure and `(empty, nil)` for an empty board.
+- Rate limits (#29): one worker pool per ATS (JSON-LD: one per site), at most
+  `poll.workers_per_ats` (2) workers each. Each worker pauses
+  `poll.request_delay` (1 s) before every request except its first; every
+  `Source` calls `source.WaitBeforeRequest(ctx)` right before each request.
 - Detail requests (#30): one at a time, a 250 ms pause between two, at most
   500 per run; companies and ATSs take turns. A 429 stops only its host for
   the run (`source.HostPerBoard`). A job with 3 failed requests gets 3 new
@@ -106,7 +110,7 @@ git config core.hooksPath .githooks
 cmd/gogetjob/             entry point, subcommands
 internal/source/          Source interface + Job, sentinel errors, one client per ATS
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded), companies
-internal/poller/          poll run, worker pool, upsert, delisting, run summary
+internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter + LLM scoring
 docs/                     design.md, phase2-plan.html, deploy.md, todo.md
 ```

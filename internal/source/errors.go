@@ -1,6 +1,10 @@
 package source
 
-import "errors"
+import (
+	"errors"
+	"net/http"
+	"strings"
+)
 
 // Sentinel errors: fixed error values that callers check with errors.Is,
 // no matter how much context was wrapped around them with fmt.Errorf("...: %w").
@@ -20,3 +24,17 @@ var (
 	// ErrRateLimited means the ATS asked us to slow down (HTTP 429).
 	ErrRateLimited = errors.New("rate limited")
 )
+
+// retryAfterText says what a 429 answer asked for in its Retry-After header
+// (how long to wait), for the error text. It is only logged; nothing waits
+// for it.
+//
+//	Retry-After: 120   →  `Retry-After "120"`
+//	no header          →  "no Retry-After"
+func retryAfterText(header http.Header) string {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if value == "" {
+		return "no Retry-After"
+	}
+	return "Retry-After " + quoteSiteText(value) // the server wrote it: quoted and cut short
+}

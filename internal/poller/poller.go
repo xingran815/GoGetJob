@@ -85,15 +85,18 @@ type company struct {
 
 // Config holds the settings of a poll run, filled in by main.go.
 type Config struct {
-	Workers      int              // companies fetched at the same time
-	FetchTimeout time.Duration    // deadline for one company's fetch (a source.SlowSource names its own)
-	Now          func() time.Time // clock; nil means time.Now
+	WorkersPerATS int              // most companies of one pool (an ATS, or a JSON-LD site) fetched at the same time
+	FetchTimeout  time.Duration    // deadline for one company's fetch (a source.SlowSource names its own)
+	RequestDelay  time.Duration    // a worker's pause before each request but its first; 0 = no pause (not a default)
+	Now           func() time.Time // clock; nil means time.Now
 }
 
-// Defaults for Config fields left empty.
+// Defaults for Config fields left empty. DefaultRequestDelay is set by
+// main.go when the config file has no poll.request_delay: 0 means no pause.
 const (
-	DefaultWorkers      = 3               // companies fetched at the same time
-	DefaultFetchTimeout = 8 * time.Second // deadline for one company's fetch
+	DefaultWorkersPerATS = 2               // companies of one pool fetched at the same time
+	DefaultFetchTimeout  = 8 * time.Second // deadline for one company's fetch
+	DefaultRequestDelay  = time.Second     // a worker's pause before each request but its first
 )
 
 // Poller bundles the dependencies (db, sources), the settings (cfg) and the
@@ -108,8 +111,8 @@ type Poller struct {
 // New returns a Poller. db and sources are required; cfg fields left
 // empty get defaults.
 func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
-	if cfg.Workers < 1 {
-		cfg.Workers = DefaultWorkers
+	if cfg.WorkersPerATS < 1 {
+		cfg.WorkersPerATS = DefaultWorkersPerATS
 	}
 	if cfg.FetchTimeout <= 0 {
 		cfg.FetchTimeout = DefaultFetchTimeout // 0 would expire every fetch at once
@@ -121,6 +124,13 @@ func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
 }
 
 // Run polls every active company once; returns only DB errors.
+//
+// Each pool (an ATS, or one JSON-LD site: groupByPool) has its own queue
+// and at most WorkersPerATS workers, so a slow ATS never holds up another:
+//
+//	companies ─▶ greenhouse queue ─▶ 2 workers
+//	          ─▶ workday queue    ─▶ 2 workers
+//	          ─▶ lever queue      ─▶ 1 worker (it has 1 company)
 func (p *Poller) Run(ctx context.Context) error {
 	// load companies from the database
 	companies, err := loadCompanies(ctx, p.db)
@@ -137,24 +147,25 @@ func (p *Poller) Run(ctx context.Context) error {
 		errs  []error
 		stats runStats
 	)
-	companyChan := make(chan *company)
+	for _, pool := range p.groupByPool(companies) {
+		// The whole pool goes into its queue at once, so Run never waits
+		// for a worker to take one; the workers stop when it is empty.
+		queue := make(chan *company, len(pool))
+		for _, comp := range pool {
+			queue <- comp
+		}
+		close(queue)
 
-	// start handlers, before sending, so wg counts them before Wait
-	for i := 0; i < p.cfg.Workers; i++ {
-		wg.Go(func() {
-			workerErrs, workerStats := p.handle(ctx, companyChan)
-			mu.Lock()
-			errs = append(errs, workerErrs...)
-			stats.add(workerStats)
-			mu.Unlock()
-		})
+		for range min(p.cfg.WorkersPerATS, len(pool)) {
+			wg.Go(func() {
+				workerErrs, workerStats := p.handle(ctx, queue)
+				mu.Lock()
+				errs = append(errs, workerErrs...)
+				stats.add(workerStats)
+				mu.Unlock()
+			})
+		}
 	}
-
-	// send tasks to channels
-	for i := range companies {
-		companyChan <- &companies[i]
-	}
-	close(companyChan)
 	wg.Wait()
 
 	// After Wait every worker is done, so stats can be read without the lock.
@@ -192,6 +203,23 @@ func loadCompanies(ctx context.Context, db *sql.DB) ([]company, error) {
 		return nil, fmt.Errorf("load companies: %w", err)
 	}
 	return companies, nil
+}
+
+// groupByPool splits companies into their worker pools, each in the order
+// given (id order). A pool is named after the ATS, or after the board's own
+// pool when the source names one (source.PoolNamer: JSON-LD, one pool per
+// site). A company without a source gets its ATS; its fetch fails.
+func (p *Poller) groupByPool(companies []company) map[string][]*company {
+	pools := make(map[string][]*company)
+	for i := range companies {
+		comp := &companies[i]
+		name := comp.ATS
+		if namer, ok := p.sources[comp.ATS].(source.PoolNamer); ok {
+			name = namer.PoolName(comp.Slug)
+		}
+		pools[name] = append(pools[name], comp)
+	}
+	return pools
 }
 
 // fetch gets one company's jobs from its ATS. Every error here is the
@@ -257,10 +285,17 @@ func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error
 
 // handle processes companies from queue until it is closed, and returns
 // this worker's database errors and counts.
+//
+// The worker's pacer spaces all its requests by RequestDelay: the clients
+// pause inside a board, and handle pauses between two boards, before the
+// next board's fetch deadline starts (fetch).
 func (p *Poller) handle(ctx context.Context, queue <-chan *company) ([]error, runStats) {
 	var errs []error
 	var st runStats
+	pacer := source.NewRequestPacer(p.cfg.RequestDelay)
+	ctx = source.WithRequestPacer(ctx, pacer)
 	for q := range queue {
+		pacer.Pause(ctx) // none before the worker's first board; a cancelled run ends it at once
 		if err := p.process(ctx, q, &st); err != nil {
 			errs = append(errs, err)
 		}

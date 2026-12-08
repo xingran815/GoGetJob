@@ -83,6 +83,9 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	}
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return nil, fmt.Errorf("greenhouse %s: %w", slug, err)
+	}
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("greenhouse %s: fetch jobs: %w", slug, err)
@@ -91,7 +94,7 @@ func (g *Greenhouse) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("greenhouse %s: status %d: %w", slug, statusCode, ErrRateLimited)
+		return nil, fmt.Errorf("greenhouse %s: status %d (%s): %w", slug, statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("greenhouse %s: status %d: %w", slug, statusCode, ErrNotFound)
 	case http.StatusOK:

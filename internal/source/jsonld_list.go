@@ -81,10 +81,14 @@ func (j *JSONLD) readJobURLs(ctx context.Context, httpClient *http.Client, board
 // child sitemap: the board exists, only a part of it is missing.
 var errNotFoundStatus = errors.New("status 404")
 
-// getListDocument requests a list document (the list or a child sitemap).
-// It returns the body of a 200 answer and the URL that answered (after
-// redirects); 404 wraps errNotFoundStatus and 429 wraps ErrRateLimited.
+// getListDocument requests a list document (the list or a child sitemap),
+// after the worker's pause. It returns the body of a 200 answer and the URL
+// that answered (after redirects); 404 wraps errNotFoundStatus and 429
+// wraps ErrRateLimited (see get).
 func (j *JSONLD) getListDocument(ctx context.Context, httpClient *http.Client, documentURL string) (body []byte, reachedURL *url.URL, err error) {
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return nil, nil, err
+	}
 	statusCode, body, reachedURL, err := j.get(ctx, httpClient, documentURL)
 	if err != nil {
 		return nil, nil, err
@@ -94,8 +98,6 @@ func (j *JSONLD) getListDocument(ctx context.Context, httpClient *http.Client, d
 		return body, reachedURL, nil
 	case http.StatusNotFound:
 		return nil, nil, errNotFoundStatus
-	case http.StatusTooManyRequests:
-		return nil, nil, fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
 	default:
 		return nil, nil, fmt.Errorf("unexpected status %d", statusCode)
 	}
