@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 
 	"gogetjob/internal/source"
+	"gogetjob/internal/util"
 )
 
 // upsert inserts each job of one company, or updates it if
@@ -18,9 +18,24 @@ import (
 // offices are stored as JSON arrays, posted_at and employment_type as the
 // ATS sends them (employment_type NULL when unknown).
 //
-// An empty posted_at from the source never overwrites a stored date: a
-// board that stops telling the date ("Posted 30+ Days Ago") keeps the date
-// we saw earlier. A job first seen without a date is stored without one.
+// posted_at: a list date fills an empty one. A stored date is replaced
+// only when the list's date looks like a repost: within repostWindowDays
+// of today (now's day, the "?" in posted_at's CASE) AND at least
+// repostMinDaysLater days later. The same rule for every ATS, so the
+// upsert never needs to know whether a date is an estimate:
+//
+//	stored        list says (today 11-22)              result
+//	(empty)       11-19                                11-19
+//	11-18 exact   11-19 (estimate, 1 day off by zone)  11-18 (< 2 days later)
+//	11-18         10-22 ("Posted 30+ Days Ago")        11-18 (earlier)
+//	11-01         11-22 ("Posted Today": a repost)     11-22
+//	11-18         (empty)                              11-18
+//
+// After a detail fetch (detail_fetched_at set) the row may hold the
+// detail's real places instead of "2 Locations". While the content hash
+// stays the same, location and offices keep them. When the hash changes,
+// the list's values win and the job goes back to 'new'. An unknown
+// employment_type (NULL) from the source never overwrites a known one.
 //
 // The job's applications row (the work queue) is written in the same
 // transaction, right after the job. It returns how many jobs were new and
@@ -34,11 +49,11 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 		}
 		seen[job.SourceJobID] = true
 
-		depts, err := jsonList(job.Departments)
+		depts, err := util.EncodeList(job.Departments)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: departments: %w", job.SourceJobID, companyID, err)
 		}
-		offices, err := jsonList(job.Offices)
+		offices, err := util.EncodeList(job.Offices)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: offices: %w", job.SourceJobID, companyID, err)
 		}
@@ -54,7 +69,9 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (company_id, source_job_id) DO UPDATE SET
 			    title        = excluded.title,
-			    location     = excluded.location,
+			    location     = CASE WHEN detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash
+			        THEN location
+			        ELSE excluded.location END,
 			    url          = excluded.url,
 			    description  = CASE WHEN excluded.description = ''
 			        THEN description
@@ -66,11 +83,17 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    last_seen_at = excluded.last_seen_at,
 			    is_listed    = excluded.is_listed,
 			    departments  = excluded.departments,
-			    offices      = excluded.offices,
-			    posted_at    = CASE WHEN excluded.posted_at = ''
-			        THEN posted_at
-			        ELSE excluded.posted_at END,
-			    employment_type = excluded.employment_type,
+			    offices      = CASE WHEN detail_fetched_at IS NOT NULL AND content_hash = excluded.content_hash
+			        THEN offices
+			        ELSE excluded.offices END,
+			    posted_at    = CASE
+			        WHEN excluded.posted_at = '' THEN posted_at
+			        WHEN COALESCE(posted_at, '') = '' THEN excluded.posted_at
+			        WHEN julianday(excluded.posted_at) >= julianday(date(?), '-` + repostWindowDays + ` days')
+			         AND julianday(excluded.posted_at) >= julianday(posted_at) + ` + repostMinDaysLater + `
+			            THEN excluded.posted_at -- a repost
+			        ELSE posted_at END, -- also when a date cannot be read (julianday is NULL)
+			    employment_type = COALESCE(excluded.employment_type, employment_type),
 			    delisted_at  = NULL
 			RETURNING id, first_seen_at, content_changed_at`
 
@@ -79,6 +102,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			!job.Hidden, // column is_listed: 1 = shown on the board
 			depts, offices, job.PostedAt,
 			nullIfEmpty(job.EmploymentType), // NULL = unknown
+			now,                             // the "?" in posted_at's CASE: today
 		).Scan(&jobID, &firstSeenAt, &contentChangedAt)
 		if err != nil {
 			return upsertCounts{}, fmt.Errorf("upsert job %s for company %d: %w", job.SourceJobID, companyID, err)
@@ -118,6 +142,13 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 	return counts, nil
 }
 
+// The repost rule for posted_at (see upsert). Text, because they go into
+// the SQL.
+const (
+	repostWindowDays   = "10" // the list's date is at most this many days before today
+	repostMinDaysLater = "2"  // and this many days later than the stored one: a 1-day time-zone error is no repost
+)
+
 // upsertCounts counts what upsert saw: new = first seen in this run,
 // changed = seen before, content changed in this run.
 type upsertCounts struct {
@@ -141,17 +172,4 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
-}
-
-// jsonList encodes a list for a TEXT column as a JSON array. A nil slice
-// becomes "[]", not "null", so "no departments" reads the same either way.
-func jsonList(items []string) (string, error) {
-	if items == nil {
-		items = []string{}
-	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
 }

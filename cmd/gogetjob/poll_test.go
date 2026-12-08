@@ -12,6 +12,8 @@ package main
 //   - The pre-filter fails: its error is returned, the jobs stay 'new'.
 //   - The detail stage runs even without word lists: a job already 'kept' by
 //     an earlier poll, on a source with no detail support, becomes 'detailed'.
+//   - The detail stage uses the word lists: an employment type or place
+//     that only the detail brings can still drop the job.
 //
 // All companies, titles and places here are made up. No network: the ATS
 // is played by fakeSource.
@@ -500,5 +502,75 @@ func TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists(t *testing.T) {
 	// fakeSource has no detail support, so the job needs no request.
 	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateDetailed {
 		t.Errorf("state = %q, want %q (kept, no detail request needed)", row.State, stateDetailed)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 7. The detail stage judges with the same word lists as the pre-filter
+// ---------------------------------------------------------------------------
+
+// fakeDetailSource is a fakeSource with a detail: per job id a fixed Detail.
+type fakeDetailSource struct {
+	*fakeSource
+	detailByJobID map[string]source.Detail
+}
+
+// FetchDetail returns the Detail set for the job; an unknown job is gone.
+func (f *fakeDetailSource) FetchDetail(_ context.Context, _ string, ref source.JobRef) (source.Detail, error) {
+	detail, ok := f.detailByJobID[ref.SourceJobID]
+	if !ok {
+		return source.Detail{}, source.ErrNotFound
+	}
+	return detail, nil
+}
+
+// A list without employment type or real place lets the pre-filter keep
+// a job; the detail then brings them. runPoll hands the word lists to the
+// detail stage, so that stage drops the job the pre-filter would have.
+func TestRunPoll_DetailStageDropsWithTheWordLists(t *testing.T) {
+	const detailWordLists = `
+employment_type_drop: [intern]
+location:
+  keep: [remote]
+  drop_unless_remote: [freedonia]
+` // made up
+	internJob := source.Job{SourceJobID: "3", Title: "HPC Engineer", Location: "Remote", URL: "https://example.com/jobs/3"} // made up
+	movedJob := source.Job{SourceJobID: "4", Title: "HPC Engineer", Location: "Remote", URL: "https://example.com/jobs/4"}  // made up
+
+	db := newTestDB(t)
+	exampleCo := addCompany(t, db, "exampleco")
+	fake := &fakeDetailSource{
+		fakeSource: newFakeSource(),
+		detailByJobID: map[string]source.Detail{
+			internJob.SourceJobID: {Description: "Learn GPU clusters.", EmploymentType: "Intern"},
+			movedJob.SourceJobID:  {Description: "Build GPU clusters.", Location: "Freedonia City, Freedonia"},
+		},
+	}
+	fake.setJobs("exampleco", internJob, movedJob)
+	sources := map[string]source.Source{fakeATS: fake}
+	detailCfg := testDetailConfig(fake.fakeSource)
+	detailCfg.Sources = sources
+	captureLog(t)
+
+	poll := poller.New(db, sources, poller.Config{Workers: 2, FetchTimeout: time.Second})
+	if err := runPoll(context.Background(), db, poll, writeWordLists(t, detailWordLists), detailCfg); err != nil {
+		t.Fatalf("runPoll: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		job        source.Job
+		wantReason string
+	}{
+		{"employment type from the detail is judged", internJob, "employment_type: intern"},
+		{"location from the detail is judged", movedJob, "location: freedonia"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			row := getStage(t, db, exampleCo, tc.job.SourceJobID)
+			if row.State != stateFilteredOut || row.Reason.String != tc.wantReason {
+				t.Errorf("state, reason = %q, %q; want %q, %q", row.State, row.Reason.String, stateFilteredOut, tc.wantReason)
+			}
+		})
 	}
 }

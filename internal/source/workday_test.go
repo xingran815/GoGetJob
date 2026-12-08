@@ -6,6 +6,7 @@ package source
 //	list request             POST .../wday/cxs/{tenant}/{site}/jobs, 20 per page
 //	filter                   locationKeep words pick country ids from the first page's facets
 //	never a half board       any doubt (total 2000+, repeated job, wrong count) is an error
+//	item without a path      skipped and logged; a board whose first page has no path is an error
 //	detail request           GET .../wday/cxs/{tenant}/{site}{externalPath}
 
 import (
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -392,7 +394,7 @@ func TestWorkday_BadSlugMakesNoRequest(t *testing.T) {
 		t.Run("FetchDetail: "+name, func(t *testing.T) {
 			client, log := newTestWorkday(t, wdServe("{}"))
 			detail, err := client.FetchDetail(context.Background(), slug, JobRef{URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail(%q) = %+v, %v; want a zero Detail and an error", slug, detail, err)
 			}
 			if n := log.count(); n != 0 {
@@ -467,9 +469,9 @@ func TestWorkday_MapsListItemsToJobs(t *testing.T) {
 			"R-2001-1", "Data Engineer", "2 Locations",
 			wdBoardURL + "/job/Some_Place/Senior-Engineer_R-2001-1", "2031-11-20T00:00:00Z",
 		},
-		{ // no "_" in the last segment: the whole segment; empty location; "30+" has no date
+		{ // no "_" in the last segment: the whole segment; empty location; "30+" is 31 days back
 			"JR1003", "Analyst", "",
-			wdBoardURL + "/job/Example-City/JR1003", "",
+			wdBoardURL + "/job/Example-City/JR1003", "2031-10-29T00:00:00Z",
 		},
 		{
 			"JR1004", "Support Engineer", "Sample Town",
@@ -513,9 +515,9 @@ func TestWorkday_PostedAtComesFromTheClockAndTheText(t *testing.T) {
 		{"N days ago counts back N days", "Posted 9 Days Ago", wdNow, "2031-11-20T00:00:00Z"},
 		{"1 Day Ago is yesterday too", "Posted 1 Day Ago", wdNow, "2031-11-28T00:00:00Z"},
 		{"counting back crosses a month end", "Posted 30 Days Ago", wdNow, "2031-10-30T00:00:00Z"},
+		{"30+ days counts as 31 days", "Posted 30+ Days Ago", wdNow, "2031-10-29T00:00:00Z"},
 
 		// --- no date ---
-		{"30+ days has no date", "Posted 30+ Days Ago", wdNow, ""},
 		{"empty text has no date", "", wdNow, ""},
 		{"unknown text has no date", "Posted Last Week", wdNow, ""},
 
@@ -942,27 +944,48 @@ func TestWorkday_CountryFacetIsRecognisedByItsValues(t *testing.T) {
 	}
 }
 
-func TestWorkday_NoCountryFacetIsAnError(t *testing.T) {
-	places := wdFacet("Location", "Example City", "Sample Town", "Japan", "Made-up Harbor", "Test Village",
-		"Demo Springs", "Fake Falls", "Mock Hill", "Pretend Bay", "Dummy Ridge")
+// A board without a country facet and without a site facet cannot be
+// filtered. Below the cap it is read whole, unfiltered; the pre-filter
+// then judges its jobs.
+func TestWorkday_NoUsablePlaceFacetReadsASmallBoardWhole(t *testing.T) {
+	ids := wdIDs("JR", 25)
 	tests := map[string]string{
-		"facets missing":              wdPage(3, wdIDs("JR", 3), ""),
-		"facets empty":                wdPage(3, wdIDs("JR", 3), "[]"),
-		"only a job category facet":   wdPage(3, wdIDs("JR", 3), wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales"))),
-		"only a facet of places":      wdPage(3, wdIDs("JR", 3), wdFacets(places)),
-		"only a group of non-country": wdPage(3, wdIDs("JR", 3), `[{"facetParameter":"locationGroup","values":[`+wdFacet("sites", "Example City", "Sample Town")+`]}]`),
+		"facets missing":              "",
+		"facets empty":                "[]",
+		"only a job category facet":   wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales")),
+		"places under another name":   wdFacets(wdFacet("Office", "Example City", "Sample Town", "Japan")),
+		"only a group of non-country": `[{"facetParameter":"locationGroup","values":[` + wdFacet("sites", "Example City", "Sample Town") + `]}]`,
 	}
-	for name, page := range tests {
+	for name, facets := range tests {
 		t.Run(name, func(t *testing.T) {
-			client, log := newTestWorkday(t, wdServe(page), "japan")
+			client, log := newTestWorkday(t, wdWholeBoard(ids, facets), "japan")
 			jobs, err := client.Fetch(context.Background(), wdSlug)
-			if err == nil || jobs != nil {
-				t.Errorf("Fetch = %v, %v; want nil and an error: a board with jobs but no country facet cannot be filtered", jobs, err)
+			if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+				t.Fatalf("Fetch = %v, %v; want all 25 jobs of the board", wdJobIDs(jobs), err)
 			}
-			if n := log.count(); n != 1 {
-				t.Errorf("%d requests, want 1", n)
+			if got := log.offsets(t); !slices.Equal(got, []int{0, 20}) {
+				t.Errorf("offsets = %v, want [0 20]: the board read page by page", got)
+			}
+			for index := range log.count() {
+				if got := log.appliedFacetsText(t, index); got != "{}" {
+					t.Errorf("request %d appliedFacets = %s, want {}: no filter", index, got)
+				}
 			}
 		})
+	}
+}
+
+// At the cap the whole board cannot be read: the jobs after the cut would
+// be delisted.
+func TestWorkday_NoUsablePlaceFacetAtTheCapIsAnError(t *testing.T) {
+	page := wdPage(2000, wdIDs("JR", 20), wdFacets(wdFacet("jobFamilyGroup", "Engineering", "Sales")))
+	client, log := newTestWorkday(t, wdServe(page), "japan")
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err == nil || jobs != nil {
+		t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
+	}
+	if n := log.count(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
 	}
 }
 
@@ -1049,6 +1072,96 @@ func TestWorkday_AnyDoubtAboutTheBoardIsAnError(t *testing.T) {
 				t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
 			}
 		})
+	}
+}
+
+// --- one odd item without a path (issue #22, part C) ---
+
+// wdItemWithoutPath is a list item as seen on two real boards: no title,
+// no path, only bulletFields. The id is made up.
+const wdItemWithoutPath = `{"bulletFields":["JR9001"]}`
+
+// wdCaptureLog sends the standard logger's output to a buffer for this test.
+func wdCaptureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &buf
+}
+
+// wdSkipLines returns the logged lines about skipped items.
+func wdSkipLines(logged *bytes.Buffer) []string {
+	var skipLines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "skip item without path") {
+			skipLines = append(skipLines, strings.TrimSpace(line))
+		}
+	}
+	return skipLines
+}
+
+// The skipped item is one of the total: total 25 = 20 jobs on page one +
+// 4 jobs and the odd item on page two. No third request is sent.
+func TestWorkday_SkippedItemCountsTowardTheTotal(t *testing.T) {
+	logged := wdCaptureLog(t)
+	ids := wdIDs("JR", 24)
+	pageTwo := `{"total":0,"jobPostings":[` + strings.Join([]string{
+		wdItem(ids[20]), wdItem(ids[21]), wdItemWithoutPath, wdItem(ids[22]), wdItem(ids[23]),
+	}, ",") + `]}`
+	handler := wdListHandler(func(offset int, applied map[string][]string) string {
+		if offset == 0 {
+			return wdPage(25, ids[:20], "")
+		}
+		return pageTwo
+	})
+	client, requests := newTestWorkday(t, handler)
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if got := wdJobIDs(jobs); !slices.Equal(got, ids) {
+		t.Errorf("job ids = %q, want the 24 jobs %q", got, ids)
+	}
+	if got, want := requests.offsets(t), []int{0, 20}; !slices.Equal(got, want) {
+		t.Errorf("request offsets = %v, want %v", got, want)
+	}
+	want := `workday: skip item without path board=acme/wd3/External_Careers offset=22 bulletFields=["JR9001"]`
+	if skipLines := wdSkipLines(logged); len(skipLines) != 1 || !strings.HasSuffix(skipLines[0], want) {
+		t.Errorf("skip lines = %q, want one ending with %q (offset: its place in the whole list)", skipLines, want)
+	}
+}
+
+// The no-path rule is checked once per board, not per query: a country
+// query whose only item is odd gives no job, and the remote jobs are kept.
+func TestWorkday_QueryWithOnlyAnOddItemKeepsTheOtherJobs(t *testing.T) {
+	logged := wdCaptureLog(t)
+	facets := wdFacets(wdFacetWithCount("Country", 1, wdWorld...), wdLocationType) // 9 countries, 1 job each
+	handler := wdListHandler(func(offset int, applied map[string][]string) string {
+		switch {
+		case len(applied) == 0:
+			return wdPage(9, wdIDs("ALL", 9), facets)
+		case applied["locationType"] != nil:
+			return wdPage(wdJobsPerCountry, wdIDs("RM", wdJobsPerCountry), "")
+		}
+		return `{"total":1,"jobPostings":[` + wdItemWithoutPath + `]}` // the wanted country
+	})
+	client, requests := newTestWorkday(t, handler, "japan", "remote")
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil {
+		t.Fatalf("Fetch: %v; one odd item in one query must not fail the whole board", err)
+	}
+	if got, want := wdJobIDs(jobs), wdIDs("RM", wdJobsPerCountry); !slices.Equal(got, want) {
+		t.Errorf("job ids = %q, want the remote jobs %q", got, want)
+	}
+	if n := requests.count(); n != 3 {
+		t.Errorf("%d requests, want 3: unfiltered, wanted country, remote", n)
+	}
+	if skipLines := wdSkipLines(logged); len(skipLines) != 1 {
+		t.Errorf("skip lines = %q, want 1", skipLines)
 	}
 }
 
@@ -1204,6 +1317,84 @@ func TestWorkday_DetailTurnsHTMLIntoLines(t *testing.T) {
 	}
 }
 
+// The list has no employment type and says "Posted 30+ Days Ago" for an
+// older job; the detail has both (fixture: "2026-11-26", "Full time").
+func TestWorkday_DetailBringsPostedAtAndEmploymentType(t *testing.T) {
+	client, _ := newTestWorkday(t, wdServe(wdReadFile(t, "testdata/workday_small_detail.json")))
+	detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
+	if err != nil {
+		t.Fatalf("FetchDetail: %v", err)
+	}
+	if want := "2026-11-26T00:00:00Z"; detail.PostedAt != want {
+		t.Errorf("PostedAt = %q, want %q (the list's format)", detail.PostedAt, want)
+	}
+	if want := "Full time"; detail.EmploymentType != want {
+		t.Errorf("EmploymentType = %q, want %q", detail.EmploymentType, want)
+	}
+}
+
+func TestPostedAtFromDate(t *testing.T) {
+	tests := map[string]string{
+		"2026-11-26":               "2026-11-26T00:00:00Z",
+		" 2026-11-26 ":             "2026-11-26T00:00:00Z", // spaces around it are cut
+		"":                         "",                     // no date: unknown
+		"26.11.2026":               "",                     // not a plain date
+		"2026-11-26T08:00:00.000Z": "",                     // a timestamp, not a date: unknown rather than guessed
+	}
+	for startDate, want := range tests {
+		if got := postedAtFromDate(startDate); got != want {
+			t.Errorf("postedAtFromDate(%q) = %q, want %q", startDate, got, want)
+		}
+	}
+}
+
+// The list says only "2 Locations" for a job with several places; the
+// detail has them. All place names here are made up.
+func TestWorkday_DetailListsEveryPlace(t *testing.T) {
+	tests := map[string]struct {
+		locationJSON string // the location fields of the detail answer
+		wantLocation string
+		wantOffices  []string
+	}{
+		"main place first, then the additional ones": {
+			`"location": "Example City", "additionalLocations": ["Other City", "Third City"]`,
+			"Example City; Other City; Third City", []string{"Example City", "Other City", "Third City"},
+		},
+		"spaces around a place are cut": {
+			`"location": " Example City ", "additionalLocations": ["  Other City"]`,
+			"Example City; Other City", []string{"Example City", "Other City"},
+		},
+		"an empty main place is left out": {
+			`"location": "", "additionalLocations": ["Other City"]`,
+			"Other City", []string{"Other City"},
+		},
+		"an empty or blank additional place is left out": {
+			`"location": "Example City", "additionalLocations": ["", "   ", "Other City"]`,
+			"Example City; Other City", []string{"Example City", "Other City"},
+		},
+		"no location fields: both stay empty": {
+			`"title": "Platform Engineer"`,
+			"", nil,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			body := `{"jobPostingInfo": {"jobDescription": "<p>About the job</p>", ` + tc.locationJSON + `}}`
+			client, _ := newTestWorkday(t, wdServe(body))
+			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
+			if err != nil {
+				t.Fatalf("FetchDetail: %v", err)
+			}
+			if detail.Location != tc.wantLocation {
+				t.Errorf("Location = %q, want %q", detail.Location, tc.wantLocation)
+			}
+			if !slices.Equal(detail.Offices, tc.wantOffices) {
+				t.Errorf("Offices = %q, want %q", detail.Offices, tc.wantOffices)
+			}
+		})
+	}
+}
+
 func TestWorkday_DetailURLMustBeAJobPageOfThisBoard(t *testing.T) {
 	tests := map[string]string{
 		"empty URL":                             "",
@@ -1220,7 +1411,7 @@ func TestWorkday_DetailURLMustBeAJobPageOfThisBoard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, log := newTestWorkday(t, wdServe(wdReadFile(t, "testdata/workday_small_detail.json")))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1", URL: url})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail(%q) = %+v, %v; want a zero Detail and an error", url, detail, err)
 			}
 			if n := log.count(); n != 0 {
@@ -1241,7 +1432,7 @@ func TestWorkday_DetailWithoutDescriptionIsAnError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, _ := newTestWorkday(t, wdServe(body))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail = %+v, %v; want a zero Detail and an error", detail, err)
 			}
 		})
@@ -1254,7 +1445,7 @@ func TestWorkday_DetailStatuses(t *testing.T) {
 			client, _ := newTestWorkday(t, wdStatus(test.code))
 			detail, err := client.FetchDetail(context.Background(), wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
 			checkSentinel(t, err, test.wantErr)
-			if detail != (Detail{}) {
+			if !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("detail = %+v, want zero", detail)
 			}
 		})
@@ -1280,7 +1471,7 @@ func TestWorkday_DetailOtherFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			client, _ := newWorkdayWith(t, test.handler, test.maxBody, nil)
 			detail, err := client.FetchDetail(test.ctx, wdSlug, JobRef{SourceJobID: "JR1001", URL: wdDetailURL})
-			if err == nil || detail != (Detail{}) {
+			if err == nil || !reflect.DeepEqual(detail, Detail{}) {
 				t.Errorf("FetchDetail = %+v, %v; want a zero Detail and an error", detail, err)
 			}
 		})
@@ -1308,20 +1499,42 @@ func TestWorkday_OnlyStatus200IsRead(t *testing.T) {
 
 // A facet that only looks like the country facet must not decide that the
 // company has no wanted job: that answer delists every job of the company.
+// It is not used; without another usable facet the board is read whole.
 func TestWorkday_CountryFacetMustCoverTheWholeBoard(t *testing.T) {
 	// The real country facet is not recognised (names in another language,
 	// made up), and two offices in city states look like countries.
 	unknownCountries := wdFacetWithCount("Country", 10, "Nihon", "Brasilien", "Kanada", "Japan")
 	cityStateOffices := wdFacetWithCount("Office", 2, "Singapore", "Hong Kong")
-	firstPage := wdPage(40, wdIDs("ALL", 20), wdFacets(unknownCountries, cityStateOffices))
+	facets := wdFacets(unknownCountries, cityStateOffices)
 
-	client, log := newTestWorkday(t, wdServe(firstPage), "japan")
+	ids := wdIDs("ALL", 40)
+	client, log := newTestWorkday(t, wdWholeBoard(ids, facets), "japan")
 	jobs, err := client.Fetch(context.Background(), wdSlug)
-	if err == nil || jobs != nil {
-		t.Errorf("Fetch = %#v, %v; want nil and an error: facet Office covers 4 of 40 jobs", jobs, err)
+	if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+		t.Errorf("Fetch = %v, %v; want all 40 jobs: facet Office covers 4 of 40 jobs", wdJobIDs(jobs), err)
 	}
-	if n := log.count(); n != 1 {
-		t.Errorf("%d requests, want 1", n)
+	if got := log.appliedFacetsText(t, 0) + log.appliedFacetsText(t, 1); got != "{}{}" {
+		t.Errorf("appliedFacets = %s, want {}{}: no filter", got)
+	}
+}
+
+// A country facet that misses one job is not swapped for the site facet:
+// site names may lack the wanted country ("Munich (MDC)"), and every job
+// there would be delisted until the country facet covers again. The board
+// is read whole.
+func TestWorkday_CountryFacetNotCoveringReadsWholeBoardNotSites(t *testing.T) {
+	countries := wdFacetWithCount("Country", 33, "Japan", "Brazil", "Peru") // 99 of 100 jobs
+	sites := wdFacetWithCount("locations", 25, wdSites...)                  // 100 of 100 jobs
+	ids := wdIDs("ALL", 100)
+	client, log := newTestWorkday(t, wdWholeBoard(ids, wdFacets(countries, sites)), "peru")
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+		t.Fatalf("Fetch = %d jobs, %v; want all 100 jobs of the board", len(jobs), err)
+	}
+	for index := range log.count() {
+		if got := log.appliedFacetsText(t, index); got != "{}" {
+			t.Errorf("request %d appliedFacets = %s, want {}: no site filter", index, got)
+		}
 	}
 }
 
@@ -1342,8 +1555,8 @@ func TestWorkday_HalfCountryNamesMakeACountryFacet(t *testing.T) {
 		facets := wdFacets(wdFacet("Mixed", append(slices.Clone(fiveCountries[:4]), append(slices.Clone(fivePlaces), "Mock Hill")...)...))
 		client, _ := newTestWorkday(t, wdFilteredBoard(wdJobsPerCountry, facets), "peru")
 		jobs, err := client.Fetch(context.Background(), wdSlug)
-		if err == nil || jobs != nil {
-			t.Errorf("Fetch = %d jobs, %v; want nil and an error", len(jobs), err)
+		if err != nil || !slices.Equal(wdJobIDs(jobs), wdIDs("ALL", 10)) {
+			t.Errorf("Fetch = %v, %v; want the 10 jobs of the unfiltered board", wdJobIDs(jobs), err)
 		}
 	})
 }

@@ -29,7 +29,11 @@ type JobRef struct {
 // Detail is what a detail request adds to a job from the list.
 // It is a struct, so a later field needs no new method.
 type Detail struct {
-	Description string // plain text, never empty on success
+	Description    string   // plain text, never empty on success
+	Location       string   // all places as one text: "Example City; Other City". Empty = the detail has none, keep the list's value
+	Offices        []string // the same places one by one: ["Example City" "Other City"]. nil = keep the list's value
+	PostedAt       string   // same format as Job.PostedAt, e.g. "2026-11-26T00:00:00Z". Empty = keep the list's value
+	EmploymentType string   // as the ATS sends it, e.g. "Full time". Empty = keep the list's value
 }
 
 // DetailFetcher is an optional extra of a Source: an ATS whose list has no
@@ -52,8 +56,9 @@ type SlugChecker interface {
 }
 
 // SlowSource is an optional extra of a Source: an ATS whose board needs
-// many requests names its own deadline for one Fetch. The poller uses it
-// instead of the poll's fetch timeout. A Source without it is fast enough.
+// many requests (Workday) or one slow, large answer (Lever) names its own
+// deadline for one Fetch. The poller uses it instead of the poll's fetch
+// timeout. A Source without it is fast enough.
 type SlowSource interface {
 	// FetchTimeout is the deadline for one Fetch of one board.
 	FetchTimeout() time.Duration

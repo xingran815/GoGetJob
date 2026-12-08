@@ -47,6 +47,9 @@ func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, pref
 
 	var prefilterErr error
 	if prefilterFound {
+		// The detail stage judges a new employment type or location.
+		detailCfg.EmploymentTypeDrop = prefilterCfg.EmploymentTypeDrop
+		detailCfg.Location = prefilterCfg.Location
 		prefilterErr = match.RunPrefilter(ctx, db, prefilterCfg, time.Now())
 	} else {
 		// Without word lists every job would be kept, so skip the stage:

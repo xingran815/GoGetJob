@@ -75,15 +75,25 @@ type fakeDetailSource struct {
 	name string // the ATS name, same as companies.ats
 
 	mu           sync.Mutex
-	descriptions map[string]string // source_job_id → description to return
-	errs         map[string]error  // source_job_id → error to return
+	descriptions map[string]string       // source_job_id → description to return
+	fields       map[string]detailFields // source_job_id → other detail fields to return; none = empty
+	errs         map[string]error        // source_job_id → error to return
 	calls        []detailCall
 	duringCall   func() // runs inside every request, before it answers
 }
 
 func newFakeDetailSource(t *testing.T, name string) *fakeDetailSource {
 	return &fakeDetailSource{t: t, name: name,
-		descriptions: map[string]string{}, errs: map[string]error{}}
+		descriptions: map[string]string{}, fields: map[string]detailFields{}, errs: map[string]error{}}
+}
+
+// detailFields are what a detail answer brings besides the description
+// (source.Detail's other fields). All place names here are made up.
+type detailFields struct {
+	location       string
+	offices        []string
+	postedAt       string
+	employmentType string
 }
 
 // Name is the ATS name this source answers for.
@@ -128,6 +138,20 @@ func (f *fakeDetailSource) answerWith(sourceJobID, description string) {
 	delete(f.errs, sourceJobID)
 }
 
+// answerWithFields makes requests for this job also bring these fields.
+func (f *fakeDetailSource) answerWithFields(sourceJobID string, fields detailFields) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fields[sourceJobID] = fields
+}
+
+// fieldsOf returns the fields set for this job; none = all empty.
+func (f *fakeDetailSource) fieldsOf(sourceJobID string) detailFields {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fields[sourceJobID]
+}
+
 // failWith makes requests for this job fail with err.
 func (f *fakeDetailSource) failWith(sourceJobID string, err error) {
 	f.mu.Lock()
@@ -160,6 +184,10 @@ type detailJob struct {
 	detailFetchedAt  *string // jobs.detail_fetched_at
 	delisted         bool
 	attempts         int
+	location         string  // jobs.location; "" means 'Remote'
+	offices          *string // jobs.offices, a JSON list; nil = NULL
+	postedAt         *string // jobs.posted_at; nil = NULL
+	employmentType   *string // jobs.employment_type; nil = NULL
 }
 
 // sourceJobIDOf and urlOf say what addDetailJob stores for job number n.
@@ -187,16 +215,21 @@ func addDetailJob(t *testing.T, db *sql.DB, companyID int64, n int, j detailJob)
 	if j.contentChangedAt == "" {
 		j.contentChangedAt = oldTime
 	}
+	if j.location == "" {
+		j.location = "Remote"
+	}
 	var delistedAt *string
 	if j.delisted {
 		delistedAt = str(oldTime)
 	}
 	res, err := db.Exec(`
-		INSERT INTO jobs (company_id, source_job_id, title, location, url, description, content_hash,
-		                  first_seen_at, last_seen_at, content_changed_at, detail_fetched_at, delisted_at)
-		VALUES (?, ?, 'GPU Engineer', 'Remote', ?, ?, 'hash', ?, ?, ?, ?, ?)`,
-		companyID, sourceJobIDOf(n), urlOf(n), j.description,
-		oldTime, oldTime, j.contentChangedAt, j.detailFetchedAt, delistedAt)
+		INSERT INTO jobs (company_id, source_job_id, title, location, offices, url, description, content_hash,
+		                  first_seen_at, last_seen_at, content_changed_at, detail_fetched_at, delisted_at,
+		                  posted_at, employment_type)
+		VALUES (?, ?, 'GPU Engineer', ?, ?, ?, ?, 'hash', ?, ?, ?, ?, ?, ?, ?)`,
+		companyID, sourceJobIDOf(n), j.location, j.offices, urlOf(n), j.description,
+		oldTime, oldTime, j.contentChangedAt, j.detailFetchedAt, delistedAt,
+		j.postedAt, j.employmentType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +680,7 @@ func TestDetail_SummaryLogLine(t *testing.T) {
 	runDetailStage(t, db, map[string]testDetailSource{
 		"greenhouse": {fakeA, true}, "lever": {fakeB, true}, "custom": {fakeListOnly, false}}, 3, detailNow)
 
-	want := "match: detail checked=8 fetched=1 failed=1 waiting=2 stuck=1"
+	want := "match: detail checked=8 fetched=1 dropped=0 failed=1 waiting=2 stuck=1"
 	if out := logOutput.String(); !strings.Contains(out, want) {
 		t.Errorf("log is missing %q\nlog:\n%s", want, out)
 	}
@@ -773,4 +806,354 @@ func TestDetail_ReadyJobDropsItsOldError(t *testing.T) {
 
 	wantRow(t, "ready job with an old failure", getDetailRow(t, db, id),
 		detailRow{State: "detailed", StateChangedAt: detailNowText, Description: sql.NullString{String: "Stored text.", Valid: true}})
+}
+
+// --- decideAfterDetail ---
+
+// Issue #22 part B: a Workday job listed as "2 Locations" is kept by the
+// pre-filter (the text names no place). Its detail brings the real places,
+// and decideAfterDetail judges the job again on them. A new employment
+// type is judged too (Workday's list has none); title and departments come
+// from the list, so the pre-filter judged them already.
+// The word lists are `words` from prefilter_test.go (made up).
+func TestDecideAfterDetail(t *testing.T) {
+	tests := []struct {
+		name           string
+		savedLocation  string // jobs.location, as loadKeptJobs reads it
+		detailLocation string // source.Detail.Location
+		wantState      string
+		wantReason     string
+	}{
+		// --- no new location: not judged again ---
+		{"detail has no location", "2 Locations", "", stateDetailed, ""},
+		{"detail location is only spaces", "2 Locations", "   ", stateDetailed, ""},
+		{"same location, spaces around it", "Seattle", "  Seattle ", stateDetailed, ""},
+
+		// --- new location: judged with decideLocation ---
+		{"new location on the keep list", "2 Locations", "Remote - Europe", stateDetailed, ""},
+		{"new location on the drop list", "2 Locations", "Seattle", stateFilteredOut, "location: seattle"},
+		{"saved location was empty (NULL)", "", "Seattle", stateFilteredOut, "location: seattle"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := keptJob{ID: 1, Location: tc.savedLocation}
+			detail := source.Detail{Description: "About the job", Location: tc.detailLocation}
+
+			gotState, gotReason := decideAfterDetail(job, detail, detailWords())
+			if gotState != tc.wantState || gotReason != tc.wantReason {
+				t.Errorf("decideAfterDetail(saved %q, detail %q) = (%q, %q), want (%q, %q)",
+					tc.savedLocation, tc.detailLocation, gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+		})
+	}
+}
+
+// detailWords are `words` from prefilter_test.go, as the detail stage gets them.
+func detailWords() DetailConfig {
+	return DetailConfig{EmploymentTypeDrop: words.EmploymentTypeDrop, Location: toConfig(words).Location}
+}
+
+// The detail brings an employment type the list did not have. All rows
+// keep the location the same, so only the type can drop the job.
+func TestDecideAfterDetail_NewEmploymentType(t *testing.T) {
+	tests := []struct {
+		name       string
+		savedType  string // jobs.employment_type, as loadKeptJobs reads it
+		detailType string // source.Detail.EmploymentType
+		wantState  string
+		wantReason string
+	}{
+		// --- new type: judged with decideEmploymentType ---
+		{"new type on the drop list", "", "Intern", stateFilteredOut, "employment_type: Intern"},
+		{"new type not on the drop list", "", "Full time", stateDetailed, ""},
+
+		// --- no new type: not judged again ---
+		{"detail has no type", "", "", stateDetailed, ""},
+		{"same type as saved", "Intern", " Intern ", stateDetailed, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			job := keptJob{ID: 1, Location: "Remote - Europe", EmploymentType: tc.savedType}
+			detail := source.Detail{Description: "About the job", Location: "Remote - Europe", EmploymentType: tc.detailType}
+
+			gotState, gotReason := decideAfterDetail(job, detail, detailWords())
+			if gotState != tc.wantState || gotReason != tc.wantReason {
+				t.Errorf("decideAfterDetail(saved %q, detail %q) = (%q, %q), want (%q, %q)",
+					tc.savedType, tc.detailType, gotState, gotReason, tc.wantState, tc.wantReason)
+			}
+		})
+	}
+}
+
+// A new type that drops the job wins over places that keep it: the
+// pre-filter checks the type first too.
+func TestDecideAfterDetail_TypeIsJudgedBeforeLocation(t *testing.T) {
+	job := keptJob{ID: 1, Location: "2 Locations"}
+	detail := source.Detail{Description: "About the job", Location: "Remote - Europe", EmploymentType: "Intern"}
+
+	gotState, gotReason := decideAfterDetail(job, detail, detailWords())
+	if gotState != stateFilteredOut || gotReason != "employment_type: Intern" {
+		t.Errorf("decideAfterDetail = (%q, %q), want (%q, %q)", gotState, gotReason, stateFilteredOut, "employment_type: Intern")
+	}
+}
+
+// Without word lists (no profile/prefilter.yaml) nothing is dropped, the
+// same as when the pre-filter stage is skipped.
+func TestDecideAfterDetail_NoWordListsDropsNothing(t *testing.T) {
+	job := keptJob{ID: 1, Location: "2 Locations"}
+	detail := source.Detail{Description: "About the job", Location: "Seattle", EmploymentType: "Intern"}
+
+	gotState, gotReason := decideAfterDetail(job, detail, DetailConfig{})
+	if gotState != stateDetailed || gotReason != "" {
+		t.Errorf("decideAfterDetail with no word lists = (%q, %q), want (%q, \"\")", gotState, gotReason, stateDetailed)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 10. A detail that brings the real places (issue #22 part B)
+// ---------------------------------------------------------------------------
+
+// placesRow is what the detail stage stores about a job's places.
+type placesRow struct {
+	Location string
+	Offices  sql.NullString // JSON list
+	State    string
+	Reason   sql.NullString
+}
+
+func getPlacesRow(t *testing.T, db *sql.DB, jobID int64) placesRow {
+	t.Helper()
+	var r placesRow
+	err := db.QueryRow(`
+		SELECT j.location, j.offices, a.state, a.reason
+		FROM applications a JOIN jobs j ON j.id = a.job_id
+		WHERE j.id = ?`, jobID).
+		Scan(&r.Location, &r.Offices, &r.State, &r.Reason)
+	if err != nil {
+		t.Fatalf("places of job %d: %v", jobID, err)
+	}
+	return r
+}
+
+// listedAsTwoPlaces is a kept job as the Workday list saves it.
+var listedAsTwoPlaces = detailJob{location: "2 Locations", offices: str(`["2 Locations"]`)}
+
+func TestDetail_NewPlacesDroppedAreSavedWithReason(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{
+		location: "Seattle; Other City",
+		offices:  []string{"Seattle", "Other City"},
+	})
+	logOutput := captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "Seattle; Other City",
+		Offices:  sql.NullString{String: `["Seattle","Other City"]`, Valid: true},
+		State:    "filtered_out",
+		Reason:   sql.NullString{String: "location: seattle", Valid: true},
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+	// The description is saved too: the drop happens after a working request.
+	if row := getDetailRow(t, db, id); !row.Description.Valid || !row.DetailFetchedAt.Valid {
+		t.Errorf("description or detail_fetched_at not saved: %+v", row)
+	}
+	out := logOutput.String()
+	for _, want := range []string{
+		fmt.Sprintf("match: detail drop job=%d reason=location: seattle", id),
+		"match: detail checked=1 fetched=1 dropped=1 failed=0 waiting=0 stuck=0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log is missing %q\nlog:\n%s", want, out)
+		}
+	}
+}
+
+// source.Detail: nil Offices = keep the list's value. The new location is
+// still saved and judged.
+func TestDetail_DetailWithoutOfficesKeepsTheListOffices(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "Example City"}) // no offices
+	logOutput := captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "Example City",
+		Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true}, // untouched
+		State:    "detailed",
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+	if out := logOutput.String(); strings.Contains(out, "detail drop") {
+		t.Errorf("a kept job was logged as dropped:\n%s", out)
+	}
+}
+
+// The same location as saved writes no place, not even new offices.
+func TestDetail_SameLocationWritesNoPlaces(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "2 Locations", offices: []string{"Other City"}})
+	captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	got := getPlacesRow(t, db, id)
+	want := placesRow{
+		Location: "2 Locations",
+		Offices:  sql.NullString{String: `["2 Locations"]`, Valid: true},
+		State:    "detailed",
+	}
+	if got != want {
+		t.Errorf("places:\n got  %+v\n want %+v", got, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 11. Posted date and employment type from the detail (issue #22 part B)
+// ---------------------------------------------------------------------------
+
+// datesRow is the posted date and employment type stored for a job.
+type datesRow struct {
+	PostedAt       sql.NullString
+	EmploymentType sql.NullString
+}
+
+func getDatesRow(t *testing.T, db *sql.DB, jobID int64) datesRow {
+	t.Helper()
+	var r datesRow
+	if err := db.QueryRow(`SELECT posted_at, employment_type FROM jobs WHERE id = ?`, jobID).
+		Scan(&r.PostedAt, &r.EmploymentType); err != nil {
+		t.Fatalf("dates of job %d: %v", jobID, err)
+	}
+	return r
+}
+
+func TestDetail_PostedAtAndEmploymentType(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored detailJob    // what the list saved
+		answer detailFields // what the detail brings
+		want   datesRow
+	}{
+		{
+			name:   "the detail fills what the list did not know",
+			stored: detailJob{},
+			answer: detailFields{postedAt: "2026-11-26T00:00:00Z", employmentType: "Full time"},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-26T00:00:00Z", Valid: true}, EmploymentType: sql.NullString{String: "Full time", Valid: true}},
+		},
+		{
+			name:   "the detail's exact date replaces the list's estimate",
+			stored: detailJob{postedAt: str("2026-11-25T00:00:00Z")},
+			answer: detailFields{postedAt: "2026-11-26T00:00:00Z"},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-26T00:00:00Z", Valid: true}},
+		},
+		{
+			name:   "an empty detail keeps what the list wrote",
+			stored: detailJob{postedAt: str("2026-11-25T00:00:00Z"), employmentType: str("Contract")},
+			answer: detailFields{postedAt: "  ", employmentType: ""},
+			want:   datesRow{PostedAt: sql.NullString{String: "2026-11-25T00:00:00Z", Valid: true}, EmploymentType: sql.NullString{String: "Contract", Valid: true}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestDB(t)
+			company := addDetailCompany(t, db, "workday", "acme")
+			id := addDetailJob(t, db, company, 1, tc.stored)
+			fake := newFakeDetailSource(t, "workday")
+			fake.answerWithFields(sourceJobIDOf(1), tc.answer)
+			captureLog(t)
+
+			runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+			if got := getDatesRow(t, db, id); got != tc.want {
+				t.Errorf("posted_at, employment_type:\n got  %+v\n want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A Workday list has no employment type; its detail does. The stage reads
+// the saved type, so only a new one is judged: a saved "Intern" was the
+// pre-filter's to drop, and it is not judged twice.
+func TestDetail_NewEmploymentTypeIsJudged(t *testing.T) {
+	tests := []struct {
+		name       string
+		savedType  *string // jobs.employment_type; nil = NULL
+		wantState  string
+		wantReason sql.NullString
+	}{
+		{"new type on the drop list: dropped", nil, "filtered_out",
+			sql.NullString{String: "employment_type: Intern", Valid: true}},
+		{"same type as saved: not judged again", str("Intern"), "detailed", sql.NullString{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestDB(t)
+			company := addDetailCompany(t, db, "workday", "acme")
+			id := addDetailJob(t, db, company, 1, detailJob{employmentType: tc.savedType})
+			fake := newFakeDetailSource(t, "workday")
+			fake.answerWithFields(sourceJobIDOf(1), detailFields{employmentType: "Intern"})
+			captureLog(t)
+
+			runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+			if got := getPlacesRow(t, db, id); got.State != tc.wantState || got.Reason != tc.wantReason {
+				t.Errorf("state, reason = %q, %+v; want %q, %+v", got.State, got.Reason, tc.wantState, tc.wantReason)
+			}
+		})
+	}
+}
+
+// Another run moves the job while its request is out (it must not happen
+// while poll runs one at a time, but the stage must not lie when it does):
+// nothing of the detail is saved, no drop is counted, no drop is logged.
+func TestDetail_JobMovedDuringRequestSavesNothing(t *testing.T) {
+	db := newTestDB(t)
+	company := addDetailCompany(t, db, "workday", "acme")
+	id := addDetailJob(t, db, company, 1, listedAsTwoPlaces)
+	fake := newFakeDetailSource(t, "workday")
+	fake.answerWithFields(sourceJobIDOf(1), detailFields{location: "Seattle"}) // would drop it
+	fake.duringCall = func() {
+		if _, err := db.Exec(`UPDATE applications SET state = 'new' WHERE job_id = ?`, id); err != nil {
+			t.Errorf("move the job: %v", err)
+		}
+	}
+	logOutput := captureLog(t)
+
+	runDetailStage(t, db, map[string]testDetailSource{"workday": {fake, true}}, 10, detailNow)
+
+	if got := getPlacesRow(t, db, id); got.State != "new" || got.Location != "2 Locations" || got.Reason.Valid {
+		t.Errorf("row = %+v, want state 'new', the list's location and no reason", got)
+	}
+	if row := getDetailRow(t, db, id); row.DetailFetchedAt.Valid {
+		t.Errorf("detail_fetched_at = %q, want NULL: nothing of the detail is saved", row.DetailFetchedAt.String)
+	}
+	out := logOutput.String()
+	for _, want := range []string{
+		fmt.Sprintf("match: detail skip job=%d", id),
+		"match: detail checked=1 fetched=0 dropped=0 failed=0 waiting=0 stuck=0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log misses %q\nlog:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "match: detail drop") {
+		t.Errorf("log shows a drop that was not saved:\n%s", out)
+	}
 }

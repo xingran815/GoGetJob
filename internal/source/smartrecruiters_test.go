@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1390,7 +1391,7 @@ func TestSmartRecruitersFetchDetail_EmptyIDMakesNoRequest(t *testing.T) {
 		if err == nil {
 			t.Errorf("id %q: expected an error, got nil", id)
 		}
-		if d != (Detail{}) {
+		if !reflect.DeepEqual(d, Detail{}) {
 			t.Errorf("id %q: Detail = %+v, want the zero value", id, d)
 		}
 	}
@@ -1438,7 +1439,7 @@ func TestSmartRecruitersFetchDetail_Errors(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected an error, got nil (Description=%q)", d.Description)
 			}
-			if d != (Detail{}) {
+			if !reflect.DeepEqual(d, Detail{}) {
 				t.Errorf("Detail = %+v, want the zero value on error", d)
 			}
 			if got := errors.Is(err, ErrNotFound); got != tc.wantNotFound {
@@ -1470,7 +1471,7 @@ func TestSmartRecruitersFetchDetail_CancelledContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for a cancelled context, got nil")
 	}
-	if d != (Detail{}) {
+	if !reflect.DeepEqual(d, Detail{}) {
 		t.Errorf("Detail = %+v, want the zero value", d)
 	}
 }
@@ -1490,7 +1491,7 @@ func TestSmartRecruitersFetchDetail_ContextTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a timeout error, got nil")
 	}
-	if d != (Detail{}) {
+	if !reflect.DeepEqual(d, Detail{}) {
 		t.Errorf("Detail = %+v, want the zero value", d)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {

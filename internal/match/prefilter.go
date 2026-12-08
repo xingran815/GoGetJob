@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
 	"strings"
 	"unicode"
+
+	"gogetjob/internal/util"
 )
 
 // PrefilterConfig holds the pre-filter's word lists, read from the private
@@ -63,12 +64,9 @@ const (
 // returns decisionUnknown: a job that no rule drops is kept. It is pure:
 // no DB, no network, same answer for the same input.
 func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason string) {
-	// 1. Employment type: drop only types on the drop list. Contract is
-	// never on it; an unknown type ("") matches nothing, so it is kept.
-	for _, dropType := range cfg.EmploymentTypeDrop {
-		if strings.EqualFold(job.EmploymentType, dropType) {
-			return decisionDrop, "employment_type: " + dropType
-		}
+	// 1. Employment type: see decideEmploymentType.
+	if result, reason := decideEmploymentType(job.EmploymentType, cfg.EmploymentTypeDrop); result == decisionDrop {
+		return result, reason
 	}
 
 	// 2. Department: a drop phrase as whole words in any one of the job's
@@ -93,11 +91,35 @@ func decide(job PrefilterJob, cfg PrefilterConfig) (result decision, reason stri
 		}
 	}
 
-	// 4. Location: judge each part on its own. One keep part keeps the
-	// job; else the first drop part drops it; else (nothing known) keep.
+	// 4. Location: see decideLocation.
+	return decideLocation(job.Location, cfg.Location)
+}
+
+// decideEmploymentType is the employment type step of decide, on its own
+// so the detail stage can judge a type the list did not have (Workday).
+// Only types on the drop list drop: decisionDrop with a reason such as
+// "employment_type: Intern", else decisionUnknown. Contract is never on
+// the list; an unknown type ("") matches nothing.
+func decideEmploymentType(employmentType string, dropTypes []string) (result decision, reason string) {
+	for _, dropType := range dropTypes {
+		if strings.EqualFold(employmentType, dropType) {
+			return decisionDrop, "employment_type: " + dropType
+		}
+	}
+	return decisionUnknown, ""
+}
+
+// decideLocation is the location step of decide, on its own so the detail
+// stage can judge a job again when its detail brings the real places.
+// Each part is judged on its own: one keep part keeps the job; else the
+// first drop part drops it, with a reason such as "location: us"; else
+// (nothing known) keep. Like decide, it never returns decisionUnknown.
+//
+//	"Example City; Remote - US" → keep if one part is on the keep list
+func decideLocation(location string, words LocationWords) (result decision, reason string) {
 	firstDropWord := ""
-	for _, part := range splitLocationParts(job.Location) {
-		partDecision, partDropWord := judgeLocationPart(splitWords(part), cfg.Location)
+	for _, part := range splitLocationParts(location) {
+		partDecision, partDropWord := judgeLocationPart(splitWords(part), words)
 		if partDecision == decisionKeep {
 			return decisionKeep, ""
 		}
@@ -204,14 +226,13 @@ func loadNewJobs(ctx context.Context, db *sql.DB) ([]PrefilterJob, error) {
 		if err := rows.Scan(&job.ID, &job.Title, &job.Location, &job.EmploymentType, &departmentsJSON); err != nil {
 			return nil, fmt.Errorf("prefilter: load new jobs: scan: %w", err)
 		}
-		if departmentsJSON != "" {
-			// Unreadable departments are missing data: the job is judged
-			// without them, never dropped or skipped because of them.
-			if err := json.Unmarshal([]byte(departmentsJSON), &job.Departments); err != nil {
-				log.Printf("match: prefilter job=%d: departments ignored: %v", job.ID, err)
-				job.Departments = nil
-			}
+		// Unreadable departments are missing data: the job is judged
+		// without them, never dropped or skipped because of them.
+		departments, err := util.DecodeList(departmentsJSON)
+		if err != nil {
+			log.Printf("match: prefilter job=%d: departments ignored: %v", job.ID, err)
 		}
+		job.Departments = departments // nil on error, and for a NULL column
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {

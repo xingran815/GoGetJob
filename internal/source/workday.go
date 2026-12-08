@@ -42,6 +42,11 @@ import (
 //     query 2: page 1 with the remote filter, then offset 20, 40, ...
 //     merge both lists by job id
 //
+//     A board without a country facet is filtered by its site facet
+//     ("Tokyo, Japan") instead: below, "country" then means site. A
+//     board with neither is read whole if it is below the cap; the
+//     pre-filter then judges.
+//
 //     A query at the 2,000 cap is split: its country ids in two halves,
 //     each half its own query, again while a half is at the cap. A job
 //     that leaves the filter is delisted, like a job that is closed. That
@@ -125,8 +130,9 @@ type workdayCountry struct {
 	Alpha2Code string `json:"alpha2Code"` // "DE"; only inside jobRequisitionLocation
 }
 
-// workdayPostingDetail is the answer of the detail request. Only
-// jobDescription is used; the rest is kept for later analysis.
+// workdayPostingDetail is the answer of the detail request. Used are
+// jobDescription, location, additionalLocations, startDate and timeType;
+// the rest is kept for later analysis.
 type workdayPostingDetail struct {
 	JobPostingInfo struct {
 		ID                     string         `json:"id"`
@@ -171,8 +177,9 @@ var _ SlowSource = (*Workday)(nil)
 // DefaultMaxBodyBytes.
 //
 // locationKeep are the pre-filter's location.keep words ("japan",
-// "remote", "tokyo", ...). Fetch returns only jobs in a country whose name
-// contains one of them. With an empty list Fetch reads the whole board.
+// "remote", "tokyo", ...). Fetch returns only jobs in a country (or, on a
+// board without a country facet, a site) whose name contains one of them.
+// With an empty list Fetch reads the whole board.
 func NewWorkday(httpClient *http.Client, maxBodyBytes int64, locationKeep []string) *Workday {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
@@ -231,6 +238,14 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if firstPage.Total == 0 && len(firstPage.JobPostings) == 0 {
 		return []Job{}, nil // an empty board
 	}
+	// One odd item without a path is skipped wherever it is (see
+	// readAllPages). But if no item of the board's first page has a path,
+	// the list's format may have changed: skipping them all would delist
+	// the whole board. Checked once per board, here, not per query.
+	if len(firstPage.JobPostings) > 0 && !slices.ContainsFunc(firstPage.JobPostings, workdayPosting.hasPath) {
+		return nil, fmt.Errorf("workday %s: none of the %d items on the first page has a path: the list's format may have changed",
+			slug, len(firstPage.JobPostings))
+	}
 
 	// 2. Without location.keep words: the whole board, page by page.
 	if len(w.locationKeep) == 0 {
@@ -249,7 +264,10 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	return jobs, nil
 }
 
-// FetchDetail fetches the description of one job. The request is built
+// FetchDetail fetches the description, the real places, the posting date
+// and the employment type of one job. The list says only "2 Locations" for
+// a job with several places, "Posted 30+ Days Ago" for an older one, and
+// nothing about the employment type. The request is built
 // from ref.URL, the job's public page, which must be on this board. Any
 // failure returns a zero Detail: ErrNotFound when the job is gone (404),
 // ErrRateLimited on 429.
@@ -280,7 +298,42 @@ func (w *Workday) FetchDetail(ctx context.Context, slug string, ref JobRef) (Det
 	if description == "" {
 		return Detail{}, fmt.Errorf("workday %s: job %s: the description is empty", slug, ref.SourceJobID)
 	}
-	return Detail{Description: description}, nil
+
+	// Offices: the main location first, then the additional ones; empty
+	// ones are left out. Location is the same list as one text, joined
+	// with "; " because the pre-filter judges each ";" part on its own:
+	// ["Example City" "Other City"] -> "Example City; Other City".
+	mainLocation := posting.JobPostingInfo.Location
+	var location []string
+	for _, loc := range append([]string{mainLocation}, posting.JobPostingInfo.AdditionalLocations...) {
+		loc = strings.TrimSpace(loc)
+		if loc != "" {
+			location = append(location, loc)
+		}
+	}
+
+	return Detail{
+		Description:    description,
+		Location:       strings.Join(location, "; "),
+		Offices:        location,
+		PostedAt:       postedAtFromDate(posting.JobPostingInfo.StartDate),
+		EmploymentType: strings.TrimSpace(posting.JobPostingInfo.TimeType),
+	}, nil
+}
+
+// postedAtFromDate turns the detail's startDate into the format of
+// Job.PostedAt (see postedAtFromRelativeText), so list and detail agree.
+// Anything that is not a plain date gives "" (unknown).
+//
+//	"2026-11-26" → "2026-11-26T00:00:00Z"
+//	""           → ""
+//	"26.11.2026" → ""
+func postedAtFromDate(startDate string) string {
+	date, err := time.Parse(time.DateOnly, strings.TrimSpace(startDate))
+	if err != nil {
+		return ""
+	}
+	return date.Format(time.RFC3339) // time.Parse gives UTC midnight
 }
 
 // workdaySlugPart is what one of the three slug parts may contain. The
@@ -306,6 +359,12 @@ func parseWorkdaySlug(slug string) (workdayBoard, error) {
 		return workdayBoard{}, fmt.Errorf("slug part %q is not a Workday data center like wd1 or wd5 (form: tenant/wdN/site)", parts[1])
 	}
 	return workdayBoard{tenant: parts[0], dataCenter: parts[1], site: parts[2]}, nil
+}
+
+// slug is the board written back as one slug, for logs:
+// "acme/wd1/AcmeCareers".
+func (board workdayBoard) slug() string {
+	return board.tenant + "/" + board.dataCenter + "/" + board.site
 }
 
 // hostURL is "https://acme.wd1.myworkdayjobs.com".
@@ -394,7 +453,7 @@ type workdayCountedValue struct {
 // workdayWantedCountries is the country filter for one board, with what
 // the board said about it, so the filtered answer can be checked.
 type workdayWantedCountries struct {
-	facetParameter string                // the board's name for its country facet: "Country"
+	facetParameter string                // the board's name for its country facet: "Country", or "locations" for sites
 	countries      []workdayCountedValue // the wanted countries in facet order; empty = none is wanted
 }
 
@@ -408,7 +467,7 @@ type workdayRemoteFilter struct {
 
 // workdaySplitQuery is one filtered list request that can be split in
 // halves at the cap. Every half keeps fixedFacets and gets half of the
-// country ids:
+// country ids (site ids on a board without a country facet):
 //
 //	countries query: {}                        + {Country: [Japan Brazil]}
 //	remote query:    {Location Type: [Remote]} + {Country: [Japan Brazil]}
@@ -422,11 +481,15 @@ type workdaySplitQuery struct {
 // readFilteredBoard returns the jobs of query 1 (the wanted countries)
 // and query 2 (remote jobs in any country), merged by job id. Both
 // filters are found first, so a doubt about them sends no more requests.
+// A board without a usable country or site facet is read whole.
 func (w *Workday) readFilteredBoard(ctx context.Context, board workdayBoard, slug string, unfilteredFirstPage *checkedWorkdayListPage) ([]Job, error) {
 	// 1. The filters: the wanted countries, and the value that means remote.
-	wanted, err := w.findWantedCountries(slug, unfilteredFirstPage)
+	wanted, found, err := w.findWantedCountries(slug, unfilteredFirstPage)
 	if err != nil {
 		return nil, err
+	}
+	if !found {
+		return w.readWholeBoard(ctx, board, slug, unfilteredFirstPage)
 	}
 	remote, hasRemoteFilter, err := w.findRemoteFilter(slug, unfilteredFirstPage)
 	if err != nil {
@@ -460,49 +523,90 @@ func (w *Workday) readFilteredBoard(ctx context.Context, board workdayBoard, slu
 	return mergeJobsByID(countryJobs, remoteJobs), nil
 }
 
+// readWholeBoard reads a board that has no usable country or site facet
+// without a filter: every job, wanted or not; the pre-filter judges them.
+// That only works below the cap. At the cap the list would be cut off,
+// which is an error: the jobs after the cut would be delisted.
+func (w *Workday) readWholeBoard(ctx context.Context, board workdayBoard, slug string, unfilteredFirstPage *checkedWorkdayListPage) ([]Job, error) {
+	if unfilteredFirstPage.Total >= workdayTotalCap {
+		return nil, fmt.Errorf("no usable country or site facet among the board's facets %q, and with %d or more jobs the board cannot be read whole",
+			facetParameters(unfilteredFirstPage.Facets), workdayTotalCap)
+	}
+	log.Printf("workday: no country or site filter board=%s facets=%q: reading the whole board (%d jobs)",
+		slug, facetParameters(unfilteredFirstPage.Facets), unfilteredFirstPage.Total)
+	return w.readAllPages(ctx, board, map[string][]string{}, unfilteredFirstPage)
+}
+
 // findWantedCountries picks, from the facets of the unfiltered first page,
-// the countries whose name contains a location.keep word. A board whose
-// country facet cannot be found is an error: without the filter the fetch
-// would return other jobs than the last one did.
+// the countries whose name contains a location.keep word. The site facet
+// is used only on a board without a country facet:
+//
+//	country facet that covers the board      → the wanted countries
+//	country facet that does not cover it     → found is false
+//	no country facet, site facet that covers → the wanted sites
+//	else                                     → found is false
+//
+// A facet "covers" the board when its counts add up to at least the
+// board's total: every job has a country or a site. A facet that only
+// looks like one (two offices in city states) does not, and "none of its
+// values is wanted" would then delist the whole company. Found is false
+// means the board is read whole.
+//
+// A country facet that misses a job is not swapped for the site facet:
+// site names may lack the country ("Munich (MDC)"), and every job there
+// would be delisted until the country facet covers again.
 //
 // It logs one line per board, so a wanted country that the board spells
 // another way can be seen among the "other" names.
-func (w *Workday) findWantedCountries(slug string, unfilteredFirstPage *checkedWorkdayListPage) (workdayWantedCountries, error) {
-	countryFacet, found := findCountryFacet(unfilteredFirstPage.Facets)
-	if !found {
-		return workdayWantedCountries{}, fmt.Errorf("no country facet among the board's facets %q, so the wanted countries cannot be asked for",
-			facetParameters(unfilteredFirstPage.Facets))
+func (w *Workday) findWantedCountries(slug string, unfilteredFirstPage *checkedWorkdayListPage) (wanted workdayWantedCountries, found bool, err error) {
+	kind := "country"
+	facet, isFound := findCountryFacet(unfilteredFirstPage.Facets)
+	if !isFound {
+		kind = "site"
+		facet, isFound = findSiteFacet(unfilteredFirstPage.Facets)
+	}
+	if !isFound {
+		return workdayWantedCountries{}, false, nil
 	}
 
-	// Every job has a country, so the counts of the real country facet add
-	// up to at least the board's total. A facet that only looks like one
-	// (two offices in city states) does not, and "none of its values is
-	// wanted" would then delist the whole company.
-	jobsInAllCountries := 0
-	for _, country := range countryFacet.Values {
-		jobsInAllCountries += country.Count
+	total := unfilteredFirstPage.Total
+	if covered := jobsInAllValues(facet); covered < total {
+		log.Printf("workday: %s facet not used board=%s facet=%s: its values cover only %d of %d jobs",
+			kind, slug, facet.FacetParameter, covered, total)
+		return workdayWantedCountries{}, false, nil
 	}
-	if jobsInAllCountries < unfilteredFirstPage.Total {
-		return workdayWantedCountries{}, fmt.Errorf("facet %s looks like the country facet, but its values cover only %d of %d jobs",
-			countryFacet.FacetParameter, jobsInAllCountries, unfilteredFirstPage.Total)
-	}
+	wanted, err = w.pickWantedValues(slug, kind, facet)
+	return wanted, err == nil, err
+}
 
-	wanted := workdayWantedCountries{facetParameter: countryFacet.FacetParameter}
+// pickWantedValues returns the values of facet whose name contains a
+// location.keep word. A wanted value without an id is an error.
+func (w *Workday) pickWantedValues(slug, kind string, facet workdayFacet) (workdayWantedCountries, error) {
+	wanted := workdayWantedCountries{facetParameter: facet.FacetParameter}
 	var wantedNames, otherNames []string
-	for _, country := range countryFacet.Values {
-		if !containsAnyPhrase(country.Descriptor, w.locationKeep) {
-			otherNames = append(otherNames, country.Descriptor)
+	for _, value := range facet.Values {
+		if !containsAnyPhrase(value.Descriptor, w.locationKeep) {
+			otherNames = append(otherNames, value.Descriptor)
 			continue
 		}
-		if country.ID == "" {
-			return workdayWantedCountries{}, fmt.Errorf("country %q in facet %s has no id", country.Descriptor, countryFacet.FacetParameter)
+		if value.ID == "" {
+			return workdayWantedCountries{}, fmt.Errorf("%s %q in facet %s has no id", kind, value.Descriptor, facet.FacetParameter)
 		}
-		wanted.countries = append(wanted.countries, workdayCountedValue{id: country.ID, jobs: country.Count})
-		wantedNames = append(wantedNames, country.Descriptor)
+		wanted.countries = append(wanted.countries, workdayCountedValue{id: value.ID, jobs: value.Count})
+		wantedNames = append(wantedNames, value.Descriptor)
 	}
-	log.Printf("workday: country filter board=%s facet=%s wanted=%q other=%q",
-		slug, countryFacet.FacetParameter, wantedNames, otherNames)
+	log.Printf("workday: %s filter board=%s facet=%s wanted=%q other=%q",
+		kind, slug, facet.FacetParameter, wantedNames, otherNames)
 	return wanted, nil
+}
+
+// jobsInAllValues adds up the job counts of a facet's values.
+func jobsInAllValues(facet workdayFacet) int {
+	jobs := 0
+	for _, value := range facet.Values {
+		jobs += value.Count
+	}
+	return jobs
 }
 
 // findRemoteFilter looks, among all facets of the unfiltered first page
@@ -768,6 +872,26 @@ func findCountryFacet(facets []workdayFacet) (countryFacet workdayFacet, found b
 	return countryFacet, found
 }
 
+// workdaySiteFacetParameters are the names Workday boards give the facet
+// of office sites: "locations" is Workday's standard, some boards say
+// "Location". Unlike countries, site names have no fixed list ("Tokyo,
+// Japan", "JPN-Osaka"), so the facet is recognised by its name.
+var workdaySiteFacetParameters = []string{"locations", "location"}
+
+// findSiteFacet looks for the facet of office sites, also inside a group.
+// With several, the one with the most values wins.
+func findSiteFacet(facets []workdayFacet) (siteFacet workdayFacet, found bool) {
+	for _, facet := range flattenFacets(facets) {
+		isSiteFacet := slices.ContainsFunc(workdaySiteFacetParameters, func(name string) bool {
+			return strings.EqualFold(facet.FacetParameter, name)
+		})
+		if isSiteFacet && len(facet.Values) > len(siteFacet.Values) {
+			siteFacet, found = facet, true
+		}
+	}
+	return siteFacet, found
+}
+
 // flattenFacets returns the facets that can be filtered by: every facet
 // with a facetParameter, also the ones inside a group.
 func flattenFacets(facets []workdayFacet) []workdayFacet {
@@ -811,7 +935,7 @@ func splitIntoLowerWords(text string) []string {
 }
 
 // readAllPages turns the first page and all pages after it into jobs. The
-// list must hold exactly firstPage.Total different jobs; anything else is
+// list must hold exactly firstPage.Total different items; anything else is
 // an error, because a successful fetch delists every job it does not
 // contain:
 //
@@ -820,8 +944,13 @@ func splitIntoLowerWords(text string) []string {
 //	an empty page before the end   → would end the list early
 //	a job seen before              → the board changed while reading, or we
 //	                                 are past the end (the first page again)
-//	an item without an id          → cannot be saved
-//	more or fewer jobs than total  → the board changed while reading
+//	a path without an id           → cannot be saved
+//	more or fewer items than total → the board changed while reading
+//
+// One odd item without a path (seen: no title, only bulletFields) is
+// skipped and logged. It has no id, so it was never saved, and leaving it
+// out delists nothing. Fetch checks once per board that not every item
+// lacks a path; a query whose only item is odd then gives no job.
 //
 // Two cases stay unseen, because only the first page says the total: a
 // total that is too low, and a job that closes on a page already read
@@ -841,14 +970,19 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 	jobs := make([]Job, 0, total) // non-nil even when empty
 	seenIDs := make(map[string]bool, total)
 	page := firstPage
-	offset := 0
+	offset := 0 // items received so far: jobs and skipped items
 
 	for {
-		if len(page.JobPostings) == 0 && len(jobs) < total {
+		if len(page.JobPostings) == 0 && offset < total {
 			return nil, fmt.Errorf("empty page at offset %d, but the first page said %d jobs", offset, total)
 		}
 
 		for i, posting := range page.JobPostings {
+			if !posting.hasPath() {
+				log.Printf("workday: skip item without path board=%s offset=%d bulletFields=%q",
+					board.slug(), offset+i, posting.BulletFields)
+				continue
+			}
 			job := posting.toJob(board, today)
 			if job.SourceJobID == "" {
 				return nil, fmt.Errorf("item %d on the page at offset %d has no id in its path %q", i+1, offset, posting.ExternalPath)
@@ -864,7 +998,7 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 		// The next page starts after the items we received, not after the
 		// page size: a short page must not skip items.
 		offset += len(page.JobPostings)
-		if len(jobs) >= total {
+		if offset >= total {
 			break
 		}
 
@@ -875,10 +1009,16 @@ func (w *Workday) readAllPages(ctx context.Context, board workdayBoard, appliedF
 		}
 	}
 
-	if len(jobs) != total {
-		return nil, fmt.Errorf("read %d jobs, but the first page said %d: the board changed while reading", len(jobs), total)
+	if offset != total {
+		return nil, fmt.Errorf("read %d items, but the first page said %d: the board changed while reading", offset, total)
 	}
 	return jobs, nil
+}
+
+// hasPath reports whether the item has an externalPath at all. One
+// without (no title either, only bulletFields) cannot be saved or fetched.
+func (posting workdayPosting) hasPath() bool {
+	return strings.TrimSpace(posting.ExternalPath) != ""
 }
 
 // toJob converts one list item to our Job. Description stays empty, and
@@ -916,18 +1056,21 @@ func jobIDFromExternalPath(externalPath string) string {
 	return lastSegment[strings.LastIndex(lastSegment, "_")+1:]
 }
 
-// workdayPostedDaysAgo matches "Posted 9 Days Ago" and "Posted 1 Day Ago",
-// but not "Posted 30+ Days Ago".
-var workdayPostedDaysAgo = regexp.MustCompile(`(?i)^posted (\d+) days? ago$`)
+// workdayPostedDaysAgo matches "Posted 9 Days Ago", "Posted 1 Day Ago" and
+// "Posted 30+ Days Ago". Group 1 is the number, group 2 the "+" if any.
+var workdayPostedDaysAgo = regexp.MustCompile(`(?i)^posted (\d+)(\+?) days? ago$`)
 
-// postedAtFromRelativeText computes the posting date from Workday's
-// relative text, as a UTC date at 00:00 in RFC 3339.
+// postedAtFromRelativeText estimates the posting date from Workday's
+// relative text, as a UTC date at 00:00 in RFC 3339. "N+" (more than N
+// days) counts as N+1 days. Any other text gives "" (unknown).
 //
 //	today = 2026-11-29:
 //	"Posted Today"        → "2026-11-29T00:00:00Z"
 //	"Posted Yesterday"    → "2026-11-28T00:00:00Z"
 //	"Posted 9 Days Ago"   → "2026-11-20T00:00:00Z"
-//	"Posted 30+ Days Ago" → "" (the real date is unknown), like any other text
+//	"Posted 30+ Days Ago" → "2026-10-29T00:00:00Z" (31 days back)
+//
+// The upsert keeps a stored date unless this one looks like a repost.
 func postedAtFromRelativeText(postedOn string, today time.Time) string {
 	postedOn = strings.TrimSpace(postedOn)
 	daysAgo := 0
@@ -946,6 +1089,9 @@ func postedAtFromRelativeText(postedOn string, today time.Time) string {
 			return "" // a number too long to be a day count
 		}
 		daysAgo = days
+		if match[2] == "+" {
+			daysAgo++ // "30+": at least 31 days
+		}
 	}
 
 	midnight := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)

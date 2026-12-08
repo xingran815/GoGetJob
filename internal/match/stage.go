@@ -99,10 +99,12 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //
 // It logs one summary line:
 //
-//	match: detail checked=N fetched=N failed=N waiting=N stuck=N
+//	match: detail checked=N fetched=N dropped=N failed=N waiting=N stuck=N
 //
 //	checked  jobs loaded: 'kept' and still listed
-//	fetched  requests that worked; the job is now 'detailed'
+//	fetched  requests that worked; the job is now 'detailed' (or dropped)
+//	dropped  of the fetched jobs: those whose new employment type or location
+//	         the pre-filter drops; now 'filtered_out' with its reason
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
 //	waiting  no request this run: the cap was used up, or the ATS said slow down
 //	stuck    no request any more: attempts reached maxDetailAttempts
@@ -125,7 +127,7 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 
 	// 2. One request per job.
 	counts, err := fetchDetails(ctx, db, jobsToFetch, cfg, changedAt)
-	log.Printf("match: detail checked=%d fetched=%d failed=%d waiting=%d stuck=%d",
-		len(jobs), counts.fetched, counts.failed, counts.waiting, counts.stuck)
+	log.Printf("match: detail checked=%d fetched=%d dropped=%d failed=%d waiting=%d stuck=%d",
+		len(jobs), counts.fetched, counts.dropped, counts.failed, counts.waiting, counts.stuck)
 	return err
 }
