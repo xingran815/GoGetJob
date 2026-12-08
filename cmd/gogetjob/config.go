@@ -27,8 +27,9 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  fetch_timeout: 8s
 //	  max_body_mb: 20
 //	detail:
-//	  max_per_run: 50
+//	  max_per_run: 500
 //	  request_timeout: 8s
+//	  request_delay: 250ms
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -45,6 +46,7 @@ type fileConfig struct {
 	Detail struct {
 		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
 		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
+		RequestDelay   string `yaml:"request_delay"`   // a Go duration: "250ms"; "0s" = no pause
 	} `yaml:"detail"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -107,6 +109,7 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 //	detail.max_per_run      match.DefaultDetailMaxPerRun
 //	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
 //	                        when that is not set either
+//	detail.request_delay    match.DefaultDetailRequestDelay
 //
 // The caller fills in cfg.Sources.
 func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
@@ -140,6 +143,18 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 	if cfg.RequestTimeout <= 0 {
 		// 0 would expire every request at once.
 		return cfg, fmt.Errorf("config %s: %s: must be greater than 0 for detail requests, got %s", path, timeoutKey, cfg.RequestTimeout)
+	}
+
+	cfg.RequestDelay = match.DefaultDetailRequestDelay
+	if fc.Detail.RequestDelay != "" {
+		d, err := time.ParseDuration(fc.Detail.RequestDelay)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: detail.request_delay: %w", path, err)
+		}
+		if d < 0 {
+			return cfg, fmt.Errorf("config %s: detail.request_delay: must not be negative, got %s", path, d)
+		}
+		cfg.RequestDelay = d
 	}
 	return cfg, nil
 }

@@ -81,6 +81,53 @@ func TestLoadPollConfig_RepoFile(t *testing.T) {
 	}
 }
 
+// Issue #30: by default a run makes at most 500 detail requests, with a
+// pause of 250 ms between two. The config file overrides both.
+func TestLoadDetailConfig_CapAndDelay(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string // "" = no config file
+
+		wantMaxPerRun int
+		wantDelay     time.Duration
+		wantErr       string // "" means no error
+	}{
+		{name: "missing file: 500 requests, 250 ms pause",
+			wantMaxPerRun: 500, wantDelay: 250 * time.Millisecond},
+		{name: "the file's values win", content: "detail:\n  max_per_run: 80\n  request_delay: 1s\n",
+			wantMaxPerRun: 80, wantDelay: time.Second},
+		{name: "delay 0s means no pause, not the default", content: "detail:\n  request_delay: 0s\n",
+			wantMaxPerRun: 500, wantDelay: 0},
+		{name: "negative delay", content: "detail:\n  request_delay: -1s\n", wantErr: "detail.request_delay"},
+		{name: "delay without a unit", content: "detail:\n  request_delay: 250\n", wantErr: "detail.request_delay"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if tt.content != "" {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadDetailConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadDetailConfig: %v", err)
+			}
+			if cfg.MaxPerRun != tt.wantMaxPerRun || cfg.RequestDelay != tt.wantDelay {
+				t.Errorf("MaxPerRun = %d, RequestDelay = %v; want %d, %v",
+					cfg.MaxPerRun, cfg.RequestDelay, tt.wantMaxPerRun, tt.wantDelay)
+			}
+		})
+	}
+}
+
 func TestLoadDetailConfig(t *testing.T) {
 	tests := []struct {
 		name    string

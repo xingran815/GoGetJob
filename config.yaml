@@ -19,12 +19,18 @@ poll:
 detail:
   # Most detail requests in one poll run (one request = one job's
   # description, only for an ATS whose job list has none). Jobs over the
-  # cap wait for the next run. 0 = no requests.
-  # max_per_run: 50
+  # cap wait for the next run. 0 = no requests. The companies, and the
+  # ATSs, take turns, so every one gets its share of the cap.
+  # 500 requests take about 3 min on SmartRecruiters, 10 min on Workday.
+  # max_per_run: 500
 
   # Deadline for one detail request. A Go duration with a unit: 8s.
   # Not set: the same as poll.fetch_timeout.
   # request_timeout: 8s
+
+  # Pause between the answer of one detail request and the next request
+  # (one request at a time). A Go duration: 250ms. 0s = no pause.
+  # request_delay: 250ms
 
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one

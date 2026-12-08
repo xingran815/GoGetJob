@@ -4,7 +4,9 @@ package match
 // You write the stage, then connect it in adapter_test.go.
 //
 // The stage looks at every job in state 'kept' that is still listed
-// (delisted_at IS NULL), in jobs.id order. Rules these tests check:
+// (delisted_at IS NULL), in jobs.id order inside one company (the order
+// across companies and ATSs, the pause, the stop per host and the 24 h
+// retry of issue #30 are in detail_backlog_test.go). Rules these tests check:
 //
 //   - A source without detail support: no request, state 'detailed',
 //     description untouched, state_changed_at = now.
@@ -22,10 +24,10 @@ package match
 //     unchanged ("stuck").
 //   - After a later success: attempts 0, error NULL.
 //   - ErrRateLimited: the row is left exactly as it is, and the stage makes
-//     no more requests to that ATS in this run. Other ATSs go on. The request
-//     counts against the cap.
-//   - At most maxRequests requests per run, in jobs.id order. Jobs that need
-//     no request (no detail support, or fresh) still become 'detailed'.
+//     no more requests to that host in this run (here: one host per ATS).
+//     Other ATSs go on. The request counts against the cap.
+//   - At most maxRequests requests per run. Jobs that need no request (no
+//     detail support, or fresh) still become 'detailed'.
 //   - Jobs in other states, and delisted jobs, cause no request and no change.
 //   - One summary line:
 //     match: detail checked=N fetched=N failed=N waiting=N stuck=N
@@ -56,6 +58,7 @@ var (
 	detailNow      = time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
 	detailNowText  = detailNow.Format(time.RFC3339)
 	detailLaterRun = detailNow.Add(30 * time.Minute)
+	recentFailure  = detailNow.Add(-time.Hour).Format(time.RFC3339) // a stuck job's last failure: its 24 h wait is not over
 )
 
 // ---------------------------------------------------------------------------
@@ -184,6 +187,7 @@ type detailJob struct {
 	detailFetchedAt  *string // jobs.detail_fetched_at
 	delisted         bool
 	attempts         int
+	lastFailedAt     *string // applications.last_failed_at; nil = NULL (never failed, or failed before migration 007)
 	location         string  // jobs.location; "" means 'Remote'
 	offices          *string // jobs.offices, a JSON list; nil = NULL
 	postedAt         *string // jobs.posted_at; nil = NULL
@@ -234,8 +238,8 @@ func addDetailJob(t *testing.T, db *sql.DB, companyID int64, n int, j detailJob)
 		t.Fatal(err)
 	}
 	id, _ := res.LastInsertId()
-	if _, err := db.Exec(`INSERT INTO applications (job_id, state, state_changed_at, attempts) VALUES (?, ?, ?, ?)`,
-		id, j.state, oldTime, j.attempts); err != nil {
+	if _, err := db.Exec(`INSERT INTO applications (job_id, state, state_changed_at, attempts, last_failed_at) VALUES (?, ?, ?, ?, ?)`,
+		id, j.state, oldTime, j.attempts, j.lastFailedAt); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -246,6 +250,7 @@ type detailRow struct {
 	State, StateChangedAt string
 	Attempts              int
 	Error                 sql.NullString
+	LastFailedAt          sql.NullString
 	Description           sql.NullString
 	DetailFetchedAt       sql.NullString
 }
@@ -254,10 +259,10 @@ func getDetailRow(t *testing.T, db *sql.DB, jobID int64) detailRow {
 	t.Helper()
 	var r detailRow
 	err := db.QueryRow(`
-		SELECT a.state, a.state_changed_at, a.attempts, a.error, j.description, j.detail_fetched_at
+		SELECT a.state, a.state_changed_at, a.attempts, a.error, a.last_failed_at, j.description, j.detail_fetched_at
 		FROM applications a JOIN jobs j ON j.id = a.job_id
 		WHERE j.id = ?`, jobID).
-		Scan(&r.State, &r.StateChangedAt, &r.Attempts, &r.Error, &r.Description, &r.DetailFetchedAt)
+		Scan(&r.State, &r.StateChangedAt, &r.Attempts, &r.Error, &r.LastFailedAt, &r.Description, &r.DetailFetchedAt)
 	if err != nil {
 		t.Fatalf("row of job %d: %v", jobID, err)
 	}
@@ -399,7 +404,8 @@ func TestDetail_RequestError(t *testing.T) {
 	storedDescription := sql.NullString{String: "Old text.", Valid: true}
 	// failedRow is the row after one failed request on a job that had attempts = before.
 	failedRow := func(before int) detailRow {
-		return detailRow{State: "kept", StateChangedAt: oldTime, Attempts: before + 1, Description: storedDescription}
+		return detailRow{State: "kept", StateChangedAt: oldTime, Attempts: before + 1,
+			LastFailedAt: sql.NullString{String: detailNowText, Valid: true}, Description: storedDescription}
 	}
 
 	t.Run("a failed request keeps the job kept and saves the error", func(t *testing.T) {
@@ -441,7 +447,7 @@ func TestDetail_RequestError(t *testing.T) {
 	t.Run("after 3 attempts no more requests", func(t *testing.T) {
 		db := newTestDB(t)
 		company := addDetailCompany(t, db, "ashby", "acme")
-		id := addDetailJob(t, db, company, 1, detailJob{description: str("Old text."), attempts: 3})
+		id := addDetailJob(t, db, company, 1, detailJob{description: str("Old text."), attempts: 3, lastFailedAt: str(recentFailure)})
 		fake := newFakeDetailSource(t, "ashby")
 		captureLog(t)
 		before := getDetailRow(t, db, id)
@@ -642,13 +648,14 @@ func TestDetail_SkipsOtherJobs(t *testing.T) {
 // 7. The summary log line
 // ---------------------------------------------------------------------------
 
-// Jobs, in jobs.id order, with cap 3:
+// Jobs, in jobs.id order, with cap 3 (taking turns, the requests go to
+// jobs 1, 5 and 2; then 6, 8 and the stuck job 3 get none):
 //
 //	job 1  ATS "greenhouse" (detail)   never fetched, request works  → fetched
 //	job 2  ATS "greenhouse" (detail)   never fetched, request fails  → failed
-//	job 3  ATS "greenhouse" (detail)   attempts = 3                  → stuck
+//	job 3  ATS "greenhouse" (detail)   attempts = 3, failed 1 h ago  → stuck
 //	job 4  ATS "custom"         no detail support             → detailed, no request
-//	job 5  ATS "lever" (detail)   request is rate limited       → left alone (request 3 of 3)
+//	job 5  ATS "lever" (detail)   request is rate limited       → left alone (request 2 of 3)
 //	job 6  ATS "lever" (detail)   asked to wait: rate limit     → waiting
 //	job 7  ATS "greenhouse" (detail)   detail already fresh          → detailed, no request
 //	job 8  ATS "greenhouse" (detail)   never fetched, cap is used up → waiting
@@ -663,7 +670,7 @@ func TestDetail_SummaryLogLine(t *testing.T) {
 	companyListOnly := addDetailCompany(t, db, "custom", "other")
 	addDetailJob(t, db, companyA, 1, detailJob{})
 	addDetailJob(t, db, companyA, 2, detailJob{})
-	addDetailJob(t, db, companyA, 3, detailJob{attempts: 3})
+	addDetailJob(t, db, companyA, 3, detailJob{attempts: 3, lastFailedAt: str(recentFailure)})
 	addDetailJob(t, db, companyListOnly, 4, detailJob{})
 	addDetailJob(t, db, companyB, 5, detailJob{})
 	addDetailJob(t, db, companyB, 6, detailJob{})
@@ -787,7 +794,8 @@ func TestDetail_EmptyDescriptionIsAFailure(t *testing.T) {
 	}
 	got.Error = sql.NullString{}
 	wantRow(t, "after an empty description", got,
-		detailRow{State: "kept", StateChangedAt: oldTime, Attempts: 1, Description: sql.NullString{String: "Old text.", Valid: true}})
+		detailRow{State: "kept", StateChangedAt: oldTime, Attempts: 1, LastFailedAt: sql.NullString{String: detailNowText, Valid: true},
+			Description: sql.NullString{String: "Old text.", Valid: true}})
 }
 
 // A job that failed before and now needs no request (its detail is fresh)

@@ -85,12 +85,15 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 }
 
 // RunDetail is the detail stage: it makes sure every listed job in state
-// 'kept' has its description, then moves it to 'detailed'. Two passes:
+// 'kept' has its description, then moves it to 'detailed'. First, stuck
+// jobs whose wait is over get new tries (resetStuckJobs). Then two passes:
 //
 //  1. Jobs that need no request (the list had the description, or the
 //     stored detail is still fresh): 'detailed', all in one transaction.
-//  2. Jobs that need a request, lowest jobs.id first, at most
-//     cfg.MaxPerRun requests. See fetchDetails for what each answer does.
+//  2. Jobs that need a request, companies and ATSs taking turns
+//     (orderInTurns), at most cfg.MaxPerRun requests, one at a time with
+//     a pause of cfg.RequestDelay between two. See fetchDetails for what
+//     each answer does.
 //
 // now is the run's clock, written to state_changed_at and
 // detail_fetched_at (UTC RFC 3339). No transaction is open during a
@@ -106,12 +109,22 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //	dropped  of the fetched jobs: those whose new employment type or location
 //	         the pre-filter drops; now 'filtered_out' with its reason
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
-//	waiting  no request this run: the cap was used up, or the ATS said slow down
-//	stuck    no request any more: attempts reached maxDetailAttempts
+//	waiting  no request this run: the cap was used up, or the host said slow down
+//	stuck    no request: attempts reached maxDetailAttempts, and the last
+//	         failure is less than stuckWait ago
 //
-// Not counted: jobs that needed no request, and the one job per ATS whose
+// Not counted: jobs that needed no request, and the one job per host whose
 // request was answered with a rate limit.
 func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time) error {
+	resetJobs, err := resetStuckJobs(ctx, db, now)
+	if err != nil {
+		return err
+	}
+	if resetJobs > 0 {
+		log.Printf("match: detail stuck jobs reset=%d: their last failure is %.0f h old or more; they get %d new tries",
+			resetJobs, stuckWait.Hours(), maxDetailAttempts)
+	}
+
 	// Load first, write after: the rows are closed before the updates start.
 	jobs, err := loadKeptJobs(ctx, db)
 	if err != nil {
@@ -126,7 +139,7 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 	}
 
 	// 2. One request per job.
-	counts, err := fetchDetails(ctx, db, jobsToFetch, cfg, changedAt)
+	counts, err := fetchDetails(ctx, db, orderInTurns(jobsToFetch), cfg, changedAt)
 	log.Printf("match: detail checked=%d fetched=%d dropped=%d failed=%d waiting=%d stuck=%d",
 		len(jobs), counts.fetched, counts.dropped, counts.failed, counts.waiting, counts.stuck)
 	return err

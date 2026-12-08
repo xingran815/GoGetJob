@@ -64,6 +64,18 @@ type SlowSource interface {
 	FetchTimeout() time.Duration
 }
 
+// HostPerBoard is an optional extra of a Source: an ATS that serves each
+// company from its own host (Workday: acme.wd1.myworkdayjobs.com) names
+// that host. After a 429 the detail stage stops only that host for the
+// rest of the run. A Source without it is one host for all its companies
+// (SmartRecruiters: api.smartrecruiters.com), so a 429 stops them all.
+type HostPerBoard interface {
+	// BoardHost returns the host name that serves the board named slug,
+	// in lower case. It looks at the text only and sends no request. ""
+	// means the slug names no host; the stage then uses the ATS's one host.
+	BoardHost(slug string) string
+}
+
 // Source is one ATS's public job board API.
 type Source interface {
 	// Name is the ATS name, the same as companies.ats in the DB (e.g. "greenhouse").
