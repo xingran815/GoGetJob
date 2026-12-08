@@ -92,12 +92,16 @@ Which companies need which client is in the private
      one country) fails every poll; it would need a second filter
      (`searchText`, job family).
    - Whole-board mode (no `location.keep` words) still fails at the cap.
+     So does a board of 2,000 or more jobs whose country facet misses a
+     job: it is read whole, not by sites (#22), and fails until every
+     job has a country again; nothing is delisted.
    - Time: one board has 5 minutes for all its queries, about a second
      per page of 20 jobs. More than roughly 5,000 jobs for one board
      (wanted countries plus remote) runs out of time and fails every
      poll; nothing is delisted. Measured: 2,567 jobs took 160 s.
-   - Place, date and employment type are in the detail answer, not in
-     the list: needs more fields in `source.Detail`.
+   - ~~Place, date and employment type are in the detail answer, not in
+     the list: needs more fields in `source.Detail`.~~ Done (#22): the
+     detail fills them, and the detail stage judges a new place or type.
    - ~~A job first seen after Workday says "Posted 30+ Days Ago" has no
      `posted_at`.~~ Done (#22): "30+" is stored as 31 days back; a stored
      date is replaced only by a repost date (see `upsert`).
