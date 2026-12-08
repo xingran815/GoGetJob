@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-// openDBBefore005 returns a database that has every embedded migration
-// before 005 applied, and recorded in schema_migrations, so a test can put
-// rows into the old schema and then run Migrate for 005. (migrateUpTo in
+// openDBBefore returns a database that has every embedded migration
+// before stop (like "migrations/005") applied, and recorded in schema_migrations, so a test can put
+// rows into the old schema and then run Migrate for the rest. (migrateUpTo in
 // migrate003_test.go only knows 001 and 002.)
-func openDBBefore005(t *testing.T) *sql.DB {
+func openDBBefore(t *testing.T, stop string) *sql.DB {
 	t.Helper()
 	db, err := Open(filepath.Join(t.TempDir(), "old.db"))
 	if err != nil {
@@ -28,7 +28,7 @@ func openDBBefore005(t *testing.T) *sql.DB {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if name >= "migrations/005" {
+		if name >= stop {
 			break
 		}
 		body, err := migrationFiles.ReadFile(name)
@@ -85,7 +85,7 @@ func TestMigrate005_ATSNames(t *testing.T) {
 // company column and id is unchanged, the jobs still join to their company,
 // no foreign key is broken, UNIQUE still works, the indexes are still there.
 func TestMigrate005_ExistingData(t *testing.T) {
-	db := openDBBefore005(t)
+	db := openDBBefore(t, "migrations/005")
 
 	// Non-default values in every column of companies.
 	mustExec(t, db, `INSERT INTO companies
@@ -215,7 +215,7 @@ func TestMigrate005_ExistingData(t *testing.T) {
 // Running Migrate again changes nothing: 005 is recorded and is not applied
 // twice.
 func TestMigrate005_Idempotent(t *testing.T) {
-	db := openDBBefore005(t)
+	db := openDBBefore(t, "migrations/005")
 	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug, active, consecutive_failures)
 		VALUES (4, 'Acme', 'ashby', 'acme', 0, 2)`)
 	if err := Migrate(db); err != nil {
