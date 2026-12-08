@@ -202,6 +202,9 @@ func (p *Personio) fetchFeed(ctx context.Context, feedURL string) (*personioFeed
 	}
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch jobs: %w", err)
@@ -210,7 +213,7 @@ func (p *Personio) fetchFeed(ctx context.Context, feedURL string) (*personioFeed
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
+		return nil, fmt.Errorf("%s: status %d (%s): %w", req.URL.Host, statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("%s: status %d: %w", req.URL.Host, statusCode, ErrNotFound)
 	case http.StatusOK:

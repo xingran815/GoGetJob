@@ -23,7 +23,8 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 // fileConfig is the layout of the YAML config file, e.g.
 //
 //	poll:
-//	  workers: 3
+//	  workers_per_ats: 2
+//	  request_delay: 1s
 //	  fetch_timeout: 8s
 //	  max_body_mb: 20
 //	detail:
@@ -33,15 +34,17 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
-//	  pages_per_poll: 50
+//	  pages_per_poll: 200
 //	  page_delay: 1s
 //
 // Every key is optional.
 type fileConfig struct {
 	Poll struct {
-		Workers      int    `yaml:"workers"`
-		FetchTimeout string `yaml:"fetch_timeout"` // a Go duration: "8s", "1m30s"
-		MaxBodyMB    int64  `yaml:"max_body_mb"`   // 1 MB = 1<<20 bytes
+		Workers       yaml.Node `yaml:"workers"`         // replaced by workers_per_ats; a Node, so even "workers:" with no value is seen
+		WorkersPerATS int       `yaml:"workers_per_ats"` // 0 = the default (2)
+		RequestDelay  string    `yaml:"request_delay"`   // a Go duration: "1s"; "0s" = no pause
+		FetchTimeout  string    `yaml:"fetch_timeout"`   // a Go duration: "8s", "1m30s"
+		MaxBodyMB     int64     `yaml:"max_body_mb"`     // 1 MB = 1<<20 bytes
 	} `yaml:"poll"`
 	Detail struct {
 		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
@@ -82,14 +85,37 @@ func readFileConfig(path string) (fileConfig, error) {
 // loadPollConfig reads the poll settings from the YAML file at path, and
 // the response size cap for the ATS clients (maxBodyBytes).
 // A missing file or a missing key leaves that field at zero, so its
-// default is used (poller.New, source.DefaultMaxBodyBytes).
+// default is used (poller.New, source.DefaultMaxBodyBytes); only
+// request_delay gets its default here (poller.DefaultRequestDelay),
+// because 0 means no pause. The old key poll.workers is an error.
 func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err error) {
 	fc, err := readFileConfig(path)
 	if err != nil {
 		return cfg, 0, err
 	}
 
-	cfg.Workers = fc.Poll.Workers
+	if !fc.Poll.Workers.IsZero() {
+		return cfg, 0, fmt.Errorf("config %s: poll.workers (companies at the same time, all ATSs together) is replaced by "+
+			"poll.workers_per_ats (companies of one ATS at the same time, default %d): remove the key, or set the new one",
+			path, poller.DefaultWorkersPerATS)
+	}
+	if fc.Poll.WorkersPerATS < 0 {
+		return cfg, 0, fmt.Errorf("config %s: poll.workers_per_ats: must not be negative, got %d", path, fc.Poll.WorkersPerATS)
+	}
+	cfg.WorkersPerATS = fc.Poll.WorkersPerATS
+
+	cfg.RequestDelay = poller.DefaultRequestDelay
+	if fc.Poll.RequestDelay != "" {
+		d, err := time.ParseDuration(fc.Poll.RequestDelay)
+		if err != nil {
+			return cfg, 0, fmt.Errorf("config %s: poll.request_delay: %w", path, err)
+		}
+		if d < 0 {
+			return cfg, 0, fmt.Errorf("config %s: poll.request_delay: must not be negative, got %s", path, d)
+		}
+		cfg.RequestDelay = d
+	}
+
 	if fc.Poll.FetchTimeout != "" {
 		d, err := time.ParseDuration(fc.Poll.FetchTimeout)
 		if err != nil {

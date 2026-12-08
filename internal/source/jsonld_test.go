@@ -405,7 +405,7 @@ func TestJSONLDName(t *testing.T) {
 }
 
 func TestJSONLDFetchTimeout(t *testing.T) {
-	// A board of 50 pages with a 1 s pause needs more than the poll's
+	// A board of 200 pages with a 1 s pause needs more than the poll's
 	// normal fetch timeout, so the client names its own deadline.
 	if got := NewJSONLD(nil, 0, JSONLDConfig{}).FetchTimeout(); got != 5*time.Minute {
 		t.Errorf("FetchTimeout() = %v, want 5m", got)
@@ -416,8 +416,8 @@ func TestJSONLDDefaults(t *testing.T) {
 	if DefaultJSONLDRefreshAfter != 24*time.Hour {
 		t.Errorf("DefaultJSONLDRefreshAfter = %v, want 24h", DefaultJSONLDRefreshAfter)
 	}
-	if DefaultJSONLDPagesPerFetch != 50 {
-		t.Errorf("DefaultJSONLDPagesPerFetch = %d, want 50", DefaultJSONLDPagesPerFetch)
+	if DefaultJSONLDPagesPerFetch != 200 {
+		t.Errorf("DefaultJSONLDPagesPerFetch = %d, want 200", DefaultJSONLDPagesPerFetch)
 	}
 	if DefaultJSONLDPageDelay != time.Second {
 		t.Errorf("DefaultJSONLDPageDelay = %v, want 1s", DefaultJSONLDPageDelay)
@@ -965,14 +965,14 @@ func TestJSONLDFetch_ListErrors(t *testing.T) {
 }
 
 func TestJSONLDFetch_5000JobURLsIsAllowed(t *testing.T) {
-	// 5000 is the limit, not above it: the fetch reads the first 50 pages
+	// 5000 is the limit, not above it: the fetch reads the first 200 pages
 	// and says how far it is, instead of refusing the list.
 	s := newJLSite(t)
 	urls := make([]string, 5000)
 	for i := range urls {
 		p := fmt.Sprintf("/jobs/%d", i)
 		urls[i] = s.url(p)
-		if i < 60 {
+		if i < 210 {
 			s.handle(p, jlHTML(jlJobPage(jlPosting("Job "+p))))
 		}
 	}
@@ -981,8 +981,8 @@ func TestJSONLDFetch_5000JobURLsIsAllowed(t *testing.T) {
 
 	jobs, err := j.Fetch(context.Background(), s.url("/list"))
 	jlMustFail(t, jobs, err)
-	if !strings.Contains(err.Error(), "50 of 5000 job pages") {
-		t.Errorf("err = %q, want it to contain %q", err, "50 of 5000 job pages")
+	if !strings.Contains(err.Error(), "200 of 5000 job pages") {
+		t.Errorf("err = %q, want it to contain %q", err, "200 of 5000 job pages")
 	}
 }
 
@@ -1088,9 +1088,9 @@ func TestJSONLDFetch_BudgetNeverAHalfBoard(t *testing.T) {
 	jlWantRequests(t, s, "/sitemap.xml")
 }
 
-func TestJSONLDFetch_DefaultBudgetIs50(t *testing.T) {
+func TestJSONLDFetch_DefaultBudgetIs200(t *testing.T) {
 	s := newJLSite(t)
-	paths := make([]string, 51)
+	paths := make([]string, 201)
 	for i := range paths {
 		paths[i] = fmt.Sprintf("/jobs/%d", i)
 	}
@@ -1099,11 +1099,11 @@ func TestJSONLDFetch_DefaultBudgetIs50(t *testing.T) {
 
 	jobs, err := j.Fetch(context.Background(), s.url("/sitemap.xml"))
 	jlMustFail(t, jobs, err)
-	if !strings.Contains(err.Error(), "50 of 51 job pages") {
-		t.Errorf("err = %q, want it to contain %q", err, "50 of 51 job pages")
+	if !strings.Contains(err.Error(), "200 of 201 job pages") {
+		t.Errorf("err = %q, want it to contain %q", err, "200 of 201 job pages")
 	}
-	if n := s.hits(); n != 51 {
-		t.Errorf("requests = %d, want 51 (list + 50 pages)", n)
+	if n := s.hits(); n != 201 {
+		t.Errorf("requests = %d, want 201 (list + 200 pages)", n)
 	}
 }
 

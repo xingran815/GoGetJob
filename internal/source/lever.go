@@ -128,6 +128,9 @@ func (l *Lever) fetchFrom(ctx context.Context, baseURL, slug string) ([]Job, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return nil, fmt.Errorf("lever %s: %w", slug, err)
+	}
 	resp, err := l.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("lever %s: fetch jobs: %w", slug, err)
@@ -136,7 +139,7 @@ func (l *Lever) fetchFrom(ctx context.Context, baseURL, slug string) ([]Job, err
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("lever %s: status %d: %w", slug, statusCode, ErrRateLimited)
+		return nil, fmt.Errorf("lever %s: %s: status %d (%s): %w", slug, req.URL.Host, statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("lever %s: %s: status %d: %w", slug, req.URL.Host, statusCode, ErrNotFound)
 	case http.StatusOK:

@@ -92,6 +92,9 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	}
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return nil, fmt.Errorf("ashby %s: %w", slug, err)
+	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ashby %s: fetch jobs: %w", slug, err)
@@ -100,7 +103,7 @@ func (a *Ashby) Fetch(ctx context.Context, slug string) ([]Job, error) {
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return nil, fmt.Errorf("ashby %s: status %d: %w", slug, statusCode, ErrRateLimited)
+		return nil, fmt.Errorf("ashby %s: status %d (%s): %w", slug, statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound:
 		return nil, fmt.Errorf("ashby %s: status %d: %w", slug, statusCode, ErrNotFound)
 	case http.StatusOK:

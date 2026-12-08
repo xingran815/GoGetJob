@@ -37,9 +37,14 @@ import (
 // maxSmartRecruitersPages stops the page loop even if the API keeps
 // answering with new items. At 100 jobs per page it is far above any board.
 // The real limit is lower: the pages are read one after another inside the
-// poller's fetch deadline (8 s by default, about 0.3 s per page), so a board
-// above roughly 2,500 jobs fails every poll until that deadline is raised.
+// fetch deadline (smartRecruitersFetchTimeout), about 1.3 s per page with
+// the poll's 1 s pause, so a board above roughly 9,000 jobs fails every
+// poll until that deadline is raised.
 const maxSmartRecruitersPages = 1000
+
+// smartRecruitersFetchTimeout is the deadline for one Fetch: every list
+// page after the first waits the poll's pause (poll.request_delay) first.
+const smartRecruitersFetchTimeout = 2 * time.Minute
 
 // smartRecruitersLabel is the {id, label} pair that the API uses for
 // department, function, type of employment, experience level and industry.
@@ -157,6 +162,7 @@ type SmartRecruiters struct {
 // compile-time interface checks
 var _ Source = (*SmartRecruiters)(nil)
 var _ DetailFetcher = (*SmartRecruiters)(nil)
+var _ SlowSource = (*SmartRecruiters)(nil)
 
 // NewSmartRecruiters returns a SmartRecruiters client. A nil httpClient gets
 // one with a 10 second timeout; maxBodyBytes <= 0 means DefaultMaxBodyBytes.
@@ -180,6 +186,13 @@ func NewSmartRecruiters(httpClient *http.Client, maxBodyBytes int64) *SmartRecru
 // Name returns "smartrecruiters", the companies.ats value for this source.
 func (s *SmartRecruiters) Name() string {
 	return "smartrecruiters"
+}
+
+// FetchTimeout is the deadline for fetching one board: longer than the
+// poll's default, because a board is read 100 jobs at a time, with a pause
+// before each page.
+func (s *SmartRecruiters) FetchTimeout() time.Duration {
+	return smartRecruitersFetchTimeout
 }
 
 // Fetch returns all published jobs on the given SmartRecruiters board, with
@@ -308,6 +321,9 @@ func (s *SmartRecruiters) getJSON(ctx context.Context, requestURL string, result
 	}
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return err
+	}
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
@@ -316,7 +332,7 @@ func (s *SmartRecruiters) getJSON(ctx context.Context, requestURL string, result
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
+		return fmt.Errorf("status %d (%s): %w", statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound:
 		return fmt.Errorf("status %d: %w", statusCode, ErrNotFound)
 	case http.StatusOK:
@@ -346,6 +362,9 @@ func (s *SmartRecruiters) checkBoardExists(ctx context.Context, slug string) err
 		return http.ErrUseLastResponse
 	}
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return err
+	}
 	resp, err := clientWithoutRedirects.Do(req)
 	if err != nil {
 		return fmt.Errorf("check careers page: %w", err)
@@ -358,7 +377,7 @@ func (s *SmartRecruiters) checkBoardExists(ctx context.Context, slug string) err
 	case statusCode == http.StatusOK:
 		return nil
 	case statusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("careers page: status %d: %w", statusCode, ErrRateLimited)
+		return fmt.Errorf("careers page: status %d (%s): %w", statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case statusCode == http.StatusNotFound:
 		return fmt.Errorf("empty list and careers page: status %d: %w", statusCode, ErrNotFound)
 	case isRedirect:

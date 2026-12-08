@@ -3,13 +3,24 @@
 # Use another file with: gogetjob -config path/to/file.yaml poll
 
 poll:
-  # How many companies are fetched at the same time.
-  # workers: 3
+  # How many companies of one ATS are fetched at the same time. Each ATS
+  # has its own workers, so a slow ATS does not hold up another one.
+  # JSON-LD counts per site (the host of the list URL), not as one ATS.
+  # (Replaces "workers", which was for all ATSs together.) 0 = the default.
+  # workers_per_ats: 2
+
+  # Each worker's pause before every request it sends, except its first:
+  # between two list pages, before a second host or feed, and between two
+  # companies (that pause is not part of the fetch deadline). A Go
+  # duration: 1s. 0s = no pause. Keep it well below fetch_timeout: the
+  # pauses inside one company's fetch count against its deadline.
+  # request_delay: 1s
 
   # Deadline for one company's fetch. A Go duration with a unit:
   # 500ms, 8s, 1m30s. Keep it below the HTTP client's 10s timeout.
-  # Workday is not bound by it: a board is read 20 jobs per request, so
-  # that client has its own deadline of 5 minutes per board.
+  # Workday, SmartRecruiters, Lever and JSON-LD are not bound by it: a
+  # board needs many requests (or one slow answer), so these clients have
+  # their own deadline per board (10 minutes, 2 minutes, 30 s, 5 minutes).
   # fetch_timeout: 8s
 
   # Largest ATS response read per fetch, in MB. A bigger response fails
@@ -46,8 +57,11 @@ jsonld:
   # jobs delisted). A Go duration: 24h.
   # refresh_after: 24h
 
-  # Most job page requests for one board in one poll run.
-  # pages_per_poll: 50
+  # Most job page requests for one board in one poll run. 200 pages take
+  # 4 to 5 minutes; when the 5 minute deadline comes first, the loop stops
+  # and the next poll goes on.
+  # pages_per_poll: 200
 
-  # Pause between two job page requests to the same site. A Go duration: 1s.
+  # Pause between two job page requests of one worker. A Go duration: 1s.
+  # poll.request_delay applies too: the longer of the two is used.
   # page_delay: 1s

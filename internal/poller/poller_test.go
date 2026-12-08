@@ -6,9 +6,10 @@ package poller
 // internals are yours, and you may rename things, just update the tests):
 //
 //	type Config struct {
-//		Workers      int              // max companies fetched at the same time
-//		FetchTimeout time.Duration    // deadline for one company's Fetch
-//		Now          func() time.Time // clock; tests pass a fixed time
+//		WorkersPerATS int              // max companies of one ATS fetched at the same time
+//		FetchTimeout  time.Duration    // deadline for one company's Fetch
+//		RequestDelay  time.Duration    // a worker's pause before each request but its first; 0 = none
+//		Now           func() time.Time // clock; tests pass a fixed time
 //	}
 //
 //	func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller
@@ -161,7 +162,7 @@ func addCompany(t *testing.T, db *sql.DB, slug, ats string, active bool) int64 {
 // run does one poll run at the given time and fails the test if Run errors.
 func run(t *testing.T, db *sql.DB, src source.Source, now time.Time) {
 	t.Helper()
-	if err := runCfg(db, src, Config{Workers: 4, FetchTimeout: time.Second, Now: func() time.Time { return now }}); err != nil {
+	if err := runCfg(db, src, Config{WorkersPerATS: 4, FetchTimeout: time.Second, Now: func() time.Time { return now }}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 }
@@ -777,8 +778,8 @@ func TestRun_SkipsInactiveCompanies(t *testing.T) {
 // 5. Worker pool: bounded concurrency + per-company timeout
 // ---------------------------------------------------------------------------
 
-// With Workers = 3 and 10 slow companies, at most 3 fetches run at once,
-// and more than 1 (so it really is concurrent).
+// With WorkersPerATS = 3 and 10 slow companies of one ATS, at most 3
+// fetches run at once, and more than 1 (so it really is concurrent).
 func TestRun_BoundedConcurrency(t *testing.T) {
 	db := newTestDB(t)
 	src := newFakeSource()
@@ -789,7 +790,7 @@ func TestRun_BoundedConcurrency(t *testing.T) {
 		src.set(slug, job("1", "A"))
 	}
 
-	cfg := Config{Workers: 3, FetchTimeout: time.Second, Now: func() time.Time { return t1 }}
+	cfg := Config{WorkersPerATS: 3, FetchTimeout: time.Second, Now: func() time.Time { return t1 }}
 	if err := runCfg(db, src, cfg); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -817,7 +818,7 @@ func TestRun_PerCompanyTimeout(t *testing.T) {
 	src.block["slow"] = true
 	src.set("fast", job("1", "A"))
 
-	cfg := Config{Workers: 2, FetchTimeout: 50 * time.Millisecond, Now: func() time.Time { return t1 }}
+	cfg := Config{WorkersPerATS: 2, FetchTimeout: 50 * time.Millisecond, Now: func() time.Time { return t1 }}
 	start := time.Now()
 	if err := runCfg(db, src, cfg); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -902,7 +903,7 @@ func TestRun_SlowSourceGetsItsOwnDeadline(t *testing.T) {
 	db := newTestDB(t)
 	plain := &probeSource{}
 	slow := slowProbeSource{probeSource: &probeSource{}, timeout: 5 * time.Minute}
-	cfg := Config{Workers: 2, FetchTimeout: 8 * time.Second, Now: func() time.Time { return t1 }}
+	cfg := Config{WorkersPerATS: 2, FetchTimeout: 8 * time.Second, Now: func() time.Time { return t1 }}
 	runTwoSources(t, db, plain, slow, cfg)
 
 	if !slow.hasLimit || slow.remaining < 4*time.Minute+50*time.Second || slow.remaining > 5*time.Minute {
@@ -917,7 +918,7 @@ func TestRun_SlowSourceDeadlineHoldsWhenConfigTimeoutIsTiny(t *testing.T) {
 	db := newTestDB(t)
 	plain := &probeSource{}
 	slow := slowProbeSource{probeSource: &probeSource{work: 100 * time.Millisecond}, timeout: 5 * time.Minute}
-	cfg := Config{Workers: 2, FetchTimeout: 20 * time.Millisecond, Now: func() time.Time { return t1 }}
+	cfg := Config{WorkersPerATS: 2, FetchTimeout: 20 * time.Millisecond, Now: func() time.Time { return t1 }}
 	plain.waitForCtx = true
 	plainID, slowID := runTwoSources(t, db, plain, slow, cfg)
 

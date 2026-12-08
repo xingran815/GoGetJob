@@ -359,8 +359,8 @@ func TestWorkday_NameAndTimeout(t *testing.T) {
 	if got := client.Name(); got != "workday" {
 		t.Errorf("Name() = %q, want %q", got, "workday")
 	}
-	if got := client.FetchTimeout(); got != 5*time.Minute {
-		t.Errorf("FetchTimeout() = %v, want 5m (a board needs many requests)", got)
+	if got := client.FetchTimeout(); got != 10*time.Minute {
+		t.Errorf("FetchTimeout() = %v, want 10m (a board needs many requests, each after the poll's pause)", got)
 	}
 }
 

@@ -147,7 +147,7 @@ func addCompany(t *testing.T, db *sql.DB, slug string) int64 {
 // newTestPoller returns a Poller that fetches every company from fake.
 func newTestPoller(db *sql.DB, fake *fakeSource) *poller.Poller {
 	return poller.New(db, map[string]source.Source{fakeATS: fake},
-		poller.Config{Workers: 2, FetchTimeout: time.Second})
+		poller.Config{WorkersPerATS: 2, FetchTimeout: time.Second})
 }
 
 // testDetailConfig is the detail stage's config for a test run: the same
@@ -448,7 +448,7 @@ func TestRunPoll_FailedPrefilterStillRunsTheDetailStage(t *testing.T) {
 	// The clock is 30 minutes later, so the kept job does not look changed
 	// (see TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists).
 	laterPoller := poller.New(db, map[string]source.Source{fakeATS: fake}, poller.Config{
-		Workers: 2, FetchTimeout: time.Second,
+		WorkersPerATS: 2, FetchTimeout: time.Second,
 		Now: func() time.Time { return time.Now().Add(30 * time.Minute) },
 	})
 	err := runPoll(context.Background(), db, laterPoller, writeWordLists(t, wordLists), testDetailConfig(fake))
@@ -492,7 +492,7 @@ func TestRunPoll_KeptJobsBecomeDetailed_EvenWithoutWordLists(t *testing.T) {
 	// this run" from content_changed_at == now, and two polls in the same
 	// second would look like a change.
 	laterPoller := poller.New(db, map[string]source.Source{fakeATS: fake}, poller.Config{
-		Workers: 2, FetchTimeout: time.Second,
+		WorkersPerATS: 2, FetchTimeout: time.Second,
 		Now: func() time.Time { return time.Now().Add(30 * time.Minute) },
 	})
 	if err := runPoll(context.Background(), db, laterPoller, missingPath, testDetailConfig(fake)); err != nil {
@@ -552,7 +552,7 @@ location:
 	detailCfg.Sources = sources
 	captureLog(t)
 
-	poll := poller.New(db, sources, poller.Config{Workers: 2, FetchTimeout: time.Second})
+	poll := poller.New(db, sources, poller.Config{WorkersPerATS: 2, FetchTimeout: time.Second})
 	if err := runPoll(context.Background(), db, poll, writeWordLists(t, detailWordLists), detailCfg); err != nil {
 		t.Fatalf("runPoll: %v", err)
 	}

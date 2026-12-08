@@ -60,9 +60,9 @@ import (
 //     longer deadline (FetchTimeout).
 
 const (
-	workdayPageSize     = 20              // the API's maximum; more answers 400
-	workdayTotalCap     = 2000            // the API never reports a higher total: the list is cut off there
-	workdayFetchTimeout = 5 * time.Minute // deadline for one board: about 250 pages of a second each, over all its queries
+	workdayPageSize     = 20               // the API's maximum; more answers 400
+	workdayTotalCap     = 2000             // the API never reports a higher total: the list is cut off there
+	workdayFetchTimeout = 10 * time.Minute // deadline for one board: about 300 pages of 1.9 s each (answer + the poll's pause), over all its queries
 )
 
 // workdayBoard is a parsed slug: one careers site of one company.
@@ -437,6 +437,9 @@ func (w *Workday) requestJSON(ctx context.Context, method, requestURL string, re
 		req.Header.Set("Content-Type", "application/json")
 	}
 
+	if err := WaitBeforeRequest(ctx); err != nil {
+		return err
+	}
 	resp, err := w.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
@@ -445,7 +448,7 @@ func (w *Workday) requestJSON(ctx context.Context, method, requestURL string, re
 
 	switch statusCode := resp.StatusCode; statusCode {
 	case http.StatusTooManyRequests:
-		return fmt.Errorf("status %d: %w", statusCode, ErrRateLimited)
+		return fmt.Errorf("status %d (%s): %w", statusCode, retryAfterText(resp.Header), ErrRateLimited)
 	case http.StatusNotFound, http.StatusUnprocessableEntity:
 		return fmt.Errorf("status %d: %w", statusCode, ErrNotFound)
 	case http.StatusOK:

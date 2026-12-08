@@ -46,19 +46,19 @@ import (
 type JSONLDConfig struct {
 	CacheDir      string        // folder of the page cache; "" = Fetch fails with an error that says so
 	RefreshAfter  time.Duration // an entry older than this is read again; default 24h
-	PagesPerFetch int           // most job page requests in one Fetch; default 50
+	PagesPerFetch int           // most job page requests in one Fetch; default 200
 	PageDelay     time.Duration // pause between two job page requests; default 1s
 }
 
 // Defaults of JSONLDConfig.
 const (
 	DefaultJSONLDRefreshAfter  = 24 * time.Hour
-	DefaultJSONLDPagesPerFetch = 50
+	DefaultJSONLDPagesPerFetch = 200
 	DefaultJSONLDPageDelay     = time.Second
 )
 
 const (
-	jsonLDFetchTimeout      = 5 * time.Minute // deadline for one board: 50 pages, a second apart
+	jsonLDFetchTimeout      = 5 * time.Minute // deadline for one board: 200 pages, a second apart, take 4 to 5 minutes
 	jsonLDMaxJobURLs        = 5000            // a longer list is more likely a wrong slug than a board
 	jsonLDMaxListedURLs     = 50000           // most <loc>s of the list and its child sitemaps together, before the filter
 	jsonLDMaxChildSitemaps  = 20              // most child sitemaps of one sitemap index
@@ -83,6 +83,7 @@ type JSONLD struct {
 var _ Source = (*JSONLD)(nil)
 var _ SlowSource = (*JSONLD)(nil)
 var _ SlugChecker = (*JSONLD)(nil)
+var _ PoolNamer = (*JSONLD)(nil)
 
 // NewJSONLD returns a JSON-LD client. A nil httpClient gets one with a
 // 10 second timeout (for one request); maxBodyBytes <= 0 means
@@ -123,6 +124,23 @@ func (j *JSONLD) Name() string {
 // poll's default, because job pages are read one after another.
 func (j *JSONLD) FetchTimeout() time.Duration {
 	return jsonLDFetchTimeout
+}
+
+// PoolName names the worker pool of the board named slug: one per site
+// (the host name of the list URL, in lower case, without port or a
+// trailing dot), so two sites never wait for each other and two boards on
+// one site share that site's workers.
+//
+//	https://Jobs.Example.com:443/sitemap.xml#/job/  →  "jsonld jobs.example.com"
+//
+// A slug that does not parse gets the pool "jsonld"; its Fetch fails.
+func (j *JSONLD) PoolName(slug string) string {
+	board, err := parseJSONLDSlug(slug)
+	if err != nil {
+		return j.Name()
+	}
+	hostName := strings.TrimSuffix(board.listURL.Hostname(), ".")
+	return j.Name() + " " + string(asciiLower([]byte(hostName)))
 }
 
 // CheckSlug reports whether slug is an https URL with an ASCII host, with
@@ -241,6 +259,10 @@ func (j *JSONLD) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if readCount < len(jobURLs) {
 		return nil, pages.notFinishedError(slug, readCount, len(jobURLs))
 	}
+	if pages.rateLimitedBy != nil {
+		// No error reaches the poller, so the 429 (and its Retry-After) is logged here.
+		log.Printf("jsonld %s: refresh stopped by %v; the old entries are kept", slug, pages.rateLimitedBy)
+	}
 	return cache.jobs(jobURLs), nil
 }
 
@@ -320,10 +342,10 @@ func (j *JSONLD) clientOnBoardHost(board jsonLDBoard) *http.Client {
 
 // jobPagesRead is how the page loop of one fetch went.
 type jobPagesRead struct {
-	rateLimited  bool   // a page answered 429; the loop stopped there
-	firstFailure string // "<url>: <reason>" of the first page read that failed; "" = none
-	stoppedBy    error  // the context ended (the poller's deadline, a cancel); the loop stopped there
-	outOfTime    bool   // one more page would not fit before the deadline; the loop stopped there
+	rateLimitedBy error  // "<url>: status 429 (Retry-After ...)" of the page that stopped the loop; nil = none
+	firstFailure  string // "<url>: <reason>" of the first page read that failed (not a 429); "" = none
+	stoppedBy     error  // the context ended (the poller's deadline, a cancel); the loop stopped there
+	outOfTime     bool   // one more page would not fit before the deadline; the loop stopped there
 }
 
 // notFinishedError says how far the board is, why the loop stopped, and
@@ -345,8 +367,8 @@ func (pages jobPagesRead) notFinishedError(slug string, readCount, listedCount i
 	switch {
 	case pages.stoppedBy != nil:
 		return fmt.Errorf("%s: %w", message, pages.stoppedBy)
-	case pages.rateLimited:
-		return fmt.Errorf("%s: %w", message, ErrRateLimited)
+	case pages.rateLimitedBy != nil:
+		return fmt.Errorf("%s; stopped by %w", message, pages.rateLimitedBy)
 	default:
 		return errors.New(message)
 	}
@@ -374,7 +396,7 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 			pages.stoppedBy = err
 			return pages
 		}
-		if reason != nil && pages.firstFailure == "" {
+		if reason != nil && pages.firstFailure == "" && result != jobPageRateLimited {
 			pages.firstFailure = pageURL + ": " + reason.Error()
 		}
 		switch result {
@@ -383,7 +405,7 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 		case jobPageHasNoJob:
 			cache.setNoJob(pageURL, j.now())
 		case jobPageRateLimited:
-			pages.rateLimited = true
+			pages.rateLimitedBy = fmt.Errorf("%s: %w", pageURL, reason)
 			return pages
 		case jobPageFailed:
 			// A page read before keeps its old entry and read time, so it
@@ -395,20 +417,27 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 	return pages
 }
 
-// waitForPage pauses before page number i of the loop: pageDelay, but no
-// pause before the first page. Instead it says why the loop must stop:
+// waitForPage pauses before page number i of the loop. Before the first
+// page it is the poll's pause after the list request (the worker's pacer;
+// none without one). Before every later page it is pageDelay, or the poll's
+// pause when that is longer. Instead it says why the loop must stop:
 // outOfTime when the pause and a request that takes the client's whole
 // Timeout would not fit before the deadline (a page cut off by the
 // deadline is not trusted, so it would be wasted), or err when ctx ended.
 func (j *JSONLD) waitForPage(ctx context.Context, httpClient *http.Client, i int) (outOfTime bool, err error) {
-	pause := j.pageDelay
-	if i == 0 {
-		pause = 0
+	pacer := requestPacerFrom(ctx)
+	pause := pacer.duePause()
+	if i > 0 {
+		pause = max(pause, j.pageDelay)
 	}
 	if !hasTimeLeft(ctx, pause+httpClient.Timeout) {
 		return true, nil
 	}
-	return false, sleepContext(ctx, pause)
+	if err := sleepContext(ctx, pause); err != nil {
+		return false, err
+	}
+	pacer.markRequestSent() // the pause above was at least the pacer's
+	return false, nil
 }
 
 // hasTimeLeft reports whether needed fits before the deadline of ctx. A
@@ -462,6 +491,9 @@ const (
 // reason says why the read failed or was rate limited; nil otherwise.
 func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageURL string) (result jobPageResult, job Job, reason error) {
 	statusCode, body, _, err := j.get(ctx, httpClient, pageURL)
+	if errors.Is(err, ErrRateLimited) {
+		return jobPageRateLimited, Job{}, err
+	}
 	if err != nil {
 		return jobPageFailed, Job{}, err
 	}
@@ -470,8 +502,6 @@ func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageU
 		// continue
 	case http.StatusNotFound, http.StatusGone:
 		return jobPageHasNoJob, Job{}, nil
-	case http.StatusTooManyRequests:
-		return jobPageRateLimited, Job{}, fmt.Errorf("status %d", statusCode)
 	default:
 		return jobPageFailed, Job{}, fmt.Errorf("unexpected status %d", statusCode)
 	}
@@ -498,7 +528,8 @@ func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageU
 // get requests requestURL. It returns the status, the body only for a 200
 // answer, and the URL that answered: after redirects (which stay on the
 // board's host), it is not requestURL. A body above maxBodyBytes, or
-// shorter than its Content-Length, is an error.
+// shorter than its Content-Length, is an error. So is a 429: it wraps
+// ErrRateLimited and names the Retry-After header.
 func (j *JSONLD) get(ctx context.Context, httpClient *http.Client, requestURL string) (statusCode int, body []byte, reachedURL *url.URL, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
@@ -519,6 +550,9 @@ func (j *JSONLD) get(ctx context.Context, httpClient *http.Client, requestURL st
 	}
 	defer resp.Body.Close()
 	reachedURL = resp.Request.URL
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return resp.StatusCode, nil, reachedURL, fmt.Errorf("status %d (%s): %w", resp.StatusCode, retryAfterText(resp.Header), ErrRateLimited)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, nil, reachedURL, nil
 	}
