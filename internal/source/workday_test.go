@@ -1518,6 +1518,26 @@ func TestWorkday_CountryFacetMustCoverTheWholeBoard(t *testing.T) {
 	}
 }
 
+// A country facet that misses one job is not swapped for the site facet:
+// site names may lack the wanted country ("Munich (MDC)"), and every job
+// there would be delisted until the country facet covers again. The board
+// is read whole.
+func TestWorkday_CountryFacetNotCoveringReadsWholeBoardNotSites(t *testing.T) {
+	countries := wdFacetWithCount("Country", 33, "Japan", "Brazil", "Peru") // 99 of 100 jobs
+	sites := wdFacetWithCount("locations", 25, wdSites...)                  // 100 of 100 jobs
+	ids := wdIDs("ALL", 100)
+	client, log := newTestWorkday(t, wdWholeBoard(ids, wdFacets(countries, sites)), "peru")
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if err != nil || !slices.Equal(wdJobIDs(jobs), ids) {
+		t.Fatalf("Fetch = %d jobs, %v; want all 100 jobs of the board", len(jobs), err)
+	}
+	for index := range log.count() {
+		if got := log.appliedFacetsText(t, index); got != "{}" {
+			t.Errorf("request %d appliedFacets = %s, want {}: no site filter", index, got)
+		}
+	}
+}
+
 func TestWorkday_HalfCountryNamesMakeACountryFacet(t *testing.T) {
 	fiveCountries := []string{"Japan", "Brazil", "Canada", "Kenya", "Peru"}
 	fivePlaces := []string{"Example City", "Sample Town", "Test Village", "Demo Springs", "Fake Falls"}

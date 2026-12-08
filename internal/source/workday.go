@@ -538,43 +538,45 @@ func (w *Workday) readWholeBoard(ctx context.Context, board workdayBoard, slug s
 }
 
 // findWantedCountries picks, from the facets of the unfiltered first page,
-// the countries whose name contains a location.keep word. It tries the
-// country facet first, then the site facet:
+// the countries whose name contains a location.keep word. The site facet
+// is used only on a board without a country facet:
 //
-//	country facet that covers the board → the wanted countries
-//	else site facet that covers the board → the wanted sites
-//	else                                  → found is false
+//	country facet that covers the board      → the wanted countries
+//	country facet that does not cover it     → found is false
+//	no country facet, site facet that covers → the wanted sites
+//	else                                     → found is false
 //
 // A facet "covers" the board when its counts add up to at least the
-// board's total: every job has a country and a site. A facet that only
+// board's total: every job has a country or a site. A facet that only
 // looks like one (two offices in city states) does not, and "none of its
-// values is wanted" would then delist the whole company.
+// values is wanted" would then delist the whole company. Found is false
+// means the board is read whole.
+//
+// A country facet that misses a job is not swapped for the site facet:
+// site names may lack the country ("Munich (MDC)"), and every job there
+// would be delisted until the country facet covers again.
 //
 // It logs one line per board, so a wanted country that the board spells
 // another way can be seen among the "other" names.
 func (w *Workday) findWantedCountries(slug string, unfilteredFirstPage *checkedWorkdayListPage) (wanted workdayWantedCountries, found bool, err error) {
+	kind := "country"
+	facet, isFound := findCountryFacet(unfilteredFirstPage.Facets)
+	if !isFound {
+		kind = "site"
+		facet, isFound = findSiteFacet(unfilteredFirstPage.Facets)
+	}
+	if !isFound {
+		return workdayWantedCountries{}, false, nil
+	}
+
 	total := unfilteredFirstPage.Total
-	candidates := []struct {
-		kind string
-		find func([]workdayFacet) (workdayFacet, bool)
-	}{
-		{"country", findCountryFacet},
-		{"site", findSiteFacet},
+	if covered := jobsInAllValues(facet); covered < total {
+		log.Printf("workday: %s facet not used board=%s facet=%s: its values cover only %d of %d jobs",
+			kind, slug, facet.FacetParameter, covered, total)
+		return workdayWantedCountries{}, false, nil
 	}
-	for _, candidate := range candidates {
-		facet, isFound := candidate.find(unfilteredFirstPage.Facets)
-		if !isFound {
-			continue
-		}
-		if covered := jobsInAllValues(facet); covered < total {
-			log.Printf("workday: %s facet not used board=%s facet=%s: its values cover only %d of %d jobs",
-				candidate.kind, slug, facet.FacetParameter, covered, total)
-			continue
-		}
-		wanted, err := w.pickWantedValues(slug, candidate.kind, facet)
-		return wanted, err == nil, err
-	}
-	return workdayWantedCountries{}, false, nil
+	wanted, err = w.pickWantedValues(slug, kind, facet)
+	return wanted, err == nil, err
 }
 
 // pickWantedValues returns the values of facet whose name contains a
