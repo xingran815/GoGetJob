@@ -47,6 +47,11 @@ Agreed rule for now (simple): a 429 (`source.ErrRateLimited`) is logged, sets
 A company stuck behind rate limits shows up as an old `last_success_at`
 (e.g. older than ~2h → flag it in the UI / alert, Phase 3).
 
+Detail stage (#30): a 429 stops only the host it came from, for the rest of
+the run (Workday: that tenant; SmartRecruiters: all its companies). One
+request at a time, `detail.request_delay` between two. Log line:
+`match: detail rate limited ats=… host=… job=…`.
+
 No 429 seen yet. **When one shows up, investigate before changing code:**
 
 - Which ATS, how many companies in the same run, at what time?
@@ -181,10 +186,10 @@ so a German title passes the title lists unseen.
 ## Smaller items
 
 - **Stuck detail jobs** (#9): after 3 failed detail requests a job stays
-  `kept` and is only tried again when its title or location changes. An
-  ATS that fails for three polls in a row (not a rate limit) leaves its
-  jobs stuck; the sign is `stuck=N` in the `match: detail` log line.
-  Decide: reset `attempts` after a cool-down, or let the refresh (#10) do it.
+  `kept`. ~~It is only tried again when its title or location changes.
+  Decide: reset `attempts` after a cool-down, or let the refresh (#10) do
+  it.~~ Done (#30): a stuck job waits 24 h after its last failure
+  (`applications.last_failed_at`), then gets 3 new tries.
 
 - **`company check`**: a new command that asks each added company's board
   whether its slug is correct (one request per company; "not found" = wrong

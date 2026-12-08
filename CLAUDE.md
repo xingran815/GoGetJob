@@ -90,6 +90,10 @@ git config core.hooksPath .githooks
 - Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
   A failed fetch never delists anything. So `Source.Fetch` must return
   `(nil, err)` on any failure and `(empty, nil)` for an empty board.
+- Detail requests (#30): one at a time, a 250 ms pause between two, at most
+  500 per run; companies and ATSs take turns. A 429 stops only its host for
+  the run (`source.HostPerBoard`). A job with 3 failed requests gets 3 new
+  tries 24 h after its last failure.
 - LLM: plain API calls (Anthropic Go SDK,
   `github.com/anthropics/anthropic-sdk-go`), no LangChain/LangGraph. Scoring =
   per-category scores with quoted JD evidence, structured JSON output,

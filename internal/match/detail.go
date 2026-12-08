@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,19 +16,29 @@ import (
 )
 
 // DefaultDetailMaxPerRun is the cap of detail requests in one run, used
-// when the config file does not set detail.max_per_run.
-const DefaultDetailMaxPerRun = 50
+// when the config file does not set detail.max_per_run. 500 requests take
+// 3 to 10 minutes: inside the 30 minutes between two polls.
+const DefaultDetailMaxPerRun = 500
+
+// DefaultDetailRequestDelay is the pause between two detail requests, used
+// when the config file does not set detail.request_delay.
+const DefaultDetailRequestDelay = 250 * time.Millisecond
 
 // maxDetailAttempts is how many failed requests a job gets. After that the
-// stage leaves it 'kept' and counts it as stuck, until its content changes
-// (the upsert then sets attempts back to 0).
+// stage leaves it 'kept' and counts it as stuck for stuckWait, or until its
+// content changes (the upsert then sets attempts back to 0).
 const maxDetailAttempts = 3
+
+// stuckWait is how long a stuck job waits after its last failure. Then
+// resetStuckJobs gives it maxDetailAttempts new tries.
+const stuckWait = 24 * time.Hour
 
 // DetailConfig is what the detail stage needs for one run.
 type DetailConfig struct {
 	Sources        map[string]source.Source // keyed by companies.ats, e.g. "greenhouse"
 	MaxPerRun      int                      // most detail requests in one run; 0 = none
 	RequestTimeout time.Duration            // deadline of one detail request; must be > 0
+	RequestDelay   time.Duration            // pause between the answer of one request and the next request; 0 = none
 	// The pre-filter's rules for what a detail may bring new (see
 	// decideAfterDetail). Empty = drop nothing, as without prefilter.yaml.
 	EmploymentTypeDrop []string      // as PrefilterConfig.EmploymentTypeDrop, e.g. "Intern"
@@ -37,6 +49,7 @@ type DetailConfig struct {
 // to decide about a request and to make it.
 type keptJob struct {
 	ID               int64  // jobs.id
+	CompanyID        int64  // companies.id: its companies take turns (orderInTurns)
 	ATS              string // companies.ats: the key into DetailConfig.Sources
 	Slug             string // companies.ats_slug: the board name
 	SourceJobID      string // the job's id inside the ATS
@@ -57,6 +70,35 @@ type detailCounts struct {
 	stuck   int
 }
 
+// resetStuckJobs gives every stuck 'kept' job whose last failure is at
+// least stuckWait old maxDetailAttempts new tries: attempts = 0. A job
+// stuck before migration 007 has no last_failed_at and is reset at once.
+// error and last_failed_at stay: they still describe the last failure.
+// A delisted job is left alone, as in loadKeptJobs.
+//
+//	attempts 3, last failure 23 h ago → stays stuck
+//	attempts 3, last failure 24 h ago → attempts 0: up to 3 more requests
+func resetStuckJobs(ctx context.Context, db *sql.DB, now time.Time) (resetJobs int64, err error) {
+	// Both times are UTC RFC 3339 text, so they compare correctly as strings.
+	failedBefore := now.Add(-stuckWait).UTC().Format(time.RFC3339)
+	result, err := db.ExecContext(ctx, `
+		UPDATE applications
+		SET attempts = 0
+		WHERE state = ?
+		  AND attempts >= ?
+		  AND (last_failed_at IS NULL OR last_failed_at <= ?)
+		  AND job_id IN (SELECT id FROM jobs WHERE delisted_at IS NULL)`,
+		stateKept, maxDetailAttempts, failedBefore)
+	if err != nil {
+		return 0, fmt.Errorf("detail: reset stuck jobs: %w", err)
+	}
+	resetJobs, err = result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("detail: reset stuck jobs: %w", err)
+	}
+	return resetJobs, nil
+}
+
 // loadKeptJobs returns every listed job waiting in state 'kept', in id order.
 // A delisted job (delisted_at set) is left alone: nobody can apply to it.
 func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
@@ -64,7 +106,7 @@ func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
 	// A NULL content_changed_at (no row has one today) is read as "" too,
 	// and so are a NULL location and employment_type (missing data).
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, c.ats, c.ats_slug, j.source_job_id, j.url, COALESCE(j.location, ''),
+		SELECT j.id, c.id, c.ats, c.ats_slug, j.source_job_id, j.url, COALESCE(j.location, ''),
 		       COALESCE(j.employment_type, ''), a.attempts, COALESCE(j.content_changed_at, ''), COALESCE(j.detail_fetched_at, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
@@ -80,7 +122,7 @@ func loadKeptJobs(ctx context.Context, db *sql.DB) ([]keptJob, error) {
 	var jobs []keptJob
 	for rows.Next() {
 		var job keptJob
-		if err := rows.Scan(&job.ID, &job.ATS, &job.Slug, &job.SourceJobID, &job.URL, &job.Location,
+		if err := rows.Scan(&job.ID, &job.CompanyID, &job.ATS, &job.Slug, &job.SourceJobID, &job.URL, &job.Location,
 			&job.EmploymentType, &job.Attempts, &job.ContentChangedAt, &job.DetailFetchedAt); err != nil {
 			return nil, fmt.Errorf("detail: load kept jobs: scan: %w", err)
 		}
@@ -139,7 +181,7 @@ func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt str
 		// "AND state = stateKept": never overwrite a state set since the load.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE applications
-			SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+			SET state = ?, state_changed_at = ?, attempts = 0, error = NULL, last_failed_at = NULL
 			WHERE job_id = ? AND state = ?`,
 			stateDetailed, changedAt, job.ID, stateKept); err != nil {
 			return fmt.Errorf("detail: mark job %d detailed: %w", job.ID, err)
@@ -151,26 +193,89 @@ func markDetailed(ctx context.Context, db *sql.DB, jobs []keptJob, changedAt str
 	return nil
 }
 
+// orderInTurns puts the jobs in the order their requests go out: inside
+// each ATS its companies take turns, then the ATSs take turns. Inside one
+// company the jobs stay in id order. ATSs go by name, companies by id, so
+// a run can be repeated. A backlog of one board no longer makes every
+// other board wait, and a cap smaller than the backlog is shared.
+//
+//	in (id order)   A1 A2 A3 A4 B1 B2 (ATS 1)   X1 X2 X3 Y1 (ATS 2)
+//	1. companies    A1 B1 A2 B2 A3 A4           X1 Y1 X2 X3
+//	2. ATSs         A1 X1 B1 Y1 A2 X2 B2 X3 A3 A4
+//
+// A stuck job gets no request, so it takes no turn: it goes last, only to
+// be counted. Else it would push its company's other jobs past the cap.
+func orderInTurns(jobs []keptJob) []keptJob {
+	jobsByCompany := map[string]map[int64][]keptJob{} // ATS → companies.id → its jobs, in id order
+	var stuckJobs []keptJob
+	for _, job := range jobs {
+		if job.Attempts >= maxDetailAttempts {
+			stuckJobs = append(stuckJobs, job)
+			continue
+		}
+		if jobsByCompany[job.ATS] == nil {
+			jobsByCompany[job.ATS] = map[int64][]keptJob{}
+		}
+		jobsByCompany[job.ATS][job.CompanyID] = append(jobsByCompany[job.ATS][job.CompanyID], job)
+	}
+
+	var queuePerATS [][]keptJob
+	for _, ats := range slices.Sorted(maps.Keys(jobsByCompany)) {
+		companies := jobsByCompany[ats]
+		var queuePerCompany [][]keptJob
+		for _, companyID := range slices.Sorted(maps.Keys(companies)) {
+			queuePerCompany = append(queuePerCompany, companies[companyID])
+		}
+		queuePerATS = append(queuePerATS, takeTurns(queuePerCompany)) // 1.
+	}
+	return append(takeTurns(queuePerATS), stuckJobs...) // 2.
+}
+
+// takeTurns merges the queues by taking one job from each in turn. An
+// empty queue drops out; the others go on.
+//
+//	[A1 A2 A3] [B1] [C1 C2] → A1 B1 C1 A2 C2 A3
+func takeTurns(queues [][]keptJob) []keptJob {
+	var merged []keptJob
+	for turn := 0; ; turn++ {
+		tookOne := false
+		for _, queue := range queues {
+			if turn < len(queue) {
+				merged = append(merged, queue[turn])
+				tookOne = true
+			}
+		}
+		if !tookOne {
+			return merged
+		}
+	}
+}
+
 // fetchDetails asks for the detail of each job, in the order given. For
 // one job, the first line that fits wins:
 //
 //	attempts >= maxDetailAttempts → no request, counted stuck
-//	its ATS said slow down        → no request, counted waiting
+//	its host said slow down       → no request, counted waiting
 //	the cap is used up            → no request, counted waiting
 //	request works                 → description saved, 'detailed', counted fetched
 //	  … and its new type or places drop it → 'filtered_out' with reason, also counted dropped
-//	request: ErrRateLimited       → row unchanged; no more requests to that ATS
+//	request: ErrRateLimited       → row unchanged; no more requests to that host
 //	request: any other error      → stays 'kept', attempts + 1, error saved, counted failed
 //	request works, but the job is no longer 'kept' → nothing saved, in no counter
 //
 // Every request sent lowers the cap, also a rate-limited one. The loop
-// never stops early at cap 0, so every job gets its line. The one job
-// whose request was rate limited is in no counter: it was asked, so it is
-// not waiting, and the ATS refused, so it is neither fetched nor failed.
+// never stops early at cap 0, so every job gets its line. A job whose
+// request was rate limited (one per host) is in no counter: it was asked,
+// so it is not waiting, and the host refused, so it is neither fetched nor
+// failed.
+//
+// Between two requests it pauses cfg.RequestDelay: not before the first
+// one, and not for a job that gets no request.
 func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
 	var counts detailCounts
 	requestsLeft := cfg.MaxPerRun
-	rateLimitedATS := map[string]bool{} // ATS names that said slow down in this run
+	rateLimitedHosts := map[string]bool{} // hosts that said slow down in this run (see requestHost)
+	hasSentRequest := false
 
 	for _, job := range jobs {
 		// A cancelled run is not the jobs' fault: stop before blaming them.
@@ -181,11 +286,18 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 			counts.stuck++
 			continue
 		}
-		if rateLimitedATS[job.ATS] || requestsLeft <= 0 {
+		host := requestHost(cfg.Sources, job)
+		if rateLimitedHosts[host] || requestsLeft <= 0 {
 			counts.waiting++
 			continue
 		}
 
+		if hasSentRequest {
+			if err := pause(ctx, cfg.RequestDelay); err != nil {
+				return counts, fmt.Errorf("detail: stopped: %w", err)
+			}
+		}
+		hasSentRequest = true
 		fetcher, _ := detailFetcherFor(cfg.Sources, job.ATS) // ok: checked in splitByNeedsRequest
 		requestsLeft--
 		detail, err := fetchOneDetail(ctx, fetcher, job, cfg.RequestTimeout)
@@ -193,12 +305,12 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 		// The special error first: errors.Is also sees it inside a wrapped error.
 		switch {
 		case errors.Is(err, source.ErrRateLimited):
-			rateLimitedATS[job.ATS] = true
-			log.Printf("match: detail rate limited ats=%s job=%d: no more requests to this ATS in this run", job.ATS, job.ID)
+			rateLimitedHosts[host] = true
+			log.Printf("match: detail rate limited ats=%s host=%s job=%d: no more requests to this host in this run", job.ATS, host, job.ID)
 		case err != nil && ctx.Err() != nil:
 			return counts, fmt.Errorf("detail: stopped: %w", ctx.Err())
 		case err != nil:
-			if err := saveDetailFailure(ctx, db, job.ID, err); err != nil {
+			if err := saveDetailFailure(ctx, db, job.ID, err, changedAt); err != nil {
 				return counts, err
 			}
 			counts.failed++
@@ -223,6 +335,36 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 		}
 	}
 	return counts, nil
+}
+
+// requestHost names the host a detail request of job goes to: what a 429
+// stops. A source with a host per board (source.HostPerBoard) names it;
+// any other source is one host for the whole ATS, named by the ATS.
+//
+//	workday, slug "acme/wd1/AcmeCareers" → "acme.wd1.myworkdayjobs.com"
+//	smartrecruiters, any slug            → "smartrecruiters"
+//
+// An ATS name has no dot, so it never equals a real host name.
+func requestHost(sources map[string]source.Source, job keptJob) string {
+	if perBoard, ok := sources[job.ATS].(source.HostPerBoard); ok {
+		if host := perBoard.BoardHost(job.Slug); host != "" {
+			return host
+		}
+	}
+	return job.ATS
+}
+
+// pause waits d, or less when ctx ends first; then it returns ctx's error.
+func pause(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // fetchOneDetail makes one detail request with its own deadline. It is a
@@ -301,7 +443,7 @@ func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Deta
 	// "employment_type: …" for 'filtered_out', as RunPrefilter writes it.
 	result, err := tx.ExecContext(ctx, `
 		UPDATE applications
-		SET state = ?, reason = ?, state_changed_at = ?, attempts = 0, error = NULL
+		SET state = ?, reason = ?, state_changed_at = ?, attempts = 0, error = NULL, last_failed_at = NULL
 		WHERE job_id = ? AND state = ?`,
 		newState, nullIfEmpty(reason), changedAt, job.ID, stateKept)
 	if err != nil {
@@ -355,14 +497,15 @@ func saveDetail(ctx context.Context, db *sql.DB, job keptJob, detail source.Deta
 	return true, nil
 }
 
-// saveDetailFailure records one failed request on the job's row. The job
-// stays 'kept' and state_changed_at stays: nothing about its state changed.
-func saveDetailFailure(ctx context.Context, db *sql.DB, jobID int64, requestErr error) error {
+// saveDetailFailure records one failed request on the job's row; failedAt
+// (UTC RFC 3339) starts the wait of a stuck job. The job stays 'kept' and
+// state_changed_at stays: nothing about its state changed.
+func saveDetailFailure(ctx context.Context, db *sql.DB, jobID int64, requestErr error, failedAt string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications
-		SET attempts = attempts + 1, error = ?
+		SET attempts = attempts + 1, error = ?, last_failed_at = ?
 		WHERE job_id = ? AND state = ?`,
-		requestErr.Error(), jobID, stateKept)
+		requestErr.Error(), failedAt, jobID, stateKept)
 	if err != nil {
 		return fmt.Errorf("detail: save failure of job %d: %w", jobID, err)
 	}

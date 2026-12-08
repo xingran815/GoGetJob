@@ -416,6 +416,31 @@ func TestWorkday_GoodSlugCharactersAreAccepted(t *testing.T) {
 	}
 }
 
+// BoardHost is the host a request goes to, so the detail stage stops only
+// that host after a 429 (issue #30).
+func TestWorkday_BoardHost(t *testing.T) {
+	client, log := newTestWorkday(t, wdServe(wdPage(0, nil, "")))
+	if _, err := client.Fetch(context.Background(), wdSlug); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if seen := log.all(); len(seen) != 1 || seen[0].host != client.BoardHost(wdSlug) {
+		t.Errorf("request went to %+v, want host BoardHost(%q) = %q", seen, wdSlug, client.BoardHost(wdSlug))
+	}
+
+	for _, c := range []struct {
+		name, slug, want string
+	}{
+		{"two sites of one tenant share a host", "acme/wd1/AcmeInternal", "acme.wd1.myworkdayjobs.com"},
+		{"host names ignore case", "Acme/wd1/AcmeCareers", "acme.wd1.myworkdayjobs.com"},
+		{"another data center is another host", "acme/wd5/AcmeCareers", "acme.wd5.myworkdayjobs.com"},
+		{"a bad slug names no host", "acme/wd1", ""},
+	} {
+		if got := client.BoardHost(c.slug); got != c.want {
+			t.Errorf("%s: BoardHost(%q) = %q, want %q", c.name, c.slug, got, c.want)
+		}
+	}
+}
+
 func TestWorkday_ListRequestShape(t *testing.T) {
 	client, log := newTestWorkday(t, wdServe(wdPage(0, nil, "")))
 	if _, err := client.Fetch(context.Background(), wdSlug); err != nil {

@@ -171,6 +171,7 @@ type Workday struct {
 var _ Source = (*Workday)(nil)
 var _ DetailFetcher = (*Workday)(nil)
 var _ SlowSource = (*Workday)(nil)
+var _ HostPerBoard = (*Workday)(nil)
 
 // NewWorkday returns a Workday client. A nil httpClient gets one with a
 // 10 second timeout (for one request); maxBodyBytes <= 0 means
@@ -204,6 +205,19 @@ func (w *Workday) Name() string {
 // poll's default, because a board is read 20 jobs at a time.
 func (w *Workday) FetchTimeout() time.Duration {
 	return workdayFetchTimeout
+}
+
+// BoardHost returns the host that serves the board named slug, in lower
+// case (host names ignore case). Two sites of one tenant share a host:
+//
+//	"Acme/wd1/AcmeCareers", "acme/wd1/AcmeInternal" → "acme.wd1.myworkdayjobs.com"
+//	"not-a-slug"                                     → ""
+func (w *Workday) BoardHost(slug string) string {
+	board, err := parseWorkdaySlug(slug)
+	if err != nil {
+		return "" // its requests fail before they are sent
+	}
+	return strings.ToLower(strings.TrimPrefix(board.hostURL(), "https://"))
 }
 
 // CheckSlug reports whether slug has the three parts "tenant/wdN/site",
