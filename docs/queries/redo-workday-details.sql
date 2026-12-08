@@ -7,6 +7,12 @@
 -- Needs a migrated DB (004_detail_stage.sql); on an older one it stops at
 -- the first error and changes nothing.
 --
+-- Backlog: the detail stage takes kept jobs oldest first (ORDER BY id), at
+-- most detail.max_per_run (default 50) per poll. So about 500 reset jobs
+-- make new jobs of every ATS with a detail wait about 10 polls (~5 hours
+-- at one poll per 30 min) for their detail. Run it when that delay is ok,
+-- or raise max_per_run for a few polls.
+--
 --   go run ./cmd/gogetjob migrate     # the VM: poll.sh migrates before every poll
 --   sqlite3 data/gogetjob.db < docs/queries/redo-workday-details.sql
 
