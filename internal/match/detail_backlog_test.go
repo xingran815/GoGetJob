@@ -381,6 +381,65 @@ func (f workdayHostsFake) BoardHost(slug string) string {
 	return source.NewWorkday(nil, 0, nil).BoardHost(slug)
 }
 
+// timedWorkdayHosts is timedSource with the hosts of the real Workday
+// client, for the pause tests.
+type timedWorkdayHosts struct {
+	*timedSource
+}
+
+func (s timedWorkdayHosts) BoardHost(slug string) string {
+	return source.NewWorkday(nil, 0, nil).BoardHost(slug)
+}
+
+// Two Workday sites of one tenant are two companies on one host: the
+// turns alternate them, yet every request goes to acme.wd1, so each one
+// waits SameCompanyDelay.
+func TestDetail_SameWorkdayHostPausesLonger(t *testing.T) {
+	const sameCompanyDelay = 100 * time.Millisecond
+	db := newTestDB(t)
+	careers := addDetailCompany(t, db, "workday", "acme/wd1/AcmeCareers")
+	internal := addDetailCompany(t, db, "workday", "acme/wd1/AcmeInternal")
+	addDetailJob(t, db, careers, 1, detailJob{})
+	addDetailJob(t, db, internal, 2, detailJob{})
+	timed := timedWorkdayHosts{&timedSource{fakeWithDetail: fakeWithDetail{newFakeDetailSource(t, "workday")}}}
+	captureLog(t)
+
+	runDetailWith(t, context.Background(), db, DetailConfig{Sources: map[string]source.Source{"workday": timed},
+		MaxPerRun: 10, RequestTimeout: testDetailTimeout, RequestDelay: 0, SameCompanyDelay: sameCompanyDelay})
+
+	if len(timed.startedAt) != 2 {
+		t.Fatalf("%d requests, want 2", len(timed.startedAt))
+	}
+	if gap := timed.startedAt[1].Sub(timed.answeredAt[0]); gap < sameCompanyDelay {
+		t.Errorf("AcmeCareers → AcmeInternal (same host): next request %v after the answer, want at least %v", gap, sameCompanyDelay)
+	}
+}
+
+// Workday sites of two tenants are two hosts: taking turns, they never
+// wait SameCompanyDelay (one hour would stop the run at the deadline).
+func TestDetail_NoSameCompanyPauseBetweenWorkdayHosts(t *testing.T) {
+	db := newTestDB(t)
+	acme := addDetailCompany(t, db, "workday", "acme/wd1/AcmeCareers")
+	example := addDetailCompany(t, db, "workday", "example/wd5/ExampleJobs")
+	addDetailJob(t, db, acme, 1, detailJob{})
+	addDetailJob(t, db, example, 2, detailJob{})
+	addDetailJob(t, db, acme, 3, detailJob{})
+	fake := newFakeDetailSource(t, "workday")
+	captureLog(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := RunDetail(ctx, db, DetailConfig{Sources: map[string]source.Source{"workday": workdayHostsFake{fakeWithDetail{fake}}},
+		MaxPerRun: 10, RequestTimeout: testDetailTimeout, RequestDelay: 0, SameCompanyDelay: time.Hour}, detailNow)
+
+	if err != nil {
+		t.Fatalf("detail stage: %v\nwant a clean run: acme.wd1 and example.wd5 alternate", err)
+	}
+	if n := fake.requestCount(); n != 3 {
+		t.Errorf("%d requests, want 3", n)
+	}
+}
+
 // Companies take turns, so the requests go: acme 1 (429), example 3,
 // acme 2 (waits), example 4.
 func TestDetail_RateLimitStopsOneWorkdayHost(t *testing.T) {

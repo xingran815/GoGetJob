@@ -27,8 +27,9 @@ const DefaultDetailMaxPerRun = 500
 const DefaultDetailRequestDelay = 250 * time.Millisecond
 
 // DefaultDetailSameCompanyDelay is the pause before a detail request when
-// the request before went to the same company (issue #35), used when the
-// config file does not set detail.same_company_delay.
+// the request before went to the same company, or to the same host of a
+// source with a host per board (issue #35), used when the config file does
+// not set detail.same_company_delay.
 const DefaultDetailSameCompanyDelay = 2 * time.Second
 
 // maxDetailAttempts is how many failed requests a job gets. After that the
@@ -47,7 +48,8 @@ type DetailConfig struct {
 	RequestTimeout time.Duration            // deadline of one detail request; must be > 0
 	RequestDelay   time.Duration            // pause between the answer of one request and the next request; 0 = none
 	// SameCompanyDelay is the pause instead of RequestDelay when the
-	// request before went to the same company; the longer one wins.
+	// request before went to the same company, or to the same host of a
+	// source with a host per board; the longer one wins.
 	SameCompanyDelay time.Duration
 	// The pre-filter's rules for what a detail may bring new (see
 	// decideAfterDetail). Empty = drop nothing, as without prefilter.yaml.
@@ -283,13 +285,17 @@ func takeTurns(queues [][]keptJob) []keptJob {
 // one, and not for a job that gets no request. When the request before
 // went to the same company, it pauses cfg.SameCompanyDelay if that is
 // longer: after the turns (orderInTurns), only a company with jobs left
-// over the others has requests in a row.
+// over the others has requests in a row. The same goes for the same host
+// of a source with a host per board: two Workday sites of one tenant are
+// two companies on one host. An ATS-wide host (requestHost gives the ATS
+// name) is shared by all its companies, so there only the company counts.
 func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
 	var counts detailCounts
 	requestsLeft := cfg.MaxPerRun
 	rateLimitedHosts := map[string]bool{} // hosts that said slow down in this run (see requestHost)
 	hasSentRequest := false
 	var lastRequestCompanyID int64 // the company of the last request sent
+	var lastRequestHost string     // and its host (see requestHost)
 
 	for _, job := range jobs {
 		// A cancelled run is not the jobs' fault: stop before blaming them.
@@ -308,7 +314,9 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 
 		if hasSentRequest {
 			delay := cfg.RequestDelay
-			if job.CompanyID == lastRequestCompanyID {
+			isSameCompany := job.CompanyID == lastRequestCompanyID
+			isSameOwnHost := host != job.ATS && host == lastRequestHost
+			if isSameCompany || isSameOwnHost {
 				delay = max(delay, cfg.SameCompanyDelay)
 			}
 			if err := pause(ctx, delay); err != nil {
@@ -317,6 +325,7 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 		}
 		hasSentRequest = true
 		lastRequestCompanyID = job.CompanyID
+		lastRequestHost = host
 		fetcher, _ := detailFetcherFor(cfg.Sources, job.ATS) // ok: checked in splitByNeedsRequest
 		requestsLeft--
 		detail, err := fetchOneDetail(ctx, fetcher, job, cfg.RequestTimeout)

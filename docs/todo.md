@@ -80,7 +80,7 @@ Possible fixes, depending on what we find:
 
 The numbers in #29 and #30 are first guesses, chosen without a single 429:
 1 s pause and 2 workers per ATS for the lists, 250 ms pause and one loop for
-the details (2 s between two requests to the same company since #35). Adjust
+the details (2 s between two requests to the same company or Workday host since #35). Adjust
 them per ATS once there is data:
 
 - **Too fast** (a 429 shows up): use the logged `Retry-After` value and the
