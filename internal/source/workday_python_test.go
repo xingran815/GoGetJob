@@ -10,9 +10,10 @@ package source
 //	body limit            a body over the limit is still an error
 //
 // Tests that need curl_cffi look for a Python that has it: the one in
-// GOGETJOB_TEST_WORKDAY_PYTHON, else python3. Without one they skip
-// locally and fail in CI (CI=true). Tests with a fake "python" (a shell
-// script) need no curl_cffi.
+// GOGETJOB_TEST_WORKDAY_PYTHON, else python3. Without one they skip,
+// unless GOGETJOB_TEST_WORKDAY_PYTHON is set: then they fail. CI's worker
+// step sets it, so a missing curl_cffi fails CI. Tests with a fake
+// "python" (a shell script) need no curl_cffi.
 //
 // With GOGETJOB_TEST_WORKDAY_PYTHON set, all other Workday tests send
 // their requests through the worker too (see newWorkdayWith):
@@ -40,7 +41,7 @@ const wdPythonEnv = "GOGETJOB_TEST_WORKDAY_PYTHON"
 
 // wdTestPython returns a Python with curl_cffi: the one in
 // GOGETJOB_TEST_WORKDAY_PYTHON, else python3. Without one the test is
-// skipped, or fails in CI or when GOGETJOB_TEST_WORKDAY_PYTHON is set.
+// skipped, or fails when GOGETJOB_TEST_WORKDAY_PYTHON is set.
 func wdTestPython(t *testing.T) string {
 	t.Helper()
 	python := os.Getenv(wdPythonEnv)
@@ -51,7 +52,7 @@ func wdTestPython(t *testing.T) string {
 	if err == nil {
 		return python
 	}
-	if os.Getenv("CI") == "true" || os.Getenv(wdPythonEnv) != "" {
+	if os.Getenv(wdPythonEnv) != "" {
 		t.Fatalf("no Python with curl_cffi: %v", err)
 	}
 	t.Skipf("no Python with curl_cffi (%v): pip install -r requirements.txt, or set %s", err, wdPythonEnv)

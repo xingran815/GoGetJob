@@ -3,13 +3,12 @@
 # Each step runs in a throwaway container with the repo at /work. test_setup has network: it downloads the
 # Go modules and installs staticcheck. test and lint then run offline on a read-only snapshot of it.
 #   test = build and test, as in CI (.github/workflows/ci.yml). The image has no curl_cffi, so the Python worker
-#          tests (#35) skip here; `env -u CI` makes sure they skip, not fail. CI installs requirements.txt and
-#          runs them.
+#          tests (#35) skip here. CI installs requirements.txt and runs them.
 #   lint = the three checks of the pre-commit hook (.githooks/pre-commit); staticcheck reads staticcheck.conf
 # The image must be at least the `go` line of go.mod: a PR that raises it needs this file raised first.
 test_image: golang:1.26-trixie
 test_setup: go mod download && go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
-test: go build ./... && env -u CI go test ./...
+test: go build ./... && go test ./...
 lint: f=$(gofmt -l .); [ -z "$f" ] || printf "would reformat %s\n" $f; go vet ./...; v=$?; staticcheck ./...; s=$?; [ -z "$f" ] && [ $v -eq 0 ] && [ $s -eq 0 ]
 test_network: false
 test_timeout_min: 10

@@ -26,8 +26,8 @@ jobs:
         with:
           python-version: "3.13"
 
-      # The Workday client's Python worker (#35) needs curl_cffi. With
-      # CI=true, its tests fail instead of skipping when it is missing.
+      # The Workday client's Python worker (#35) needs curl_cffi. The
+      # worker step below fails when it is missing (the Test step skips).
       - name: Install Python requirements
         run: pip install -r requirements.txt
 
@@ -37,9 +37,11 @@ jobs:
       - name: Test
         run: go test ./...
 
-      # The Workday fixture tests again, through the Python worker. Only
-      # these: the whole Workday suite takes minutes (one Python per request).
+      # The worker's own tests, and the Workday fixture tests again through
+      # the Python worker. Only these: the whole Workday suite takes minutes
+      # (one Python per request). GOGETJOB_TEST_WORKDAY_PYTHON makes a
+      # missing curl_cffi fail here instead of skip.
       - name: Test Workday fixtures through the Python worker
         run: >-
           GOGETJOB_TEST_WORKDAY_PYTHON=python3 go test -count=1 ./internal/source
-          -run 'TestWorkday_(MapsListItemsToJobs|ReadsRecordedPage|FindsCountryFacet|FindsTopLevelCountryFacet|RecordedPageWithTotal2000|CountryFacetIsRecognised|Detail)|TestWorkdaySite_'
+          -run 'TestWorkdayWorker|TestCheckWorkdayPython|TestWorkday_(MapsListItemsToJobs|ReadsRecordedPage|FindsCountryFacet|FindsTopLevelCountryFacet|RecordedPageWithTotal2000|CountryFacetIsRecognised|Detail)|TestWorkdaySite_'
