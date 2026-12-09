@@ -271,6 +271,25 @@ func TestWorkdayWorker_StdoutOverLimitIsAnError(t *testing.T) {
 	}
 }
 
+// Only http and https reach the worker: curl would also open file:// and
+// other schemes, for example after a redirect.
+func TestWorkdayWorker_OnlyHTTPAndHTTPS(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	python := fakePython(t, `touch `+started+`; exit 1`)
+
+	req, err := http.NewRequest(http.MethodGet, "file:///etc/hosts", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := newPythonTransport(python, 0).RoundTrip(req)
+	if resp != nil || err == nil || !strings.Contains(err.Error(), "scheme") {
+		t.Errorf("RoundTrip = %v, %v; want nil and a scheme error", resp, err)
+	}
+	if _, statErr := os.Stat(started); statErr == nil {
+		t.Error("the worker was started for a file:// URL")
+	}
+}
+
 // A cancelled context stops a worker that hangs.
 func TestWorkdayWorker_CancelStopsTheWorker(t *testing.T) {
 	python := fakePython(t, `exec sleep 30`)

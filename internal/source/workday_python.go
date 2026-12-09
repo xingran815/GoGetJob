@@ -106,6 +106,14 @@ type workerAnswer struct {
 // a crash, an exit code other than 0, output that is not the expected
 // JSON, a cancelled context) is an error, never a half answer.
 func (transport *pythonTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Like Go's own transport: curl would also open file:// and others.
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		if req.Body != nil {
+			req.Body.Close() // a RoundTripper must close the body, even on error
+		}
+		return nil, fmt.Errorf("workday worker: unsupported URL scheme %q", req.URL.Scheme)
+	}
+
 	input, err := transport.workerInput(req)
 	if err != nil {
 		return nil, err
