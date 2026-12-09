@@ -223,6 +223,41 @@ func TestDetail_SameCompanyPausesLonger(t *testing.T) {
 	}
 }
 
+// Only a request sent counts as "the request before". The turns give
+// acme 1, globex 2 (429), acme 3, globex 4 (no request: its host is
+// stopped), acme 5. The last request before acme 5 went to acme, so that
+// gap is the long one, though the job just before it in the list is
+// globex's.
+func TestDetail_SameCompanyPauseCountsOnlyRequestsSent(t *testing.T) {
+	const sameCompanyDelay = 100 * time.Millisecond
+	db := newTestDB(t)
+	acme := addDetailCompany(t, db, "ashby", "acme")
+	globex := addDetailCompany(t, db, "lever", "globex") // another ATS: another host
+	addDetailJob(t, db, acme, 1, detailJob{})
+	addDetailJob(t, db, globex, 2, detailJob{})
+	addDetailJob(t, db, acme, 3, detailJob{})
+	addDetailJob(t, db, globex, 4, detailJob{})
+	addDetailJob(t, db, acme, 5, detailJob{})
+	acmeTimed := &timedSource{fakeWithDetail: fakeWithDetail{newFakeDetailSource(t, "ashby")}}
+	globexFake := newFakeDetailSource(t, "lever")
+	globexFake.failWith(sourceJobIDOf(2), fmt.Errorf("detail of job 2: %w", source.ErrRateLimited))
+	captureLog(t)
+
+	runDetailWith(t, context.Background(), db, DetailConfig{
+		Sources:   map[string]source.Source{"ashby": acmeTimed, "lever": fakeWithDetail{globexFake}},
+		MaxPerRun: 10, RequestTimeout: testDetailTimeout, RequestDelay: 0, SameCompanyDelay: sameCompanyDelay})
+
+	if n := globexFake.requestCount(); n != 1 {
+		t.Fatalf("globex: %d requests, want 1 (job 4 waits: its host said slow down)", n)
+	}
+	if len(acmeTimed.startedAt) != 3 {
+		t.Fatalf("acme: %d requests, want 3", len(acmeTimed.startedAt))
+	}
+	if gap := acmeTimed.startedAt[2].Sub(acmeTimed.answeredAt[1]); gap < sameCompanyDelay {
+		t.Errorf("acme 3 → acme 5: next request %v after the answer, want at least %v", gap, sameCompanyDelay)
+	}
+}
+
 // Companies that take turns never wait SameCompanyDelay: with one hour,
 // any such pause would stop the run at the test's deadline.
 func TestDetail_NoSameCompanyPauseBetweenCompanies(t *testing.T) {
