@@ -328,8 +328,10 @@ func TestLoadWorkdayPython(t *testing.T) {
 		noFile  bool
 		want    string
 	}{
-		{name: "missing file: Go sends the requests", noFile: true, want: ""},
-		{name: "key not set: Go sends the requests", content: "poll:\n  workers_per_ats: 2\n", want: ""},
+		{name: "missing file: the default venv", noFile: true, want: defaultWorkdayPython},
+		{name: "key not set: the default venv", content: "poll:\n  workers_per_ats: 2\n", want: defaultWorkdayPython},
+		{name: "key with no value: the default venv", content: "workday:\n  python:\n", want: defaultWorkdayPython},
+		{name: "empty value: Go sends the requests", content: "workday:\n  python: \"\"\n", want: ""},
 		{name: "path set", content: "workday:\n  python: /opt/venv/bin/python\n", want: "/opt/venv/bin/python"},
 		{name: "spaces around the path", content: "workday:\n  python: \" python3 \"\n", want: "python3"},
 	}
@@ -349,10 +351,11 @@ func TestLoadWorkdayPython(t *testing.T) {
 	}
 }
 
-// The config.yaml checked into the repo leaves workday.python unset.
+// The config.yaml checked into the repo leaves workday.python at its
+// default: Workday requests go through Python.
 func TestLoadWorkdayPython_RepoFile(t *testing.T) {
 	got, err := loadWorkdayPython("../../config.yaml")
-	if err != nil || got != "" {
-		t.Errorf("repo config.yaml: workday.python = %q, %v; want \"\", nil", got, err)
+	if err != nil || got != defaultWorkdayPython {
+		t.Errorf("repo config.yaml: workday.python = %q, %v; want %q, nil", got, err, defaultWorkdayPython)
 	}
 }

@@ -17,6 +17,11 @@ import (
 	"gogetjob/internal/source"
 )
 
+// defaultWorkdayPython is the Python that sends the Workday requests when
+// the config names none: the venv in the folder the poll runs in
+// (docs/deploy.md). A relative path, so it follows the working directory.
+const defaultWorkdayPython = "venv/bin/python"
+
 // defaultJSONLDCacheDir is where the JSON-LD client keeps its page cache
 // when the config file names no folder. Git-ignored, like all of data/.
 const defaultJSONLDCacheDir = "data/jsonld-cache"
@@ -61,7 +66,7 @@ type fileConfig struct {
 		PageDelay    string `yaml:"page_delay"` // a Go duration: "1s"
 	} `yaml:"jsonld"`
 	Workday struct {
-		Python string `yaml:"python"` // a Python with curl_cffi; "" = Go sends the requests
+		Python *string `yaml:"python"` // a pointer: nil = key not set (default), "" = Go sends the requests
 	} `yaml:"workday"`
 }
 
@@ -237,13 +242,17 @@ func loadJSONLDConfig(path string) (cfg source.JSONLDConfig, err error) {
 
 // loadWorkdayPython returns workday.python from the YAML file at path:
 // the Python (with curl_cffi) that sends the Workday client's requests.
-// "" (key or file missing) means Go sends them, as before #35.
+// Key or file missing: defaultWorkdayPython. An empty value (python: "")
+// means Go sends them, as before #35.
 func loadWorkdayPython(path string) (string, error) {
 	fc, err := readFileConfig(path)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(fc.Workday.Python), nil
+	if fc.Workday.Python == nil {
+		return defaultWorkdayPython, nil
+	}
+	return strings.TrimSpace(*fc.Workday.Python), nil
 }
 
 // loadWorkdayLocationKeep returns the words that tell the Workday client
