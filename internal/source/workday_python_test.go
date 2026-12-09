@@ -259,6 +259,18 @@ func TestWorkdayWorker_FailuresAreErrors(t *testing.T) {
 	}
 }
 
+// Go keeps at most its stdout limit of the worker's answer, even when
+// the worker sends far more (a broken body limit in the script).
+func TestWorkdayWorker_StdoutOverLimitIsAnError(t *testing.T) {
+	python := fakePython(t, `cat >/dev/null; head -c 3000000 /dev/zero`) // 3 MB; limit ~1 MB + 4/3 of 10 bytes
+	client, _ := newWorkdayThrough(t, wdServe(wdPage(0, nil, "")), 0, nil, newPythonTransport(python, 10))
+
+	jobs, err := client.Fetch(context.Background(), wdSlug)
+	if jobs != nil || err == nil || !strings.Contains(err.Error(), "answer over") {
+		t.Fatalf("Fetch = %v, %v; want nil and an \"answer over\" error", jobs, err)
+	}
+}
+
 // A cancelled context stops a worker that hangs.
 func TestWorkdayWorker_CancelStopsTheWorker(t *testing.T) {
 	python := fakePython(t, `exec sleep 30`)

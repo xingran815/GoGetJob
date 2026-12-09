@@ -125,12 +125,12 @@ func (transport *pythonTransport) RoundTrip(req *http.Request) (*http.Response, 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("workday worker: %w", ctxErr) // killed: cancel or timeout
 		}
-		return nil, fmt.Errorf("workday worker: %v: %s", err, lastLine(stderr.String()))
+		return nil, fmt.Errorf("workday worker: %v: %s", err, lastLine(stderr.buf.String()))
 	}
 	if stdout.overflow {
 		return nil, fmt.Errorf("workday worker: answer over %d bytes", stdout.limit)
 	}
-	return transport.response(req, stdout.Bytes())
+	return transport.response(req, stdout.buf.Bytes())
 }
 
 // workerInput builds the worker's stdin from req.
@@ -212,22 +212,26 @@ func (transport *pythonTransport) response(req *http.Request, stdout []byte) (*h
 // cappedBuffer keeps the first limit bytes written to it and notes that
 // more came. It never fails a write, so the process is not stopped by a
 // broken pipe before Go can read its exit code.
+//
+// buf is a named field, not an embedded bytes.Buffer: embedded, its
+// ReadFrom would let io.Copy (used by os/exec) skip Write and the limit.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	limit    int64
 	overflow bool
 }
 
+// Write keeps what fits under the limit and reports all of p as written.
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	room := b.limit - int64(b.Len())
+	room := b.limit - int64(b.buf.Len())
 	if int64(len(p)) > room {
 		b.overflow = true
 		if room > 0 {
-			b.Buffer.Write(p[:room])
+			b.buf.Write(p[:room])
 		}
 		return len(p), nil
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 // lastLine returns the last non-empty line of text, quoted and cut short
