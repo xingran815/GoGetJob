@@ -275,7 +275,7 @@ func TestWorkdayWorker_StdoutOverLimitIsAnError(t *testing.T) {
 // other schemes, for example after a redirect.
 func TestWorkdayWorker_OnlyHTTPAndHTTPS(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
-	python := fakePython(t, `touch `+started+`; exit 1`)
+	python := fakePython(t, `touch '`+started+`'; exit 1`)
 
 	req, err := http.NewRequest(http.MethodGet, "file:///etc/hosts", nil)
 	if err != nil {
