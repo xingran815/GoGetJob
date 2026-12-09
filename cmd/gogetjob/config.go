@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -15,6 +16,11 @@ import (
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 )
+
+// defaultWorkdayPython is the Python that sends the Workday requests when
+// the config names none: the venv in the folder the poll runs in
+// (docs/deploy.md). A relative path, so it follows the working directory.
+const defaultWorkdayPython = "venv/bin/python"
 
 // defaultJSONLDCacheDir is where the JSON-LD client keeps its page cache
 // when the config file names no folder. Git-ignored, like all of data/.
@@ -31,11 +37,14 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  max_per_run: 500
 //	  request_timeout: 8s
 //	  request_delay: 250ms
+//	  same_company_delay: 2s
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
 //	  pages_per_poll: 200
 //	  page_delay: 1s
+//	workday:
+//	  python: /home/me/venv/bin/python
 //
 // Every key is optional.
 type fileConfig struct {
@@ -47,9 +56,10 @@ type fileConfig struct {
 		MaxBodyMB     int64     `yaml:"max_body_mb"`     // 1 MB = 1<<20 bytes
 	} `yaml:"poll"`
 	Detail struct {
-		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
-		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
-		RequestDelay   string `yaml:"request_delay"`   // a Go duration: "250ms"; "0s" = no pause
+		MaxPerRun        *int   `yaml:"max_per_run"`        // a pointer: nil = key not set, 0 = no requests
+		RequestTimeout   string `yaml:"request_timeout"`    // a Go duration: "8s"
+		RequestDelay     string `yaml:"request_delay"`      // a Go duration: "250ms"; "0s" = no pause
+		SameCompanyDelay string `yaml:"same_company_delay"` // a Go duration: "2s"; "0s" = request_delay only
 	} `yaml:"detail"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -57,6 +67,9 @@ type fileConfig struct {
 		PagesPerPoll int    `yaml:"pages_per_poll"`
 		PageDelay    string `yaml:"page_delay"` // a Go duration: "1s"
 	} `yaml:"jsonld"`
+	Workday struct {
+		Python *string `yaml:"python"` // a pointer: nil = key not set (default), "" = Go sends the requests
+	} `yaml:"workday"`
 }
 
 // readFileConfig reads and parses the YAML config file at path.
@@ -135,7 +148,8 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 //	detail.max_per_run      match.DefaultDetailMaxPerRun
 //	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
 //	                        when that is not set either
-//	detail.request_delay    match.DefaultDetailRequestDelay
+//	detail.request_delay       match.DefaultDetailRequestDelay
+//	detail.same_company_delay  match.DefaultDetailSameCompanyDelay
 //
 // The caller fills in cfg.Sources.
 func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
@@ -182,6 +196,18 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 		}
 		cfg.RequestDelay = d
 	}
+
+	cfg.SameCompanyDelay = match.DefaultDetailSameCompanyDelay
+	if fc.Detail.SameCompanyDelay != "" {
+		d, err := time.ParseDuration(fc.Detail.SameCompanyDelay)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: detail.same_company_delay: %w", path, err)
+		}
+		if d < 0 {
+			return cfg, fmt.Errorf("config %s: detail.same_company_delay: must not be negative, got %s", path, d)
+		}
+		cfg.SameCompanyDelay = d
+	}
 	return cfg, nil
 }
 
@@ -227,6 +253,21 @@ func loadJSONLDConfig(path string) (cfg source.JSONLDConfig, err error) {
 		*duration.into = d
 	}
 	return cfg, nil
+}
+
+// loadWorkdayPython returns workday.python from the YAML file at path:
+// the Python (with curl_cffi) that sends the Workday client's requests.
+// Key or file missing: defaultWorkdayPython. An empty value (python: "")
+// means Go sends them, as before #35.
+func loadWorkdayPython(path string) (string, error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return "", err
+	}
+	if fc.Workday.Python == nil {
+		return defaultWorkdayPython, nil
+	}
+	return strings.TrimSpace(*fc.Workday.Python), nil
 }
 
 // loadWorkdayLocationKeep returns the words that tell the Workday client

@@ -11,3 +11,6 @@ profile/
 
 # Private notes for Claude
 CLAUDE.local.md
+
+# Python for the Workday worker (workday.python default: venv/bin/python)
+/venv/

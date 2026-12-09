@@ -94,23 +94,29 @@ func TestLoadPollConfig_RepoFile(t *testing.T) {
 
 // Issue #30: by default a run makes at most 500 detail requests, with a
 // pause of 250 ms between two. The config file overrides both.
+// Issue #35: 2 s between two requests to the same company, also overridable.
 func TestLoadDetailConfig_CapAndDelay(t *testing.T) {
 	tests := []struct {
 		name    string
 		content string // "" = no config file
 
-		wantMaxPerRun int
-		wantDelay     time.Duration
-		wantErr       string // "" means no error
+		wantMaxPerRun        int
+		wantDelay            time.Duration
+		wantSameCompanyDelay time.Duration
+		wantErr              string // "" means no error
 	}{
-		{name: "missing file: 500 requests, 250 ms pause",
-			wantMaxPerRun: 500, wantDelay: 250 * time.Millisecond},
-		{name: "the file's values win", content: "detail:\n  max_per_run: 80\n  request_delay: 1s\n",
-			wantMaxPerRun: 80, wantDelay: time.Second},
+		{name: "missing file: 500 requests, 250 ms pause, 2 s for the same company",
+			wantMaxPerRun: 500, wantDelay: 250 * time.Millisecond, wantSameCompanyDelay: 2 * time.Second},
+		{name: "the file's values win", content: "detail:\n  max_per_run: 80\n  request_delay: 1s\n  same_company_delay: 5s\n",
+			wantMaxPerRun: 80, wantDelay: time.Second, wantSameCompanyDelay: 5 * time.Second},
 		{name: "delay 0s means no pause, not the default", content: "detail:\n  request_delay: 0s\n",
-			wantMaxPerRun: 500, wantDelay: 0},
+			wantMaxPerRun: 500, wantDelay: 0, wantSameCompanyDelay: 2 * time.Second},
+		{name: "same company delay 0s means request_delay only", content: "detail:\n  same_company_delay: 0s\n",
+			wantMaxPerRun: 500, wantDelay: 250 * time.Millisecond, wantSameCompanyDelay: 0},
 		{name: "negative delay", content: "detail:\n  request_delay: -1s\n", wantErr: "detail.request_delay"},
 		{name: "delay without a unit", content: "detail:\n  request_delay: 250\n", wantErr: "detail.request_delay"},
+		{name: "negative same company delay", content: "detail:\n  same_company_delay: -1s\n", wantErr: "detail.same_company_delay"},
+		{name: "same company delay without a unit", content: "detail:\n  same_company_delay: 2\n", wantErr: "detail.same_company_delay"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,9 +137,9 @@ func TestLoadDetailConfig_CapAndDelay(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadDetailConfig: %v", err)
 			}
-			if cfg.MaxPerRun != tt.wantMaxPerRun || cfg.RequestDelay != tt.wantDelay {
-				t.Errorf("MaxPerRun = %d, RequestDelay = %v; want %d, %v",
-					cfg.MaxPerRun, cfg.RequestDelay, tt.wantMaxPerRun, tt.wantDelay)
+			if cfg.MaxPerRun != tt.wantMaxPerRun || cfg.RequestDelay != tt.wantDelay || cfg.SameCompanyDelay != tt.wantSameCompanyDelay {
+				t.Errorf("MaxPerRun = %d, RequestDelay = %v, SameCompanyDelay = %v; want %d, %v, %v",
+					cfg.MaxPerRun, cfg.RequestDelay, cfg.SameCompanyDelay, tt.wantMaxPerRun, tt.wantDelay, tt.wantSameCompanyDelay)
 			}
 		})
 	}
@@ -318,5 +324,44 @@ location:
 				t.Error("err = nil, want an error (the same as loadPrefilter)")
 			}
 		})
+	}
+}
+
+func TestLoadWorkdayPython(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool
+		want    string
+	}{
+		{name: "missing file: the default venv", noFile: true, want: defaultWorkdayPython},
+		{name: "key not set: the default venv", content: "poll:\n  workers_per_ats: 2\n", want: defaultWorkdayPython},
+		{name: "key with no value: the default venv", content: "workday:\n  python:\n", want: defaultWorkdayPython},
+		{name: "empty value: Go sends the requests", content: "workday:\n  python: \"\"\n", want: ""},
+		{name: "path set", content: "workday:\n  python: /opt/venv/bin/python\n", want: "/opt/venv/bin/python"},
+		{name: "spaces around the path", content: "workday:\n  python: \" python3 \"\n", want: "python3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := loadWorkdayPython(path)
+			if err != nil || got != tt.want {
+				t.Errorf("loadWorkdayPython = %q, %v; want %q, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo leaves workday.python at its
+// default: Workday requests go through Python.
+func TestLoadWorkdayPython_RepoFile(t *testing.T) {
+	got, err := loadWorkdayPython("../../config.yaml")
+	if err != nil || got != defaultWorkdayPython {
+		t.Errorf("repo config.yaml: workday.python = %q, %v; want %q, nil", got, err, defaultWorkdayPython)
 	}
 }

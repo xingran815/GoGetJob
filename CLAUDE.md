@@ -94,8 +94,9 @@ git config core.hooksPath .githooks
   `poll.workers_per_ats` (2) workers each. Each worker pauses
   `poll.request_delay` (1 s) before every request except its first; every
   `Source` calls `source.WaitBeforeRequest(ctx)` right before each request.
-- Detail requests (#30): one at a time, a 250 ms pause between two, at most
-  500 per run; companies and ATSs take turns. A 429 stops only its host for
+- Detail requests (#30): one at a time, a 250 ms pause between two (2 s when
+  the request before went to the same company, #35), at most 500 per run;
+  companies and ATSs take turns. A 429 stops only its host for
   the run (`source.HostPerBoard`). A job with 3 failed requests gets 3 new
   tries 24 h after its last failure.
 - LLM: plain API calls (Anthropic Go SDK,

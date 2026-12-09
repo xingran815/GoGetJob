@@ -92,7 +92,7 @@ func TestInitPollSources_PrefilterKeepWordsReachTheWorkdayClient(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sources, err := initPollSources(&http.Client{Transport: transport}, 0, prefilterPath, source.JSONLDConfig{})
+	sources, err := initPollSources(&http.Client{Transport: transport}, 0, prefilterPath, source.JSONLDConfig{}, "")
 	if err != nil {
 		t.Fatalf("initPollSources: %v", err)
 	}
@@ -119,11 +119,41 @@ func TestInitPollSources_PrefilterKeepWordsReachTheWorkdayClient(t *testing.T) {
 // A missing pre-filter file is not an error: the Workday client then reads
 // whole boards, and every ATS still has its client.
 func TestInitPollSources_MissingPrefilterFileStillGivesAllClients(t *testing.T) {
-	sources, err := initPollSources(nil, 0, filepath.Join(t.TempDir(), "none.yaml"), source.JSONLDConfig{})
+	sources, err := initPollSources(nil, 0, filepath.Join(t.TempDir(), "none.yaml"), source.JSONLDConfig{}, "")
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
 	if want := len(initSources(nil, 0, nil, source.JSONLDConfig{})); len(sources) != want {
 		t.Errorf("%d clients, want %d (one per ATS)", len(sources), want)
+	}
+}
+
+// With workday.python set, the Workday client no longer sends through
+// httpClient but through the Python worker; the other clients still do.
+// The made-up Python path does not exist, so the fetch fails and the fake
+// server sees no Workday request.
+func TestInitPollSources_WorkdayPythonReplacesTheTransport(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"total": 0, "jobPostings": [], "facets": []}`)
+	}))
+	t.Cleanup(server.Close)
+	transport := &toServer{serverHost: server.Listener.Addr().String()}
+	missingPython := filepath.Join(t.TempDir(), "no-python")
+
+	sources, err := initPollSources(&http.Client{Transport: transport}, 0, filepath.Join(t.TempDir(), "none.yaml"), source.JSONLDConfig{}, missingPython)
+	if err != nil {
+		t.Fatalf("initPollSources: %v", err)
+	}
+	jobs, err := sources["workday"].Fetch(context.Background(), "acme/wd1/AcmeCareers")
+	if jobs != nil || err == nil || !strings.Contains(err.Error(), "workday worker") {
+		t.Errorf("Fetch = %v, %v; want nil and a workday worker error", jobs, err)
+	}
+	if len(transport.bodies) != 0 {
+		t.Errorf("%d requests went through httpClient, want 0", len(transport.bodies))
+	}
+
+	if _, err := sources["lever"].Fetch(context.Background(), "acme"); len(transport.bodies) != 1 {
+		t.Errorf("lever: %d requests through httpClient (err %v), want 1", len(transport.bodies), err)
 	}
 }

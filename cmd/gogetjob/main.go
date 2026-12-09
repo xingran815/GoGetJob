@@ -58,7 +58,18 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath, jsonLDCfg)
+		workdayPython, err := loadWorkdayPython(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if workdayPython != "" {
+			// A broken Python fails only the Workday boards (nothing is
+			// delisted); one line here says why.
+			if err := source.CheckWorkdayPython(context.Background(), workdayPython); err != nil {
+				log.Printf("%v: every Workday board will fail this run", err)
+			}
+		}
+		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath, jsonLDCfg, workdayPython)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -86,8 +97,10 @@ func main() {
 // initPollSources builds the clients for a poll: the Workday client gets
 // the location.keep words of the pre-filter file at prefilterPath, so it
 // fetches only jobs in those countries. httpClient, maxBodyBytes and
-// jsonLDCfg are passed on to initSources.
-func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath string, jsonLDCfg source.JSONLDConfig) (map[string]source.Source, error) {
+// jsonLDCfg are passed on to initSources. A workdayPython other than ""
+// makes the Workday client send its requests through the Python worker
+// (curl_cffi) instead of httpClient.
+func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath string, jsonLDCfg source.JSONLDConfig, workdayPython string) (map[string]source.Source, error) {
 	workdayLocationKeep, err := loadWorkdayLocationKeep(prefilterPath)
 	if err != nil {
 		return nil, err
@@ -95,7 +108,13 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 	if len(workdayLocationKeep) == 0 {
 		log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", prefilterPath)
 	}
-	return initSources(httpClient, maxBodyBytes, workdayLocationKeep, jsonLDCfg), nil
+	sources := initSources(httpClient, maxBodyBytes, workdayLocationKeep, jsonLDCfg)
+	if workdayPython != "" {
+		wdClient := source.NewWorkdayPythonClient(workdayPython, maxBodyBytes)
+		wd := source.NewWorkday(wdClient, maxBodyBytes, workdayLocationKeep)
+		sources[wd.Name()] = wd
+	}
+	return sources, nil
 }
 
 // initSources builds one client per ATS. All of them send their requests

@@ -32,7 +32,9 @@ detail:
   # description, only for an ATS whose job list has none). Jobs over the
   # cap wait for the next run. 0 = no requests. The companies, and the
   # ATSs, take turns, so every one gets its share of the cap.
-  # 500 requests take about 3 min on SmartRecruiters, 10 min on Workday.
+  # 500 requests take about 3 min on SmartRecruiters. 500 jobs of one
+  # Workday company take about 22 min: 2.6 s each with same_company_delay
+  # (measured on the VM). A run over 30 min makes the next poll skip.
   # max_per_run: 500
 
   # Deadline for one detail request. A Go duration with a unit: 8s.
@@ -42,6 +44,13 @@ detail:
   # Pause between the answer of one detail request and the next request
   # (one request at a time). A Go duration: 250ms. 0s = no pause.
   # request_delay: 250ms
+
+  # Pause instead of request_delay when the request before went to the
+  # same company, or to the same Workday host (two sites of one tenant);
+  # the longer one wins. After the turns, only a company with more jobs
+  # left than the others has requests in a row, e.g. a new board's first
+  # run. A Go duration: 2s. 0s = request_delay only.
+  # same_company_delay: 2s
 
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
@@ -65,3 +74,10 @@ jsonld:
   # Pause between two job page requests of one worker. A Go duration: 1s.
   # poll.request_delay applies too: the longer of the two is used.
   # page_delay: 1s
+
+workday:
+  # A Python with curl_cffi (pip install -r requirements.txt) that sends
+  # each Workday request as Chrome (docs/deploy.md). Default:
+  # venv/bin/python, relative to the folder the poll runs in.
+  # "" = Go sends the requests.
+  # python: venv/bin/python
