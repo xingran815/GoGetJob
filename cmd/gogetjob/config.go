@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -36,6 +37,8 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  refresh_after: 24h
 //	  pages_per_poll: 200
 //	  page_delay: 1s
+//	workday:
+//	  python: /home/me/venv/bin/python
 //
 // Every key is optional.
 type fileConfig struct {
@@ -57,6 +60,9 @@ type fileConfig struct {
 		PagesPerPoll int    `yaml:"pages_per_poll"`
 		PageDelay    string `yaml:"page_delay"` // a Go duration: "1s"
 	} `yaml:"jsonld"`
+	Workday struct {
+		Python string `yaml:"python"` // a Python with curl_cffi; "" = Go sends the requests
+	} `yaml:"workday"`
 }
 
 // readFileConfig reads and parses the YAML config file at path.
@@ -227,6 +233,17 @@ func loadJSONLDConfig(path string) (cfg source.JSONLDConfig, err error) {
 		*duration.into = d
 	}
 	return cfg, nil
+}
+
+// loadWorkdayPython returns workday.python from the YAML file at path:
+// the Python (with curl_cffi) that sends the Workday client's requests.
+// "" (key or file missing) means Go sends them, as before #35.
+func loadWorkdayPython(path string) (string, error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(fc.Workday.Python), nil
 }
 
 // loadWorkdayLocationKeep returns the words that tell the Workday client

@@ -134,7 +134,8 @@ func (l *wdLog) appliedFacetsText(t *testing.T, index int) string {
 // the local test server.
 type wdTransport struct {
 	log        *wdLog
-	serverHost string // host:port of the httptest server
+	serverHost string            // host:port of the httptest server
+	forward    http.RoundTripper // sends the request on: Go's transport, or the Python worker
 }
 
 func (transport *wdTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -160,19 +161,26 @@ func (transport *wdTransport) RoundTrip(request *http.Request) (*http.Response, 
 		forwarded.Body = io.NopCloser(bytes.NewReader(body))
 		forwarded.ContentLength = int64(len(body))
 	}
-	return http.DefaultTransport.RoundTrip(forwarded)
+	return transport.forward.RoundTrip(forwarded)
 }
 
 // newWorkdayWith starts a fake server and returns a client that talks to it
-// through the recording transport, with the fixed clock wdNow.
+// through the recording transport, with the fixed clock wdNow. Requests go
+// on through wdForward: Go's transport, or the Python worker.
 func newWorkdayWith(t *testing.T, handler http.HandlerFunc, maxBodyBytes int64, locationKeep []string) (*Workday, *wdLog) {
+	t.Helper()
+	return newWorkdayThrough(t, handler, maxBodyBytes, locationKeep, wdForward(t, maxBodyBytes))
+}
+
+// newWorkdayThrough is newWorkdayWith with a given forwarding transport.
+func newWorkdayThrough(t *testing.T, handler http.HandlerFunc, maxBodyBytes int64, locationKeep []string, forward http.RoundTripper) (*Workday, *wdLog) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
 	log := new(wdLog)
-	httpClient := &http.Client{Transport: &wdTransport{log: log, serverHost: server.Listener.Addr().String()}}
-	client := NewWorkday(httpClient, maxBodyBytes, locationKeep)
+	transport := &wdTransport{log: log, serverHost: server.Listener.Addr().String(), forward: forward}
+	client := NewWorkday(&http.Client{Transport: transport}, maxBodyBytes, locationKeep)
 	client.now = func() time.Time { return wdNow }
 	return client, log
 }

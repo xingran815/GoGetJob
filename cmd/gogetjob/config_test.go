@@ -320,3 +320,39 @@ location:
 		})
 	}
 }
+
+func TestLoadWorkdayPython(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool
+		want    string
+	}{
+		{name: "missing file: Go sends the requests", noFile: true, want: ""},
+		{name: "key not set: Go sends the requests", content: "poll:\n  workers_per_ats: 2\n", want: ""},
+		{name: "path set", content: "workday:\n  python: /opt/venv/bin/python\n", want: "/opt/venv/bin/python"},
+		{name: "spaces around the path", content: "workday:\n  python: \" python3 \"\n", want: "python3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := loadWorkdayPython(path)
+			if err != nil || got != tt.want {
+				t.Errorf("loadWorkdayPython = %q, %v; want %q, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo leaves workday.python unset.
+func TestLoadWorkdayPython_RepoFile(t *testing.T) {
+	got, err := loadWorkdayPython("../../config.yaml")
+	if err != nil || got != "" {
+		t.Errorf("repo config.yaml: workday.python = %q, %v; want \"\", nil", got, err)
+	}
+}

@@ -46,3 +46,28 @@ scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
 
 The next cron poll migrates. To check at once: `ssh <vm> 'cd gogetjob && ./poll.sh'`
 and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.
+
+## Workday through Python (optional)
+
+With `workday.python` set in `config.yaml`, each Workday request is sent
+by a Python worker (curl_cffi) instead of Go: the same request, another
+HTTP library. The script is inside the binary; the VM needs a Python
+with curl_cffi, once. curl_cffi needs Python 3.10 or newer (`python3
+--version`); on Debian/Ubuntu `python3 -m venv` also needs
+`sudo apt install python3-venv`.
+
+```bash
+scp requirements.txt <vm>:gogetjob/requirements.txt
+ssh <vm> 'cd gogetjob && python3 -m venv venv && venv/bin/pip install -r requirements.txt'
+```
+
+Then in the VM's `config.yaml`:
+
+```yaml
+workday:
+  python: /home/<user>/gogetjob/venv/bin/python
+```
+
+- Use the full path: cron has a short `PATH`.
+- `poll` stops before fetching when that Python can't import curl_cffi.
+- Remove the key (or leave it empty) to go back to Go's transport.
