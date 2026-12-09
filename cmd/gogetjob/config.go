@@ -37,6 +37,7 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  max_per_run: 500
 //	  request_timeout: 8s
 //	  request_delay: 250ms
+//	  same_company_delay: 2s
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -55,9 +56,10 @@ type fileConfig struct {
 		MaxBodyMB     int64     `yaml:"max_body_mb"`     // 1 MB = 1<<20 bytes
 	} `yaml:"poll"`
 	Detail struct {
-		MaxPerRun      *int   `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no requests
-		RequestTimeout string `yaml:"request_timeout"` // a Go duration: "8s"
-		RequestDelay   string `yaml:"request_delay"`   // a Go duration: "250ms"; "0s" = no pause
+		MaxPerRun        *int   `yaml:"max_per_run"`        // a pointer: nil = key not set, 0 = no requests
+		RequestTimeout   string `yaml:"request_timeout"`    // a Go duration: "8s"
+		RequestDelay     string `yaml:"request_delay"`      // a Go duration: "250ms"; "0s" = no pause
+		SameCompanyDelay string `yaml:"same_company_delay"` // a Go duration: "2s"; "0s" = request_delay only
 	} `yaml:"detail"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -146,7 +148,8 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 //	detail.max_per_run      match.DefaultDetailMaxPerRun
 //	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
 //	                        when that is not set either
-//	detail.request_delay    match.DefaultDetailRequestDelay
+//	detail.request_delay       match.DefaultDetailRequestDelay
+//	detail.same_company_delay  match.DefaultDetailSameCompanyDelay
 //
 // The caller fills in cfg.Sources.
 func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
@@ -192,6 +195,18 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 			return cfg, fmt.Errorf("config %s: detail.request_delay: must not be negative, got %s", path, d)
 		}
 		cfg.RequestDelay = d
+	}
+
+	cfg.SameCompanyDelay = match.DefaultDetailSameCompanyDelay
+	if fc.Detail.SameCompanyDelay != "" {
+		d, err := time.ParseDuration(fc.Detail.SameCompanyDelay)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: detail.same_company_delay: %w", path, err)
+		}
+		if d < 0 {
+			return cfg, fmt.Errorf("config %s: detail.same_company_delay: must not be negative, got %s", path, d)
+		}
+		cfg.SameCompanyDelay = d
 	}
 	return cfg, nil
 }

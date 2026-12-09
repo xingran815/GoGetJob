@@ -43,6 +43,12 @@ detail:
   # (one request at a time). A Go duration: 250ms. 0s = no pause.
   # request_delay: 250ms
 
+  # Pause instead of request_delay when the request before went to the
+  # same company (the longer one wins). After the turns, only a company
+  # with more jobs left than the others has requests in a row, e.g. a new
+  # board's first run. A Go duration: 2s. 0s = request_delay only.
+  # same_company_delay: 2s
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

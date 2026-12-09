@@ -8,6 +8,8 @@ package match
 //   B. A pause of cfg.RequestDelay between the answer of one request and
 //      the next request. None before the first request, none for a job
 //      that gets no request. A cancelled run ends a pause at once.
+//      Issue #35: cfg.SameCompanyDelay instead, when the request before
+//      went to the same company.
 //   D. A 429 stops the host of that request for the rest of the run: one
 //      Workday company (each tenant has its own host), or every
 //      SmartRecruiters company (one host). The 429 job's row stays as it
@@ -193,6 +195,57 @@ func TestDetail_PauseAfterEachAnswer(t *testing.T) {
 		if gap := timed.startedAt[i].Sub(timed.answeredAt[i-1]); gap < delay {
 			t.Errorf("request %d started %v after the answer before it, want at least %v", i+1, gap, delay)
 		}
+	}
+}
+
+// The turns give acme 1, globex 2, acme 3, acme 4: only acme 3 → acme 4
+// is the same company twice in a row, so only that gap is the long one.
+func TestDetail_SameCompanyPausesLonger(t *testing.T) {
+	const sameCompanyDelay = 100 * time.Millisecond
+	db := newTestDB(t)
+	acme := addDetailCompany(t, db, "ashby", "acme")
+	globex := addDetailCompany(t, db, "ashby", "globex")
+	addDetailJob(t, db, acme, 1, detailJob{})
+	addDetailJob(t, db, globex, 2, detailJob{})
+	addDetailJob(t, db, acme, 3, detailJob{})
+	addDetailJob(t, db, acme, 4, detailJob{})
+	timed := &timedSource{fakeWithDetail: fakeWithDetail{newFakeDetailSource(t, "ashby")}}
+	captureLog(t)
+
+	runDetailWith(t, context.Background(), db, DetailConfig{Sources: map[string]source.Source{"ashby": timed},
+		MaxPerRun: 10, RequestTimeout: testDetailTimeout, RequestDelay: 0, SameCompanyDelay: sameCompanyDelay})
+
+	if len(timed.startedAt) != 4 {
+		t.Fatalf("%d requests, want 4", len(timed.startedAt))
+	}
+	if gap := timed.startedAt[3].Sub(timed.answeredAt[2]); gap < sameCompanyDelay {
+		t.Errorf("acme 3 → acme 4: next request %v after the answer, want at least %v", gap, sameCompanyDelay)
+	}
+}
+
+// Companies that take turns never wait SameCompanyDelay: with one hour,
+// any such pause would stop the run at the test's deadline.
+func TestDetail_NoSameCompanyPauseBetweenCompanies(t *testing.T) {
+	db := newTestDB(t)
+	acme := addDetailCompany(t, db, "ashby", "acme")
+	globex := addDetailCompany(t, db, "ashby", "globex")
+	addDetailJob(t, db, acme, 1, detailJob{})
+	addDetailJob(t, db, globex, 2, detailJob{})
+	addDetailJob(t, db, acme, 3, detailJob{})
+	addDetailJob(t, db, globex, 4, detailJob{})
+	fake := newFakeDetailSource(t, "ashby")
+	captureLog(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := RunDetail(ctx, db, DetailConfig{Sources: map[string]source.Source{"ashby": fakeWithDetail{fake}},
+		MaxPerRun: 10, RequestTimeout: testDetailTimeout, RequestDelay: 0, SameCompanyDelay: time.Hour}, detailNow)
+
+	if err != nil {
+		t.Fatalf("detail stage: %v\nwant a clean run: acme and globex alternate", err)
+	}
+	if n := fake.requestCount(); n != 4 {
+		t.Errorf("%d requests, want 4", n)
 	}
 }
 
