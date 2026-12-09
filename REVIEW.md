@@ -30,7 +30,8 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
   with `%w` and checked with `errors.Is`. A rate limit is not a failure: it adds nothing to
   `consecutive_failures` or `attempts`.
 - **Every response body is read through a size limit** (`decodeBody`, `decodeXMLBody`, `maxBodyBytes`), and
-  every request carries the caller's `ctx` and the tool's `userAgent`.
+  every request carries the caller's `ctx` and the tool's `userAgent` (except Workday through the Python
+  worker, which sends Chrome's User-Agent, #35).
 - **One company, one transaction**: jobs, their `applications` rows and the delisting are saved together or not
   at all. A stage that fails changes nothing. No transaction stays open during an HTTP request.
 - **A state is never overwritten blindly.** Stage updates keep their `AND state = ...` guard. A changed job

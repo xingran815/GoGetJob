@@ -2,7 +2,9 @@ package source
 
 // Rules checked here (the Python worker of the Workday client, #35):
 //
-//	same request          the server sees what Go would send: method, path, headers, body
+//	same request          the server sees Go's method, path and body
+//	Chrome headers        User-Agent and Accept-Encoding come from Chrome (impersonate);
+//	                      Go's other headers (Accept, Content-Type) still arrive
 //	once                  no retry (429 too), no redirect: a 3xx goes back to Go
 //	any failure = error   crash, exit code != 0, bad JSON, cancelled context
 //	body limit            a body over the limit is still an error
@@ -120,9 +122,10 @@ type serverSaw struct {
 	body   string
 }
 
-// The server sees the same request through the worker as through Go:
-// a list request (POST with a JSON body) and a detail request (GET).
-func TestWorkdayWorker_ServerSeesTheSameRequestAsGo(t *testing.T) {
+// The server sees the same request through the worker as through Go,
+// with Chrome's User-Agent: a list request (POST with a JSON body) and a
+// detail request (GET).
+func TestWorkdayWorker_ServerSeesGoRequestWithChromeHeaders(t *testing.T) {
 	python := wdTestPython(t)
 
 	run := func(forward http.RoundTripper) []serverSaw {
@@ -162,27 +165,35 @@ func TestWorkdayWorker_ServerSeesTheSameRequestAsGo(t *testing.T) {
 			t.Errorf("request %d: Go sent %s %s %q, the worker %s %s %q",
 				i, goSaw.method, goSaw.path, goSaw.body, pySaw.method, pySaw.path, pySaw.body)
 		}
-		if !headersEqual(goSaw.header, pySaw.header) {
-			t.Errorf("request %d headers:\nGo:     %v\nworker: %v", i, goSaw.header, pySaw.header)
+		if missing := headersMissing(goSaw.header, pySaw.header, chromeSetsHeaders); len(missing) > 0 {
+			t.Errorf("request %d: Go's headers %v did not arrive through the worker\nGo:     %v\nworker: %v",
+				i, missing, goSaw.header, pySaw.header)
 		}
-		if ua := pySaw.header.Get("User-Agent"); !strings.HasPrefix(ua, "gogetjob/1.0") {
-			t.Errorf("request %d User-Agent = %q, want gogetjob/1.0 ...", i, ua)
+		if ua := pySaw.header.Get("User-Agent"); !strings.Contains(ua, "Chrome/") {
+			t.Errorf("request %d User-Agent = %q, want Chrome's", i, ua)
 		}
 	}
 }
 
-// headersEqual compares two headers by name and values, ignoring the
-// order of the values.
-func headersEqual(a, b http.Header) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for name, values := range a {
-		if !slices.Equal(slices.Sorted(slices.Values(values)), slices.Sorted(slices.Values(b[name]))) {
-			return false
+// chromeSetsHeaders are the headers the worker leaves to curl_cffi's
+// Chrome impersonation, so their value differs from Go's.
+var chromeSetsHeaders = []string{"User-Agent", "Accept-Encoding"}
+
+// headersMissing returns the names of headers in want that got lacks or
+// has with other values, ignoring the order of the values and the
+// headers named in skip.
+func headersMissing(want, got http.Header, skip []string) []string {
+	var missing []string
+	for name, values := range want {
+		if slices.Contains(skip, name) {
+			continue
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(values)), slices.Sorted(slices.Values(got[name]))) {
+			missing = append(missing, name)
 		}
 	}
-	return true
+	slices.Sort(missing)
+	return missing
 }
 
 // A 429 gives ErrRateLimited with Retry-After in the text, after one
@@ -251,8 +262,8 @@ func TestWorkdayWorker_GzipAnswerIsDecoded(t *testing.T) {
 	python := wdTestPython(t)
 	page := wdPage(1, []string{"JR1001"}, "")
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Accept-Encoding") != "gzip" {
-			t.Errorf("Accept-Encoding = %q, want gzip (as Go sends)", r.Header.Get("Accept-Encoding"))
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			t.Errorf("Accept-Encoding = %q, want gzip in it", r.Header.Get("Accept-Encoding"))
 		}
 		var zipped bytes.Buffer
 		zw := gzip.NewWriter(&zipped)

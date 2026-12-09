@@ -3,7 +3,7 @@
 Go (pythonTransport) starts this script once per request:
 
     stdin   {"method": "POST", "url": "https://...",
-             "headers": [["User-Agent", "gogetjob/1.0 ..."], ...],
+             "headers": [["Accept", "application/json"], ...],
              "body": "<base64>" or null,
              "timeout": 9.5,             # seconds left for this request
              "max_body_bytes": 20971520} # read at most this + 1 bytes
@@ -12,8 +12,10 @@ Go (pythonTransport) starts this script once per request:
     exit 0  the answer is on stdout, whatever its status (404, 429, 3xx)
     exit 1  no answer (network error, timeout, bad input): reason on stderr
 
-Rules: no retry, no redirect following. Go's http.Client follows redirects and decides what
-a status means; Go also does all pausing between requests.
+Rules: impersonate Chrome (TLS fingerprint, User-Agent, Accept-Encoding
+and Chrome's other default headers); Go's User-Agent is dropped. No
+retry, no redirect following: Go's http.Client follows redirects and
+decides what a status means; Go also does all pausing between requests.
 """
 
 import base64
@@ -31,12 +33,15 @@ def main():
     for name, value in request["headers"]:
         lname = name.lower()
         if lname == "accept-encoding":
-            # curl must know it, so it decodes the answer; as a plain
-            # header curl would send it but leave the body compressed.
+            # Never sent as a plain header: curl would leave the body
+            # compressed. Passed as accept_encoding, but impersonate
+            # replaces it with Chrome's list; curl decodes all of them.
             accept_encoding = value
             continue
         if lname == "user-agent":
-            # Let curl_cffi set the UA
+            # Chrome's User-Agent from impersonate, not Go's gogetjob/1.0:
+            # a non-browser User-Agent with a browser TLS fingerprint
+            # looks more like a bot than either alone.
             continue
         headers.append((name, value))
 
@@ -53,7 +58,7 @@ def main():
         allow_redirects=False,
         accept_encoding=accept_encoding,
         stream=True,
-        impersonate="chrome"
+        impersonate="chrome",
     )
     try:
         # Read one byte over the limit at most: Go then sees "too big",

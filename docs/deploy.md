@@ -50,7 +50,8 @@ and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.
 ## Workday through Python
 
 Each Workday request is sent by a Python worker (curl_cffi) instead of
-Go: the same request, another HTTP library. The script is inside the
+Go: same method, URL and body, but sent as Chrome (TLS fingerprint,
+User-Agent and headers, curl_cffi `impersonate`). The script is inside the
 binary; the VM needs a Python with curl_cffi, once, **before deploying
 a binary with #35**. curl_cffi needs Python 3.10 or newer (`python3
 --version`); on Debian/Ubuntu `python3 -m venv` also needs
