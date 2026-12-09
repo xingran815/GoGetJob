@@ -12,8 +12,7 @@ Go (pythonTransport) starts this script once per request:
     exit 0  the answer is on stdout, whatever its status (404, 429, 3xx)
     exit 1  no answer (network error, timeout, bad input): reason on stderr
 
-Rules: no impersonate (no browser TLS fingerprint), no retry, no
-redirect following. Go's http.Client follows redirects and decides what
+Rules: no retry, no redirect following. Go's http.Client follows redirects and decides what
 a status means; Go also does all pausing between requests.
 """
 
@@ -30,10 +29,14 @@ def main():
     headers = []
     accept_encoding = None
     for name, value in request["headers"]:
-        if name.lower() == "accept-encoding":
+        lname = name.lower()
+        if lname == "accept-encoding":
             # curl must know it, so it decodes the answer; as a plain
             # header curl would send it but leave the body compressed.
             accept_encoding = value
+            continue
+        if lname == "user-agent":
+            # Let curl_cffi set the UA
             continue
         headers.append((name, value))
 
@@ -50,6 +53,7 @@ def main():
         allow_redirects=False,
         accept_encoding=accept_encoding,
         stream=True,
+        impersonate="chrome"
     )
     try:
         # Read one byte over the limit at most: Go then sees "too big",
