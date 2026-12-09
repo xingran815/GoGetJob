@@ -37,9 +37,8 @@ jobs:
       - name: Test
         run: go test ./...
 
-      # The Workday fixture tests (list and detail) again, each request
-      # sent by the Python worker instead of Go's transport. Only these:
-      # the whole Workday suite takes ~4 min that way (one Python per request).
+      # The Workday fixture tests again, through the Python worker. Only
+      # these: the whole Workday suite takes minutes (one Python per request).
       - name: Test Workday fixtures through the Python worker
         run: >-
           GOGETJOB_TEST_WORKDAY_PYTHON=python3 go test -count=1 ./internal/source

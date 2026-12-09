@@ -169,7 +169,7 @@ func (transport *wdTransport) RoundTrip(request *http.Request) (*http.Response, 
 // on through wdForward: Go's transport, or the Python worker.
 func newWorkdayWith(t *testing.T, handler http.HandlerFunc, maxBodyBytes int64, locationKeep []string) (*Workday, *wdLog) {
 	t.Helper()
-	return newWorkdayThrough(t, handler, maxBodyBytes, locationKeep, wdForward(t, maxBodyBytes))
+	return newWorkdayThrough(t, handler, maxBodyBytes, locationKeep, wdForward(maxBodyBytes))
 }
 
 // newWorkdayThrough is newWorkdayWith with a given forwarding transport.
@@ -179,8 +179,8 @@ func newWorkdayThrough(t *testing.T, handler http.HandlerFunc, maxBodyBytes int6
 	t.Cleanup(server.Close)
 
 	log := new(wdLog)
-	transport := &wdTransport{log: log, serverHost: server.Listener.Addr().String(), forward: forward}
-	client := NewWorkday(&http.Client{Transport: transport}, maxBodyBytes, locationKeep)
+	httpClient := &http.Client{Transport: &wdTransport{log: log, serverHost: server.Listener.Addr().String(), forward: forward}}
+	client := NewWorkday(httpClient, maxBodyBytes, locationKeep)
 	client.now = func() time.Time { return wdNow }
 	return client, log
 }

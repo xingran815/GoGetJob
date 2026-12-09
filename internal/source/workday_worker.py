@@ -29,19 +29,12 @@ def main():
     request = json.load(sys.stdin)
 
     headers = []
-    accept_encoding = None
     for name, value in request["headers"]:
         lname = name.lower()
-        if lname == "accept-encoding":
-            # Never sent as a plain header: curl would leave the body
-            # compressed. Passed as accept_encoding, but impersonate
-            # replaces it with Chrome's list; curl decodes all of them.
-            accept_encoding = value
-            continue
-        if lname == "user-agent":
-            # Chrome's User-Agent from impersonate, not Go's gogetjob/1.0:
-            # a non-browser User-Agent with a browser TLS fingerprint
-            # looks more like a bot than either alone.
+        if lname in ("accept-encoding", "user-agent"):
+            # Both come from impersonate (Chrome). Go's gogetjob/1.0 with a
+            # browser TLS fingerprint looks more like a bot than either
+            # alone; a plain Accept-Encoding would leave the body compressed.
             continue
         headers.append((name, value))
 
@@ -56,7 +49,6 @@ def main():
         data=data,
         timeout=request["timeout"],
         allow_redirects=False,
-        accept_encoding=accept_encoding,
         stream=True,
         impersonate="chrome",
     )

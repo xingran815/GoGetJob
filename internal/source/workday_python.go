@@ -18,8 +18,8 @@ import (
 )
 
 // The Workday client can send its requests through a Python worker that
-// uses curl_cffi (issue #35). The request is the same one Go sends: same
-// method, URL, headers and body. Only the HTTP library differs.
+// uses curl_cffi (issue #35): same method, URL and body as Go, but sent
+// as Chrome (curl_cffi impersonate: TLS fingerprint and headers).
 //
 //	requestJSON ──▶ http.Client ──▶ pythonTransport ──▶ python3 -I -c <script>
 //	                (redirects,      (one process        stdin: request JSON
@@ -35,7 +35,7 @@ var workdayWorkerScript string
 // context has no deadline. http.Client.Timeout gives one, so it is rare.
 const defaultWorkerTimeout = 10 * time.Second
 
-// workerStderrLimit is how much of the worker's stderr goes into an error.
+// workerStderrLimit is how much of the worker's stderr Go keeps.
 const workerStderrLimit = 500
 
 // workerKillWait is how long Go waits for the worker's pipes to close
@@ -43,11 +43,9 @@ const workerStderrLimit = 500
 const workerKillWait = 2 * time.Second
 
 // NewWorkdayPythonClient returns an http.Client for NewWorkday that sends
-// each request through workday_worker.py, run by the Python at python
-// (a path, or a name looked up in PATH), which must have curl_cffi.
-// Like NewWorkday's default client, one request has 10 seconds.
-// maxBodyBytes <= 0 means DefaultMaxBodyBytes: the worker reads at most
-// one byte more than that, so Go still sees an answer that is too big.
+// each request through workday_worker.py, run by python (a path, or a
+// name in PATH) with curl_cffi. Like NewWorkday's default, 10 s per
+// request. maxBodyBytes <= 0 means DefaultMaxBodyBytes.
 func NewWorkdayPythonClient(python string, maxBodyBytes int64) *http.Client {
 	return &http.Client{
 		Timeout:   10 * time.Second,
@@ -64,11 +62,9 @@ const checkPythonTimeout = 30 * time.Second
 func CheckWorkdayPython(ctx context.Context, python string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkPythonTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, python, "-I", "-c", "import curl_cffi")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("workday python %s (needs curl_cffi): %v: %s", python, err, lastLine(stderr.String()))
+	output, err := exec.CommandContext(ctx, python, "-I", "-c", "import curl_cffi").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("workday python %s (needs curl_cffi): %v: %s", python, err, lastLine(string(output)))
 	}
 	return nil
 }
@@ -80,8 +76,8 @@ type pythonTransport struct {
 	maxBodyBytes int64
 }
 
-var _ http.RoundTripper = (*pythonTransport)(nil)
-
+// newPythonTransport returns a pythonTransport. The worker reads at most
+// maxBodyBytes+1 bytes of a body, so Go still sees an answer that is too big.
 func newPythonTransport(python string, maxBodyBytes int64) *pythonTransport {
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = DefaultMaxBodyBytes
@@ -137,8 +133,7 @@ func (transport *pythonTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return transport.response(req, stdout.Bytes())
 }
 
-// workerInput builds the worker's stdin from req, with the headers Go's
-// own transport would add, so the server sees the same request.
+// workerInput builds the worker's stdin from req.
 func (transport *pythonTransport) workerInput(req *http.Request) ([]byte, error) {
 	var body *string
 	if req.Body != nil && req.Body != http.NoBody {
@@ -151,14 +146,11 @@ func (transport *pythonTransport) workerInput(req *http.Request) ([]byte, error)
 		body = &encoded
 	}
 
-	headers := make([][2]string, 0, len(req.Header)+1)
+	headers := make([][2]string, 0, len(req.Header))
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) { // sorted, as Go's transport sends them
 		for _, value := range req.Header[name] {
 			headers = append(headers, [2]string{name, value})
 		}
-	}
-	if req.Header.Get("Accept-Encoding") == "" {
-		headers = append(headers, [2]string{"Accept-Encoding", "gzip"}) // as Go's transport does
 	}
 
 	timeout := defaultWorkerTimeout
@@ -193,7 +185,7 @@ func (transport *pythonTransport) response(req *http.Request, stdout []byte) (*h
 		err = errors.New("text after the JSON value")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("workday worker: output is not the expected JSON: %v: %q", err, firstBytes(string(stdout), 200))
+		return nil, fmt.Errorf("workday worker: output is not the expected JSON: %v: %s", err, quoteSiteText(string(stdout)))
 	}
 	if answer.Status < 100 || answer.Status > 999 {
 		return nil, fmt.Errorf("workday worker: bad status %d", answer.Status)
@@ -210,9 +202,6 @@ func (transport *pythonTransport) response(req *http.Request, stdout []byte) (*h
 	return &http.Response{
 		Status:        fmt.Sprintf("%d %s", answer.Status, http.StatusText(answer.Status)),
 		StatusCode:    answer.Status,
-		Proto:         "HTTP/1.1",
-		ProtoMajor:    1,
-		ProtoMinor:    1,
 		Header:        header,
 		Body:          io.NopCloser(bytes.NewReader(body)),
 		ContentLength: int64(len(body)),
@@ -241,20 +230,13 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// lastLine returns the last non-empty line of text, cut to
-// workerStderrLimit bytes: of a Python traceback, the line with the error.
+// lastLine returns the last non-empty line of text, quoted and cut short
+// (quoteSiteText): of a Python traceback, the line with the error.
 func lastLine(text string) string {
-	if strings.TrimSpace(text) == "" {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if last == "" {
 		return "(no stderr)"
 	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	return firstBytes(strings.TrimSpace(lines[len(lines)-1]), workerStderrLimit)
-}
-
-// firstBytes returns text cut to at most limit bytes.
-func firstBytes(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	return text[:limit] + "..."
+	return quoteSiteText(last)
 }
