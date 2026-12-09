@@ -60,7 +60,7 @@ func NewWorkdayPythonClient(python string, maxBodyBytes int64) *http.Client {
 const checkPythonTimeout = 30 * time.Second
 
 // CheckWorkdayPython checks that python runs and has curl_cffi, so a
-// wrong workday.python stops the poll before it sends a request.
+// wrong workday.python is named once at the start of the poll.
 func CheckWorkdayPython(ctx context.Context, python string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkPythonTimeout)
 	defer cancel()

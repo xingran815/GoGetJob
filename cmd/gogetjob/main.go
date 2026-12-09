@@ -63,9 +63,11 @@ func main() {
 			log.Fatal(err)
 		}
 		if workdayPython != "" {
-			// A wrong path stops the poll here, not once per Workday board.
+			// A broken Python fails only the Workday boards (each fetch is
+			// an error, nothing is delisted); the other ATSs still poll.
+			// One clear line here says why.
 			if err := source.CheckWorkdayPython(context.Background(), workdayPython); err != nil {
-				log.Fatal(err)
+				log.Printf("%v: every Workday board will fail this run", err)
 			}
 		}
 		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath, jsonLDCfg, workdayPython)

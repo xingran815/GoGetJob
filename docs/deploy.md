@@ -69,5 +69,7 @@ workday:
 ```
 
 - Use the full path: cron has a short `PATH`.
-- `poll` stops before fetching when that Python can't import curl_cffi.
+- When that Python can't import curl_cffi, `poll` logs it at the start
+  and every Workday board fails (nothing is delisted); the other ATSs
+  poll as usual.
 - Remove the key (or leave it empty) to go back to Go's transport.

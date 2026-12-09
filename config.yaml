@@ -69,6 +69,7 @@ jsonld:
 workday:
   # A Python that has curl_cffi (pip install -r requirements.txt). When
   # set, each Workday request is sent by that Python instead of Go: the
-  # same request, another HTTP library. The poll stops at once if it
-  # can't import curl_cffi. Not set = Go sends the requests.
+  # same request, another HTTP library. If it can't import curl_cffi,
+  # the poll logs it and only the Workday boards fail (nothing delisted).
+  # Not set = Go sends the requests.
   # python: /home/me/gogetjob/venv/bin/python
