@@ -17,7 +17,9 @@ import (
 
 // DefaultDetailMaxPerRun is the cap of detail requests in one run, used
 // when the config file does not set detail.max_per_run. 500 requests take
-// 3 to 10 minutes: inside the 30 minutes between two polls.
+// 3 to 10 minutes when companies take turns, and about 22 minutes for one
+// Workday company's backlog (2.6 s each with SameCompanyDelay): inside the
+// 30 minutes between two polls.
 const DefaultDetailMaxPerRun = 500
 
 // DefaultDetailRequestDelay is the pause between two detail requests, used
