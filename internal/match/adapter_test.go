@@ -10,6 +10,7 @@ package match
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"gogetjob/internal/source"
@@ -116,4 +117,68 @@ func (f fakeWithDetail) FetchDetail(ctx context.Context, slug string, ref source
 		PostedAt:       fields.postedAt,
 		EmploymentType: fields.employmentType,
 	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// The scoring stage (issue #28, part A)
+// ---------------------------------------------------------------------------
+
+// testScoreConfig is the config of one scoring run, as the tests set it.
+// The fields are the keys of config.yaml named in #28.
+type testScoreConfig struct {
+	MaxPerRun      int              // score.max_per_run: the most scoring calls in one run; 0 = none
+	MaxPerDay      int              // score.max_per_day: the most scores rows made in one day
+	RequestTimeout time.Duration    // score.request_timeout: the deadline of one call
+	Workers        int              // score.workers: the most calls running at the same time
+	Weights        testScoreWeights // score.weights
+}
+
+// testScoreWeights says how much each category counts in overall.
+// In every test the four weights add up to 1.
+type testScoreWeights struct {
+	TechFit      float64 // weight of tech_fit, e.g. 0.40
+	RoleFit      float64 // weight of role_fit
+	SeniorityFit float64 // weight of seniority_fit
+	LocationFit  float64 // weight of location_fit
+}
+
+// The tests want these two values in scores.model and scores.prompt_version.
+const (
+	testScoreModel         = "fake-model"
+	testScorePromptVersion = "score-test-00000000"
+)
+
+// errScoreStageNotConnected is what callScoreStage returns until you
+// connect it. Keep it afterwards: runScoreStageMayFail asks for it.
+var errScoreStageNotConnected = errors.New("not implemented: connect callScoreStage in adapter_test.go")
+
+// callScoreStage runs your scoring stage once on db.
+//
+//   - scorer: wrap the fake in a type of yours that implements your scorer
+//     interface. Its method builds a testScoreJob from your job (company,
+//     title, location, employment type, hidden flag, job text), calls
+//     scorer.score with the ctx your stage gave it, and turns the
+//     testScoreAnswer into your result and your three token counts.
+//   - answer.Text is the answer as the model sends it: JSON in the schema
+//     of docs/phase2-plan.html, section 8. Some tests break it on purpose.
+//     If your stage decodes the text, pass it on as it is. If your scorer
+//     decodes it, decode it in the wrapper with your own decode function,
+//     and return a decode error as an error for this job.
+//   - An error from scorer.score that is errFakeSystemic (ask errors.Is) is
+//     the systemic one: return your systemic error. Return any other error
+//     as it is: it is an error for this job only.
+//   - scorer == nil means "no scorer". Pass your stage a plain nil then,
+//     not a wrapper around the nil fake: an interface that holds a nil
+//     pointer is not == nil.
+//   - scores.model and scores.prompt_version must come out as
+//     testScoreModel and testScorePromptVersion. Bring them to your stage
+//     the way your design does: in the result, from a second method of the
+//     scorer, or in the config.
+//   - cfg: copy the five fields into your config.
+//   - now is the run's clock: it says what "today" is for the cap per day,
+//     and it is written to state_changed_at and scores.created_at (UTC
+//     RFC 3339).
+//   - Then call your stage and return its error.
+func callScoreStage(ctx context.Context, db *sql.DB, scorer *fakeScorer, cfg testScoreConfig, now time.Time) error {
+	return errScoreStageNotConnected
 }
