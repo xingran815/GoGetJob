@@ -3,7 +3,9 @@ package match
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -11,6 +13,11 @@ import (
 const defaultAnthropicModel = anthropic.ModelClaudeSonnet5_5
 const defaultAnthropicMaxTokens = 16000
 const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
+
+var (
+	// ErrScoreSystemic means every job would fail the same way: stop the run.
+	ErrScoreSystemic = errors.New("system failure, stop the run")
+)
 
 type anthropicConfig struct {
 	maxTokens int64
@@ -91,7 +98,11 @@ func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*ant
 			},
 		},
 	}
-	return c.client.Messages.New(ctx, messageParams)
+	message, err := c.client.Messages.New(ctx, messageParams)
+	if err != nil {
+		return nil, sortAPIError(err)
+	}
+	return message, nil
 }
 
 // token usage
@@ -105,9 +116,42 @@ func getTokenUsage(message *anthropic.Message) TokenUsage {
 	return usage
 }
 
+// sortAPIError puts an error from the score call on one of two piles:
+//
+//	400, 401, 404, 429, 529 → systemic (wraps ErrScoreSystemic): stop the run
+//	anything else           → this job only (attempts + 1)
+//
+// 404 (wrong model name) and 529 (API overloaded) are not named in #28:
+// every job would hit them, so they are systemic too.
+func sortAPIError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			return fmt.Errorf("the API rejected the schema (400): %w: %w", ErrScoreSystemic, err)
+		case http.StatusUnauthorized:
+			return fmt.Errorf("wrong Anthropic API key (401): %w: %w", ErrScoreSystemic, err)
+		case http.StatusTooManyRequests:
+			return fmt.Errorf("rate limited by the API (429): %w: %w", ErrScoreSystemic, err)
+		case http.StatusNotFound:
+			return fmt.Errorf("model cannot be reached (404): %w: %w", ErrScoreSystemic, err)
+		case 529:
+			return fmt.Errorf("API is overloaded (529): %w: %w", ErrScoreSystemic, err)
+		}
+	}
+	return fmt.Errorf("score call: %w", err)
+}
+
 func parseJobScore(message *anthropic.Message) (JobScore, error) {
 	var score JobScore
 	switch message.StopReason {
+	case anthropic.StopReasonMaxTokens:
+		return JobScore{}, fmt.Errorf("response was cut off at token limit")
+	case anthropic.StopReasonRefusal:
+		return JobScore{}, fmt.Errorf("model refused to answer")
 	case anthropic.StopReasonEndTurn:
 		for _, block := range message.Content {
 			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
@@ -133,10 +177,6 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 			}
 		}
 		return JobScore{}, fmt.Errorf("no text block found in message content")
-	case anthropic.StopReasonMaxTokens:
-		return JobScore{}, fmt.Errorf("response was cut off at token limit")
-	case anthropic.StopReasonRefusal:
-		return JobScore{}, fmt.Errorf("model refused to answer")
 	default:
 		return JobScore{}, fmt.Errorf("unexpected stop reason: %s", message.StopReason)
 	}
