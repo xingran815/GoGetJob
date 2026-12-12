@@ -258,6 +258,66 @@ func TestLoadDetailConfig_RepoFile(t *testing.T) {
 	}
 }
 
+func TestLoadScoreModel(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		wantModel  string // "" = the scorer's default
+		wantEffort string // "" = the scorer's default
+		wantErr    string // "" means no error
+	}{
+		// --- missing: "" for both, the scorer fills in its defaults ---
+		{name: "missing file", noFile: true},
+		{name: "keys not set", content: "poll:\n  workers_per_ats: 2\n"},
+		{name: "keys commented out", content: "score:\n  # effort: high\n"},
+
+		// --- set ---
+		{name: "both keys set", content: "score:\n  model: claude-opus-5-5\n  effort: high\n", wantModel: "claude-opus-5-5", wantEffort: "high"},
+		{name: "effort medium", content: "score:\n  effort: medium\n", wantEffort: "medium"},
+		{name: "effort xhigh", content: "score:\n  effort: xhigh\n", wantEffort: "xhigh"},
+		{name: "effort max", content: "score:\n  effort: max\n", wantEffort: "max"},
+		{name: "spaces around the values", content: "score:\n  model: \" claude-haiku-5-5 \"\n  effort: \" low \"\n", wantModel: "claude-haiku-5-5", wantEffort: "low"},
+
+		// --- a typo stops the start, not the first job ---
+		{name: "effort typo", content: "score:\n  effort: hihg\n", wantErr: "score.effort"},
+		{name: "effort in capitals", content: "score:\n  effort: Low\n", wantErr: "score.effort"},
+		{name: "unknown key in score", content: "score:\n  modle: claude-opus-5-5\n", wantErr: "field modle not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			model, effort, err := loadScoreModel(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadScoreModel: %v", err)
+			}
+			if model != tt.wantModel || string(effort) != tt.wantEffort {
+				t.Errorf("model, effort = %q, %q; want %q, %q", model, effort, tt.wantModel, tt.wantEffort)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load.
+func TestLoadScoreModel_RepoFile(t *testing.T) {
+	if _, _, err := loadScoreModel("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
 func TestLoadJSONLDConfig(t *testing.T) {
 	defaults := source.JSONLDConfig{CacheDir: defaultJSONLDCacheDir} // the other zero fields: the client's defaults
 	tests := []struct {

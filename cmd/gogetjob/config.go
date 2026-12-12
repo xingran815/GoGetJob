@@ -7,9 +7,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"go.yaml.in/yaml/v3"
 
 	"gogetjob/internal/match"
@@ -40,6 +42,9 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  request_timeout: 8s
 //	  request_delay: 250ms
 //	  same_company_delay: 2s
+//	score:
+//	  model: claude-sonnet-5-5
+//	  effort: low
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -65,6 +70,10 @@ type fileConfig struct {
 		RequestDelay       string `yaml:"request_delay"`          // a Go duration: "250ms"; "0s" = no pause
 		SameCompanyDelay   string `yaml:"same_company_delay"`     // a Go duration: "2s"; "0s" = request_delay only
 	} `yaml:"detail"`
+	Score struct {
+		Model  string `yaml:"model"`  // e.g. "claude-sonnet-5-5"; "" = the scorer's default
+		Effort string `yaml:"effort"` // low, medium, high, xhigh or max; "" = the scorer's default
+	} `yaml:"score"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
 		RefreshAfter string `yaml:"refresh_after"` // a Go duration: "24h"
@@ -236,6 +245,35 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 		cfg.SameCompanyDelay = d
 	}
 	return cfg, nil
+}
+
+// scoreEfforts are the words score.effort accepts: the effort levels of
+// the Anthropic API.
+var scoreEfforts = []anthropic.OutputConfigEffort{
+	anthropic.OutputConfigEffortLow,
+	anthropic.OutputConfigEffortMedium,
+	anthropic.OutputConfigEffortHigh,
+	anthropic.OutputConfigEffortXhigh,
+	anthropic.OutputConfigEffortMax,
+}
+
+// loadScoreModel reads score.model and score.effort from the YAML file at
+// path: which Claude model scores the jobs, and how hard it thinks. A
+// missing file or key gives "", so the scorer uses its default
+// (defaultAnthropicModel, defaultAnthropicEffort in internal/match/score.go).
+// An unknown effort word is an error here: found later, it would be a 400
+// on the first job.
+func loadScoreModel(path string) (model string, effort anthropic.OutputConfigEffort, err error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return "", "", err
+	}
+	model = strings.TrimSpace(fc.Score.Model)
+	effort = anthropic.OutputConfigEffort(strings.TrimSpace(fc.Score.Effort))
+	if effort != "" && !slices.Contains(scoreEfforts, effort) {
+		return "", "", fmt.Errorf("config %s: score.effort: %q is not an effort level, use one of %v", path, effort, scoreEfforts)
+	}
+	return model, effort, nil
 }
 
 // loadJSONLDConfig reads the JSON-LD client's settings from the YAML file

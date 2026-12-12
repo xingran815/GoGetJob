@@ -63,6 +63,16 @@ detail:
   # run. A Go duration: 2s. 0s = request_delay only.
   # same_company_delay: 2s
 
+score:
+  # The Claude model that scores each job. A wrong name stops the run at
+  # the first job (the API answers 404). Default: claude-sonnet-5-5.
+  # model: claude-sonnet-5-5
+
+  # How hard the model thinks before it answers: low, medium, high, xhigh
+  # or max. Higher thinks more and writes more output tokens (cost, time).
+  # Another word stops the start. Default: low.
+  # effort: low
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,
