@@ -5,8 +5,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 // TestSendMessage_Live sends sampleJobText to the real Anthropic API and logs
@@ -30,22 +28,11 @@ func TestSendMessage_Live(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Log("usage: ", message.Usage.RawJSON())
-	switch message.StopReason {
-	case anthropic.StopReasonEndTurn:
-		for _, block := range message.Content {
-			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
-				t.Log(textBlock.Text)
-			}
-		}
-	case anthropic.StopReasonMaxTokens:
-		// Response was truncated
-		t.Log("Response was cut off at token limit")
-	case anthropic.StopReasonRefusal:
-		// model declined
-		t.Log("Model refused to answer")
-	default:
-		// print message.StopReason, so nothing is silent
-		t.Log("StopReason: ", message.StopReason)
+	usage := getTokenUsage(message)
+	t.Logf("Token usage: %#v", usage)
+	score, err := parseJobScore(message)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Logf("%#v", score)
 }

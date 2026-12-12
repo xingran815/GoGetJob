@@ -2,6 +2,8 @@ package match
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -19,6 +21,25 @@ type anthropicConfig struct {
 type anthropicClient struct {
 	client *anthropic.Client
 	config anthropicConfig
+}
+
+type CriterionScore struct {
+	Score    int    `json:"score"`
+	Evidence string `json:"evidence"`
+}
+
+type JobScore struct {
+	JobResponsibilities     CriterionScore `json:"job_responsibilities"`
+	RequiredQualifications  CriterionScore `json:"required_qualifications"`
+	PreferredQualifications CriterionScore `json:"preferred_qualifications"`
+	Locations               CriterionScore `json:"locations"`
+}
+
+type TokenUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
 }
 
 func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputConfigEffort) anthropicConfig {
@@ -59,9 +80,83 @@ func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*ant
 		}},
 		OutputConfig: anthropic.OutputConfigParam{
 			Effort: c.config.effort,
+			Format: anthropic.JSONOutputFormatParam{
+				Schema: scoreSchema,
+			},
 		},
 	}
 	return c.client.Messages.New(ctx, messageParams)
+}
+
+// token usage
+func getTokenUsage(message *anthropic.Message) TokenUsage {
+	var usage TokenUsage
+	usage.InputTokens = message.Usage.InputTokens
+	usage.CacheReadInputTokens = message.Usage.CacheReadInputTokens
+	usage.CacheCreationInputTokens = message.Usage.CacheCreationInputTokens
+	usage.OutputTokens = message.Usage.OutputTokens
+	return usage
+}
+
+func parseJobScore(message *anthropic.Message) (JobScore, error) {
+	var score JobScore
+	switch message.StopReason {
+	case anthropic.StopReasonEndTurn:
+		for _, block := range message.Content {
+			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
+				if err := json.Unmarshal([]byte(textBlock.Text), &score); err != nil {
+					return JobScore{}, fmt.Errorf("extract LLM scoring results: %w", err)
+				}
+				// Validate the score values are within the expected range (0-10)
+				// TODO: Consider using a more robust validation library or schema validation for future improvements.
+				criteria := []struct {
+					name  string
+					score int
+				}{
+					{"job responsibilities", score.JobResponsibilities.Score},
+					{"required qualifications", score.RequiredQualifications.Score},
+					{"preferred qualifications", score.PreferredQualifications.Score},
+					{"locations", score.Locations.Score},
+				}
+				for _, criterion := range criteria {
+					if criterion.score < 0 || criterion.score > 10 {
+						return JobScore{}, fmt.Errorf("%s score out of range: %d", criterion.name, criterion.score)
+					}
+				}
+				return score, nil
+			}
+		}
+		return JobScore{}, fmt.Errorf("no text block found in message content")
+	case anthropic.StopReasonMaxTokens:
+		return JobScore{}, fmt.Errorf("response was cut off at token limit")
+	case anthropic.StopReasonRefusal:
+		return JobScore{}, fmt.Errorf("model refused to answer")
+	default:
+		return JobScore{}, fmt.Errorf("unexpected stop reason: %s", message.StopReason)
+	}
+}
+
+var criterionSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"score":    map[string]any{"type": "integer"},
+		"evidence": map[string]any{"type": "string"},
+	},
+	"required":             []string{"score", "evidence"},
+	"additionalProperties": false,
+}
+
+var scoreSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"job_responsibilities":     criterionSchema,
+		"required_qualifications":  criterionSchema,
+		"preferred_qualifications": criterionSchema,
+		"locations":                criterionSchema,
+	},
+	"required": []string{"job_responsibilities", "required_qualifications",
+		"preferred_qualifications", "locations"},
+	"additionalProperties": false,
 }
 
 const systemPrompt = `
@@ -74,8 +169,7 @@ Please score in the following criteria:
 1. job responsibilities: how well the job responsibilities match the user's experience and skills.
 2. required qualifications: how well the required qualifications match the user's experience and skills.
 3. preferred qualifications: how well the preferred qualifications match the user's experience and skills.
-4. overall relevance: how relevant is the job to the user's experience and skills.
-5. location and remote work: how well the job location and remote work options match the user's preferences.
+4. location and remote work: how well the job location and remote work options match the user's preferences.
 Please provide evidence as well for your score,
 explaining which parts of the job description match the user's experience and skills, and which parts do not.
 `
