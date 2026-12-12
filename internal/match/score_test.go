@@ -63,6 +63,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1462,4 +1466,75 @@ func TestPromptVersion(t *testing.T) {
 			t.Errorf("edited profile kept the version %q", promptVersion(profile))
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// 14. Part B, recorded answer: an answer in the API's shape becomes the four
+//     scores and the token counts (testdata/score_answer.json, made up)
+// ---------------------------------------------------------------------------
+
+func TestSendMessage_RecordedAnswerBecomesScoresAndTokens(t *testing.T) {
+	answer, err := os.ReadFile("testdata/score_answer.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFakeAnthropicAPI(t, http.StatusOK, answer)
+	client := newAnthropicClient(newAnthropicConfig(0, "", ""), "CUDA engineer, wants remote work in the EU.") // made up
+
+	message, err := client.sendMessage(context.Background(), "Inference Engineer at Example GPU Cloud") // made up
+	if err != nil {
+		t.Fatalf("sendMessage: %v", err)
+	}
+
+	score, err := parseJobScore(message)
+	if err != nil {
+		t.Fatalf("parseJobScore: %v", err)
+	}
+	salaryText := "EUR 80,000 - 100,000"
+	wantScore := JobScore{
+		Categories: ScoreCategories{
+			TechFit: CriterionScore{Score: 9, Reason: "Core overlap: CUDA kernels in C++.",
+				Evidence: []string{"Write and tune CUDA kernels for LLM inference", "3+ years of C++ and CUDA"}},
+			RoleFit: CriterionScore{Score: 8, Reason: "Hands-on engineering, no management.",
+				Evidence: []string{"Own the inference stack end to end"}},
+			SeniorityFit: CriterionScore{Score: 7, Reason: "Mid to senior level.",
+				Evidence: []string{"3+ years of C++ and CUDA"}},
+			LocationFit: CriterionScore{Score: 10, Reason: "Remote inside the EU.",
+				Evidence: []string{"Remote within the EU"}},
+		},
+		RedFlags:        []RedFlag{{Flag: "on-call", Evidence: "Join the on-call rotation"}},
+		LocationVerdict: "eligible",
+		EmploymentType:  "full_time",
+		Salary:          Salary{Text: &salaryText, Source: "job_text"},
+		Summary:         "CUDA inference engineer, remote in the EU: strong match, but on-call.",
+	}
+	// reflect.DeepEqual compares what slices and pointers hold; == cannot.
+	if !reflect.DeepEqual(score, wantScore) {
+		t.Errorf("score =\n  %+v\nwant\n  %+v", score, wantScore)
+	}
+
+	usage := getTokenUsage(message)
+	wantUsage := TokenUsage{InputTokens: 729, CacheReadInputTokens: 1113, CacheCreationInputTokens: 0, TotalInputTokens: 1842, OutputTokens: 543}
+	if usage != wantUsage {
+		t.Errorf("usage = %+v, want %+v", usage, wantUsage)
+	}
+}
+
+// newFakeAnthropicAPI starts a fake Anthropic API that answers every request
+// with status and body, and points newAnthropicClient at it: the SDK reads
+// ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (a made-up key) from the
+// environment. "x-should-retry: false" turns off the SDK's own retries, so a
+// 429 comes back at once.
+func newFakeAnthropicAPI(t *testing.T, status int, body []byte) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("x-should-retry", "false")
+		w.WriteHeader(status)
+		w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("ANTHROPIC_BASE_URL", server.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "made-up-test-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // set in the shell, it would only add a warning
 }

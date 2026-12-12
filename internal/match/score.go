@@ -46,16 +46,43 @@ type anthropicClient struct {
 	systemPrompt string // scorePrompt + profile, joined once in newAnthropicClient
 }
 
-type CriterionScore struct {
-	Score    int    `json:"score"`
-	Evidence string `json:"evidence"`
+// JobScore is the model's answer for one job, in the schema of
+// docs/phase2-plan.html, section 8 (scoreSchema below). The model sends no
+// overall score: Go computes it from the categories and the weights.
+type JobScore struct {
+	Categories      ScoreCategories `json:"categories"`
+	RedFlags        []RedFlag       `json:"red_flags"`
+	LocationVerdict string          `json:"location_verdict"` // "eligible", "unclear" or "not_eligible"
+	EmploymentType  string          `json:"employment_type"`  // "full_time", "contract", "intern", "part_time" or "unknown"
+	Salary          Salary          `json:"salary"`
+	Summary         string          `json:"summary"` // 1 or 2 lines for the alert
 }
 
-type JobScore struct {
-	JobResponsibilities     CriterionScore `json:"job_responsibilities"`
-	RequiredQualifications  CriterionScore `json:"required_qualifications"`
-	PreferredQualifications CriterionScore `json:"preferred_qualifications"`
-	Locations               CriterionScore `json:"locations"`
+// ScoreCategories are the four questions the model answers about a job.
+type ScoreCategories struct {
+	TechFit      CriterionScore `json:"tech_fit"`      // do his skills match?
+	RoleFit      CriterionScore `json:"role_fit"`      // is it the kind of work he wants?
+	SeniorityFit CriterionScore `json:"seniority_fit"` // is the level right?
+	LocationFit  CriterionScore `json:"location_fit"`  // can he work there?
+}
+
+// CriterionScore is the answer for one category.
+type CriterionScore struct {
+	Score    int      `json:"score"`    // 0 to 10, checked in parseJobScore
+	Evidence []string `json:"evidence"` // exact quotes from the job text
+	Reason   string   `json:"reason"`
+}
+
+// RedFlag is one warning sign in the job text, e.g. "fluent Dutch required".
+type RedFlag struct {
+	Flag     string `json:"flag"`
+	Evidence string `json:"evidence"` // a quote from the job text
+}
+
+// Salary is what the job text says about pay.
+type Salary struct {
+	Text   *string `json:"text"`   // nil = the job text names no salary
+	Source string  `json:"source"` // "job_text" or "none"
 }
 
 type TokenUsage struct {
@@ -205,10 +232,10 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 					name  string
 					score int
 				}{
-					{"job responsibilities", score.JobResponsibilities.Score},
-					{"required qualifications", score.RequiredQualifications.Score},
-					{"preferred qualifications", score.PreferredQualifications.Score},
-					{"locations", score.Locations.Score},
+					{"tech_fit", score.Categories.TechFit.Score},
+					{"role_fit", score.Categories.RoleFit.Score},
+					{"seniority_fit", score.Categories.SeniorityFit.Score},
+					{"location_fit", score.Categories.LocationFit.Score},
 				}
 				for _, criterion := range criteria {
 					if criterion.score < 0 || criterion.score > 10 {
@@ -224,26 +251,66 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 	}
 }
 
+// criterionSchema is one category in scoreSchema (CriterionScore).
+// minimum/maximum are not supported here, so parseJobScore checks 0 to 10.
 var criterionSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
-		"score":    map[string]any{"type": "integer"},
-		"evidence": map[string]any{"type": "string"},
+		"score": map[string]any{"type": "integer", "description": "0 to 10"},
+		"evidence": map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "string"},
+			"description": "exact quotes from the job text",
+		},
+		"reason": map[string]any{"type": "string"},
 	},
-	"required":             []string{"score", "evidence"},
+	"required":             []string{"score", "evidence", "reason"},
 	"additionalProperties": false,
 }
 
+// scoreSchema is the answer the API must send (JobScore), as in
+// docs/phase2-plan.html, section 8. Every object needs
+// additionalProperties: false.
 var scoreSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
-		"job_responsibilities":     criterionSchema,
-		"required_qualifications":  criterionSchema,
-		"preferred_qualifications": criterionSchema,
-		"locations":                criterionSchema,
+		"categories": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"tech_fit":      criterionSchema,
+				"role_fit":      criterionSchema,
+				"seniority_fit": criterionSchema,
+				"location_fit":  criterionSchema,
+			},
+			"required":             []string{"tech_fit", "role_fit", "seniority_fit", "location_fit"},
+			"additionalProperties": false,
+		},
+		"red_flags": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"flag":     map[string]any{"type": "string"},
+					"evidence": map[string]any{"type": "string"},
+				},
+				"required":             []string{"flag", "evidence"},
+				"additionalProperties": false,
+			},
+		},
+		"location_verdict": map[string]any{"type": "string", "enum": []string{"eligible", "unclear", "not_eligible"}},
+		"employment_type":  map[string]any{"type": "string", "enum": []string{"full_time", "contract", "intern", "part_time", "unknown"}},
+		"salary": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"text":   map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
+				"source": map[string]any{"type": "string", "enum": []string{"job_text", "none"}},
+			},
+			"required":             []string{"text", "source"},
+			"additionalProperties": false,
+		},
+		"summary": map[string]any{"type": "string", "description": "1 or 2 lines for the alert"},
 	},
-	"required": []string{"job_responsibilities", "required_qualifications",
-		"preferred_qualifications", "locations"},
+	"required":             []string{"categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"},
 	"additionalProperties": false,
 }
 

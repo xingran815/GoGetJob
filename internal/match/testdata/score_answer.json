@@ -1,0 +1,25 @@
+{
+  "id": "msg_made_up_0001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "Made up: CUDA kernels, remote in the EU, on-call.",
+      "signature": "made-up-signature"
+    },
+    {
+      "type": "text",
+      "text": "{\"categories\":{\"tech_fit\":{\"score\":9,\"evidence\":[\"Write and tune CUDA kernels for LLM inference\",\"3+ years of C++ and CUDA\"],\"reason\":\"Core overlap: CUDA kernels in C++.\"},\"role_fit\":{\"score\":8,\"evidence\":[\"Own the inference stack end to end\"],\"reason\":\"Hands-on engineering, no management.\"},\"seniority_fit\":{\"score\":7,\"evidence\":[\"3+ years of C++ and CUDA\"],\"reason\":\"Mid to senior level.\"},\"location_fit\":{\"score\":10,\"evidence\":[\"Remote within the EU\"],\"reason\":\"Remote inside the EU.\"}},\"red_flags\":[{\"flag\":\"on-call\",\"evidence\":\"Join the on-call rotation\"}],\"location_verdict\":\"eligible\",\"employment_type\":\"full_time\",\"salary\":{\"text\":\"EUR 80,000 - 100,000\",\"source\":\"job_text\"},\"summary\":\"CUDA inference engineer, remote in the EU: strong match, but on-call.\"}"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 729,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 1113,
+    "output_tokens": 543
+  }
+}
