@@ -36,10 +36,16 @@ type JobScore struct {
 }
 
 type TokenUsage struct {
-	InputTokens              int64 `json:"input_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
+	// input that was neither written to nor read from the cache
+	InputTokens int64
+	// input read from the cache
+	CacheReadInputTokens int64
+	// input written into the cache on this call
+	CacheCreationInputTokens int64
+	// total input tokens, including cache reads and writes
+	TotalInputTokens int64
+	// everything the model wrote, including its hidden thinking
+	OutputTokens int64
 }
 
 func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputConfigEffort) anthropicConfig {
@@ -95,6 +101,7 @@ func getTokenUsage(message *anthropic.Message) TokenUsage {
 	usage.CacheReadInputTokens = message.Usage.CacheReadInputTokens
 	usage.CacheCreationInputTokens = message.Usage.CacheCreationInputTokens
 	usage.OutputTokens = message.Usage.OutputTokens
+	usage.TotalInputTokens = usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
 	return usage
 }
 
@@ -108,7 +115,6 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 					return JobScore{}, fmt.Errorf("extract LLM scoring results: %w", err)
 				}
 				// Validate the score values are within the expected range (0-10)
-				// TODO: Consider using a more robust validation library or schema validation for future improvements.
 				criteria := []struct {
 					name  string
 					score int
