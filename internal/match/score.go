@@ -2,7 +2,9 @@ package match
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed" // for //go:embed below
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,10 @@ const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
 //
 //go:embed score_v1.md
 var scorePrompt string
+
+// scorePromptPrefix starts every prompt_version. "v1" is the version of
+// score_v1.md: raise it by hand when you edit that file.
+const scorePromptPrefix = "score-v1-"
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -106,6 +112,14 @@ func readScoreProfile(path string) (string, error) {
 		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
 	}
 	return profile, nil
+}
+
+// promptVersion is the value for scores.prompt_version, e.g.
+// "score-v1-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// profile's SHA-256. Editing the profile changes it by itself.
+func promptVersion(profile string) string {
+	sum := sha256.Sum256([]byte(profile))
+	return scorePromptPrefix + hex.EncodeToString(sum[:])[:8]
 }
 
 func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*anthropic.Message, error) {

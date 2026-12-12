@@ -1434,3 +1434,32 @@ func TestScore_NoScorerLogsOneLineAndDoesNothing(t *testing.T) {
 		t.Errorf("log = %q, want one line that starts with \"match: score\" and says there is no scorer", lines)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 13. prompt_version (part B): "score-v1-" + first 8 hex digits of the
+//     profile's SHA-256, so editing the profile changes it
+// ---------------------------------------------------------------------------
+
+func TestPromptVersion(t *testing.T) {
+	profile := "GPU engineer, 5 years of CUDA, wants remote work in the EU." // made up
+
+	t.Run("prefix plus first 8 hex digits of SHA-256", func(t *testing.T) {
+		// "abc" is the standard SHA-256 test text: its hash starts with ba7816bf.
+		if got := promptVersion("abc"); got != "score-v1-ba7816bf" {
+			t.Errorf(`promptVersion("abc") = %q, want "score-v1-ba7816bf"`, got)
+		}
+	})
+
+	t.Run("same profile gives the same version", func(t *testing.T) {
+		if first, second := promptVersion(profile), promptVersion(profile); first != second {
+			t.Errorf("same profile, two versions: %q then %q", first, second)
+		}
+	})
+
+	t.Run("one changed letter gives a new version", func(t *testing.T) {
+		edited := "GPU engineer, 6 years of CUDA, wants remote work in the EU." // 5 → 6
+		if promptVersion(edited) == promptVersion(profile) {
+			t.Errorf("edited profile kept the version %q", promptVersion(profile))
+		}
+	})
+}
