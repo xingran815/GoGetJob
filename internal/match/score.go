@@ -73,7 +73,7 @@ type CriterionScore struct {
 	Reason   string   `json:"reason"`
 }
 
-// RedFlag is one warning sign in the job text, e.g. "fluent Dutch required".
+// RedFlag is one warning sign in the job text, e.g. "unpaid overtime expected".
 type RedFlag struct {
 	Flag     string `json:"flag"`
 	Evidence string `json:"evidence"` // a quote from the job text
@@ -312,47 +312,3 @@ var scoreSchema = map[string]any{
 	"required":             []string{"categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"},
 	"additionalProperties": false,
 }
-
-var sampleJobText string = `
-	System Engineer (Token Factory) 
-	location: Austin, Texas, United States; Remote; Remote - Europe
-	Responsibilities:
-
-	Develop and optimize low-level kernels and runtime components for AI inference 
-	Improve performance of inference engines GPU platforms 
-	Profile and debug system-level and hardware-level performance issues 
-	Integrate support for new hardware architectures (Hopper, Blackwell, Rubin) 
-	Collaborate with ML and backend teams to optimize end-to-end execution 
-	
-
-	Required Qualifications:
-
-	Strong proficiency in C++, OR expertise in GPU programming with a focus on low-level high-performance coding and memory management 
-	Experience in GPU programming or systems-level software development, e.g. operating system internals, kernel modules, or device drivers 
-	Hands-on experience with profiling and debugging tools to identify performance issues on both CPUs and GPUs, and the ability to optimize code based on those findings. 
-	Solid understanding of CPU/GPU architecture and memory hierarchy 
-	
-
-	Preferred Qualifications: 
-
-	Experience with GPU computing programming: CUDA, ROCm, CUTLASS, Cute, ThunderKittens, Triton, Pallas, Mosaic GPU 
-	Familiarity with ML inference runtimes (e.g. TensorRT, TVM) 
-	Knowledge of Linux internals, drivers, or compiler toolchains 
-	Experience with tools like perf, VTune, Nsight, or ROCm profiler 
-	Familiarity with popular inference engines (e.g. such as vLLM, sglang, TGI) 
-	
-
-	We conduct coding interviews as part of the process.
-
-	Benefits & Perks:
-
-	Competitive compensation
-	Career growth and learning opportunities
-	Flexibility and ownership
-	Collaborative and innovative culture
-	Opportunity to work on impactful AI projects
-	International environment and talented teams
-	What's it like to work at Nebius:
-
-	Fast moving - Bold thinking - Constant growth - Meaningful impact - Trust and real ownership - Opportunity to shape the future of AI 
-`

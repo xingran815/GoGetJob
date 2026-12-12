@@ -26,7 +26,7 @@ evidence: for each category, quote the parts of the job text your score rests on
 reason: one sentence on why you gave this score. Here you may refer to the profile.
 
 red_flags: things in the job text that the profile names as deal-breakers, or clear warning signs such as
-on-call or shift work, a required language the user does not speak, or a security clearance.
+unpaid overtime, pay only in equity, or unpaid trial work.
 Give each flag one exact quote from the job text. Give an empty list if there are none.
 
 location_verdict:

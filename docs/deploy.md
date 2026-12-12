@@ -9,7 +9,9 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
 ~/gogetjob/
   bin/gogetjob        the binary (bin/gogetjob.prev = the one before)
   config.yaml         settings
+  .env                API key (private, chmod 600, not in git)
   profile/prefilter.yaml   pre-filter word lists (private, not in git)
+  profile/score-profile.md the profile jobs are scored against (private)
   data/gogetjob.db    SQLite DB (WAL)
   logs/poll.log       poll output
   poll.sh             what cron calls every 30 min
@@ -65,3 +67,32 @@ ssh <vm> 'cd gogetjob && python3 -m venv venv && venv/bin/pip install -r require
 - When that Python can't import curl_cffi, `poll` logs it at the start
   and only the Workday boards fail (nothing is delisted).
 - `python: ""` under `workday:` goes back to Go's transport.
+
+## Scoring: API key and profile (#39)
+
+The scorer calls the Anthropic API. The VM needs, once, **before deploying
+a binary with the scorer**, the API key and the private score profile. The
+owner copies the key; Claude never handles it.
+
+```bash
+scp .env <vm>:gogetjob/.env
+scp profile/score-profile.md <vm>:gogetjob/profile/score-profile.md
+ssh <vm> 'chmod 600 gogetjob/.env gogetjob/profile/score-profile.md'
+```
+
+`.env` holds one line, `ANTHROPIC_API_KEY=...` (see `.env.example`). Cron
+reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
+
+```sh
+[ -f .env ] && { set -a; . ./.env; set +a; }
+```
+
+- `set -a` exports every variable the file sets, so `gogetjob poll` sees
+  the key. The `[ -f .env ]` check keeps a missing file from stopping the
+  whole poll.
+- Copy the profile again after every change. A new profile gives a new
+  `prompt_version`; jobs already scored keep their old score.
+- A missing or empty profile is one error when the scorer starts
+  (`readScoreProfile`), not one error per job.
+- `score.model` and `score.effort` in `config.yaml` are optional; left
+  out, the defaults in `internal/match/score.go` apply.

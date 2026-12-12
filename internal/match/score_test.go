@@ -62,6 +62,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -1647,14 +1648,119 @@ func TestReadScoreProfile(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 18. Part B, the request: prompt and profile go in the system prompt with
+//     the cache mark, the job text is the only user message, and the answer
+//     must follow scoreSchema. Without the mark or with the job in the
+//     system prompt, every call pays the full prompt again.
+// ---------------------------------------------------------------------------
+
+func TestSendMessage_RequestCachesPromptAndAsksForSchema(t *testing.T) {
+	answer := fakeAnswerBody(t, "end_turn", textBlock(answerTextWith(t, func(*JobScore) {})))
+	fake := newFakeAnthropicAPI(t, http.StatusOK, answer)
+	profile := "CUDA engineer, wants remote work in the EU." // made up
+	jobText := "Inference Engineer at Example GPU Cloud"     // made up
+	config := newAnthropicConfig(0, "", "")
+	client := newAnthropicClient(config, profile)
+
+	if _, err := client.sendMessage(context.Background(), jobText); err != nil {
+		t.Fatalf("sendMessage: %v", err)
+	}
+
+	var request struct {
+		Model     string `json:"model"`
+		MaxTokens int64  `json:"max_tokens"`
+		System    []struct {
+			Text         string `json:"text"`
+			CacheControl struct {
+				Type string `json:"type"`
+			} `json:"cache_control"`
+		} `json:"system"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"messages"`
+		OutputConfig struct {
+			Effort string `json:"effort"`
+			Format struct {
+				Type   string `json:"type"`
+				Schema any    `json:"schema"`
+			} `json:"format"`
+		} `json:"output_config"`
+	}
+	if err := json.Unmarshal(fake.lastRequest, &request); err != nil {
+		t.Fatalf("request is not JSON: %v\n%s", err, fake.lastRequest)
+	}
+
+	// --- system prompt: scorePrompt, then the profile, with the cache mark ---
+	if len(request.System) != 1 {
+		t.Fatalf("system has %d blocks, want 1", len(request.System))
+	}
+	system := request.System[0]
+	if !strings.HasPrefix(system.Text, scorePrompt) || !strings.HasSuffix(system.Text, profile) {
+		t.Errorf("system text = %q..., want scorePrompt, then the profile", system.Text[:min(80, len(system.Text))])
+	}
+	if system.CacheControl.Type != "ephemeral" {
+		t.Errorf("system cache_control.type = %q, want %q", system.CacheControl.Type, "ephemeral")
+	}
+	if strings.Contains(system.Text, jobText) {
+		t.Errorf("job text is in the system prompt; it must be only in the user message")
+	}
+
+	// --- messages: one user message, the job text ---
+	if len(request.Messages) != 1 || len(request.Messages[0].Content) != 1 {
+		t.Fatalf("messages = %+v, want one user message with one block", request.Messages)
+	}
+	message := request.Messages[0]
+	if message.Role != "user" || message.Content[0].Text != jobText {
+		t.Errorf("message = %+v, want role user and text %q", message, jobText)
+	}
+
+	// --- settings: model, max_tokens, effort and scoreSchema ---
+	if request.Model != config.model || request.MaxTokens != config.maxTokens {
+		t.Errorf("model, max_tokens = %q, %d, want %q, %d", request.Model, request.MaxTokens, config.model, config.maxTokens)
+	}
+	if request.OutputConfig.Effort != string(config.effort) {
+		t.Errorf("effort = %q, want %q", request.OutputConfig.Effort, config.effort)
+	}
+	if request.OutputConfig.Format.Type != "json_schema" {
+		t.Errorf("format.type = %q, want %q", request.OutputConfig.Format.Type, "json_schema")
+	}
+	// scoreSchema through JSON and back, so both sides hold the same Go types.
+	schemaJSON, err := json.Marshal(scoreSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantSchema any
+	if err := json.Unmarshal(schemaJSON, &wantSchema); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(request.OutputConfig.Format.Schema, wantSchema) {
+		t.Errorf("format.schema =\n  %v\nwant scoreSchema\n  %v", request.OutputConfig.Format.Schema, wantSchema)
+	}
+}
+
+// fakeAnthropicAPI is what newFakeAnthropicAPI started.
+type fakeAnthropicAPI struct {
+	lastRequest []byte // body of the last request, JSON
+}
+
 // newFakeAnthropicAPI starts a fake Anthropic API that answers every request
 // with status and body, and points newAnthropicClient at it: the SDK reads
 // ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (a made-up key) from the
 // environment. "x-should-retry: false" turns off the SDK's own retries, so a
 // 429 comes back at once.
-func newFakeAnthropicAPI(t *testing.T, status int, body []byte) {
+func newFakeAnthropicAPI(t *testing.T, status int, body []byte) *fakeAnthropicAPI {
 	t.Helper()
+	fake := &fakeAnthropicAPI{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("fake API: read request: %v", err)
+		}
+		fake.lastRequest = request
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("x-should-retry", "false")
 		w.WriteHeader(status)
@@ -1664,6 +1770,7 @@ func newFakeAnthropicAPI(t *testing.T, status int, body []byte) {
 	t.Setenv("ANTHROPIC_BASE_URL", server.URL)
 	t.Setenv("ANTHROPIC_API_KEY", "made-up-test-key")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // set in the shell, it would only add a warning
+	return fake
 }
 
 // fakeAnswerBody is an answer of the API (one message) with stopReason and

@@ -261,6 +261,18 @@ so a German title passes the title lists unseen.
   Buchhaltung, Vertrieb, Werkstudent, Praktikum, ...), with golden cases.
 - Check `(m/w/d)` and `(all genders)` in titles: they must not match a word.
 
+## Scoring: later (#28, #39)
+
+Left out of #28 and #39 on purpose:
+
+- **Score again after a profile change**: a new profile gives a new
+  `prompt_version`, but jobs already `scored` keep their old score. A
+  command to score old jobs again would fix that.
+- **Batch API**: half the price, but the answer comes within 24 h instead
+  of at once. Worth it for a large backlog, when alerts can wait.
+- **Company information** (size, stage), cached for about 30 days as in
+  the plan: gives the role and seniority scores more to go on.
+
 ## Smaller items
 
 - **Stuck detail jobs** (#9): after 3 failed detail requests a job stays
