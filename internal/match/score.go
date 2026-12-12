@@ -174,7 +174,6 @@ func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*ant
 	return message, nil
 }
 
-// token usage
 func getTokenUsage(message *anthropic.Message) TokenUsage {
 	var usage TokenUsage
 	usage.InputTokens = message.Usage.InputTokens

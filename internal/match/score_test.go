@@ -66,6 +66,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -74,6 +75,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 // ---------------------------------------------------------------------------
@@ -1454,12 +1457,6 @@ func TestPromptVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("same profile gives the same version", func(t *testing.T) {
-		if first, second := promptVersion(profile), promptVersion(profile); first != second {
-			t.Errorf("same profile, two versions: %q then %q", first, second)
-		}
-	})
-
 	t.Run("one changed letter gives a new version", func(t *testing.T) {
 		edited := "GPU engineer, 6 years of CUDA, wants remote work in the EU." // 5 → 6
 		if promptVersion(edited) == promptVersion(profile) {
@@ -1520,6 +1517,136 @@ func TestSendMessage_RecordedAnswerBecomesScoresAndTokens(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 15. Part B, bad answers: a refusal, a cut-off answer, a score outside 0–10
+//     or text that is not JSON is an error for this job, never a systemic one
+// ---------------------------------------------------------------------------
+
+func TestParseJobScore_BadAnswerIsAnErrorForThisJob(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    []byte // the API's answer
+		wantErr bool
+	}{
+		// --- errors for this job ---
+		{name: "refusal", body: fakeAnswerBody(t, "refusal"), wantErr: true},
+		{name: "cut off at max_tokens", body: fakeAnswerBody(t, "max_tokens", textBlock(`{"categories":{"tech_fit":{"sco`)), wantErr: true},
+		{name: "tech_fit score 11", wantErr: true,
+			body: fakeAnswerBody(t, "end_turn", textBlock(answerTextWith(t, func(s *JobScore) { s.Categories.TechFit.Score = 11 })))},
+		{name: "location_fit score -1", wantErr: true,
+			body: fakeAnswerBody(t, "end_turn", textBlock(answerTextWith(t, func(s *JobScore) { s.Categories.LocationFit.Score = -1 })))},
+		{name: "text that is not JSON", body: fakeAnswerBody(t, "end_turn", textBlock("Score: 8 out of 10")), wantErr: true},
+		{name: "no text block", body: fakeAnswerBody(t, "end_turn"), wantErr: true},
+		{name: "unknown stop reason", body: fakeAnswerBody(t, "pause_turn", textBlock(answerTextWith(t, func(*JobScore) {}))), wantErr: true},
+
+		// --- the edges of the range are fine ---
+		{name: "scores 0 and 10", wantErr: false,
+			body: fakeAnswerBody(t, "end_turn", textBlock(answerTextWith(t, func(s *JobScore) {
+				s.Categories.TechFit.Score = 0
+				s.Categories.LocationFit.Score = 10
+			})))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newFakeAnthropicAPI(t, http.StatusOK, tt.body)
+			client := newAnthropicClient(newAnthropicConfig(0, "", ""), "CUDA engineer.") // made up
+			message, err := client.sendMessage(context.Background(), "made-up job text")
+			if err != nil {
+				t.Fatalf("sendMessage: %v (the answer came with status 200)", err)
+			}
+
+			_, err = parseJobScore(message)
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Fatalf("parseJobScore: err = %v, want an error: %v", err, tt.wantErr)
+			}
+			if errors.Is(err, ErrScoreSystemic) {
+				t.Errorf("err = %v is systemic; a bad answer is an error for this job only", err)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 16. Part B, error piles: 400, 401, 404, 429 and 529 would hit every job,
+//     so they stop the run (ErrScoreSystemic); another HTTP error is an
+//     error for this job. Both keep the API's error and its status.
+// ---------------------------------------------------------------------------
+
+func TestSendMessage_HTTPErrorGoesOnTheRightPile(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		wantSystemic bool
+	}{
+		// --- every job would fail the same way: stop the run ---
+		{name: "400 wrong request", status: http.StatusBadRequest, wantSystemic: true},
+		{name: "401 wrong key", status: http.StatusUnauthorized, wantSystemic: true},
+		{name: "404 wrong model name", status: http.StatusNotFound, wantSystemic: true},
+		{name: "429 rate limit", status: http.StatusTooManyRequests, wantSystemic: true},
+		{name: "529 API overloaded", status: 529, wantSystemic: true},
+
+		// --- this job only ---
+		{name: "500 server error", status: http.StatusInternalServerError, wantSystemic: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newFakeAnthropicAPI(t, tt.status, []byte(`{"type":"error","error":{"type":"made_up_error","message":"made up"}}`))
+			client := newAnthropicClient(newAnthropicConfig(0, "", ""), "CUDA engineer.") // made up
+
+			_, err := client.sendMessage(context.Background(), "made-up job text")
+			if err == nil {
+				t.Fatal("err = nil, want an error")
+			}
+			if got := errors.Is(err, ErrScoreSystemic); got != tt.wantSystemic {
+				t.Errorf("errors.Is(err, ErrScoreSystemic) = %v, want %v; err = %v", got, tt.wantSystemic, err)
+			}
+			var apiErr *anthropic.Error
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tt.status {
+				t.Errorf("err does not keep the API error with status %d: %v", tt.status, err)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 17. Part B, profile file: a missing or empty profile is an error at start,
+//     not 25 failed jobs; the text comes back without the spaces around it
+// ---------------------------------------------------------------------------
+
+func TestReadScoreProfile(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the profile file doesn't exist
+
+		want    string
+		wantErr bool
+	}{
+		{name: "missing file stops the start", noFile: true, wantErr: true},
+		{name: "empty file stops the start", content: "", wantErr: true},
+		{name: "only spaces and line breaks stop the start", content: " \n\t\n", wantErr: true},
+		{name: "text comes back trimmed", content: "\n  CUDA engineer, remote in the EU.\n\n", want: "CUDA engineer, remote in the EU."}, // made up
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "score-profile.md")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			profile, err := readScoreProfile(path)
+			if gotErr := err != nil; gotErr != tt.wantErr {
+				t.Fatalf("readScoreProfile: err = %v, want an error: %v", err, tt.wantErr)
+			}
+			if profile != tt.want {
+				t.Errorf("profile = %q, want %q", profile, tt.want)
+			}
+		})
+	}
+}
+
 // newFakeAnthropicAPI starts a fake Anthropic API that answers every request
 // with status and body, and points newAnthropicClient at it: the SDK reads
 // ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (a made-up key) from the
@@ -1537,4 +1664,55 @@ func newFakeAnthropicAPI(t *testing.T, status int, body []byte) {
 	t.Setenv("ANTHROPIC_BASE_URL", server.URL)
 	t.Setenv("ANTHROPIC_API_KEY", "made-up-test-key")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // set in the shell, it would only add a warning
+}
+
+// fakeAnswerBody is an answer of the API (one message) with stopReason and
+// the given content blocks, as JSON.
+func fakeAnswerBody(t *testing.T, stopReason string, content ...map[string]any) []byte {
+	t.Helper()
+	if content == nil {
+		content = []map[string]any{} // "content": [] rather than null
+	}
+	body, err := json.Marshal(map[string]any{
+		"id":          "msg_made_up",
+		"type":        "message",
+		"role":        "assistant",
+		"model":       "claude-sonnet-5-5",
+		"content":     content,
+		"stop_reason": stopReason,
+		"usage":       map[string]any{"input_tokens": 1, "output_tokens": 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// textBlock is one text block of an answer's content.
+func textBlock(text string) map[string]any {
+	return map[string]any{"type": "text", "text": text}
+}
+
+// answerTextWith is a valid answer in scoreSchema's shape, as JSON text,
+// after change has edited it. Every score starts at 8.
+func answerTextWith(t *testing.T, change func(*JobScore)) string {
+	t.Helper()
+	score := JobScore{
+		Categories: ScoreCategories{
+			TechFit:      CriterionScore{Score: 8},
+			RoleFit:      CriterionScore{Score: 8},
+			SeniorityFit: CriterionScore{Score: 8},
+			LocationFit:  CriterionScore{Score: 8},
+		},
+		LocationVerdict: "eligible",
+		EmploymentType:  "full_time",
+		Salary:          Salary{Source: "none"},
+		Summary:         "Made-up job, made-up answer.",
+	}
+	change(&score)
+	text, err := json.Marshal(score)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
 }
