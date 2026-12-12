@@ -2,10 +2,13 @@ package match
 
 import (
 	"context"
+	_ "embed" // for //go:embed below
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -13,6 +16,12 @@ import (
 const defaultAnthropicModel = anthropic.ModelClaudeSonnet5_5
 const defaultAnthropicMaxTokens = 16000
 const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
+
+// scorePrompt holds the scoring instructions (prompt score_v1). They are
+// public and compiled into the binary; the private profile is added at start.
+//
+//go:embed score_v1.md
+var scorePrompt string
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -26,8 +35,9 @@ type anthropicConfig struct {
 }
 
 type anthropicClient struct {
-	client *anthropic.Client
-	config anthropicConfig
+	client       *anthropic.Client
+	config       anthropicConfig
+	systemPrompt string // scorePrompt + profile, joined once in newAnthropicClient
 }
 
 type CriterionScore struct {
@@ -72,12 +82,30 @@ func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputCo
 	}
 }
 
-func newAnthropicClient(config anthropicConfig) *anthropicClient {
+// newAnthropicClient joins scorePrompt and profile here, once, so every call
+// sends the same system prompt and the cache can serve it.
+func newAnthropicClient(config anthropicConfig, profile string) *anthropicClient {
 	client := anthropic.NewClient()
 	return &anthropicClient{
-		client: &client,
-		config: config,
+		client:       &client,
+		config:       config,
+		systemPrompt: scorePrompt + "\nThe user's profile:\n" + profile,
 	}
+}
+
+// readScoreProfile reads the private profile (profile/score-profile.md,
+// git-ignored) that every job is scored against. A missing or empty file
+// is an error: it must stop the start, not fail every job one by one.
+func readScoreProfile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read score profile: %w", err)
+	}
+	profile := strings.TrimSpace(string(data))
+	if profile == "" {
+		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
+	}
+	return profile, nil
 }
 
 func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*anthropic.Message, error) {
@@ -88,7 +116,7 @@ func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*ant
 			anthropic.NewUserMessage(anthropic.NewTextBlock(jobText)),
 		},
 		System: []anthropic.TextBlockParam{{
-			Text:         systemPrompt,                              // the same bytes on every call
+			Text:         c.systemPrompt,                            // the same bytes on every call
 			CacheControl: anthropic.NewCacheControlEphemeralParam(), // the mark
 		}},
 		OutputConfig: anthropic.OutputConfigParam{
@@ -204,21 +232,6 @@ var scoreSchema = map[string]any{
 		"preferred_qualifications", "locations"},
 	"additionalProperties": false,
 }
-
-const systemPrompt = `
-You are a helpful assistant that scores job description according to the user's experience and skills.
-The user's profile: (private, removed from history)
-You will be given a job description and you should score it from 0 to 10,
-where 0 means the job is not relevant at all to the user's experience and skills,
-and 10 means the job is highly relevant.
-Please score in the following criteria:
-1. job responsibilities: how well the job responsibilities match the user's experience and skills.
-2. required qualifications: how well the required qualifications match the user's experience and skills.
-3. preferred qualifications: how well the preferred qualifications match the user's experience and skills.
-4. location and remote work: how well the job location and remote work options match the user's preferences.
-Please provide evidence as well for your score,
-explaining which parts of the job description match the user's experience and skills, and which parts do not.
-`
 
 var sampleJobText string = `
 	System Engineer (Token Factory) 

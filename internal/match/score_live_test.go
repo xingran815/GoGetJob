@@ -3,6 +3,7 @@ package match
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -18,8 +19,13 @@ func TestSendMessage_Live(t *testing.T) {
 		t.Skip("set ANTHROPIC_LIVE=1 to call the real API (costs money)")
 	}
 
+	// go test runs inside internal/match, so the repo root is two folders up.
+	profile, err := readScoreProfile(filepath.Join("..", "..", "profile", "score-profile.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := newAnthropicConfig(0, "", "")
-	client := newAnthropicClient(config)
+	client := newAnthropicClient(config, profile)
 
 	ctx := context.Background()
 	llmCtx, cancel := context.WithTimeout(ctx, time.Duration(60)*time.Second)
