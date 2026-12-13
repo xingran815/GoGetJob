@@ -225,3 +225,59 @@ func (a fakeScorerAdapter) Score(ctx context.Context, job JobToScore) (ScoreAnsw
 		OutputTokens:  int64(answer.OutputTokens),
 	}, nil
 }
+
+// ---------------------------------------------------------------------------
+// The notify stage (issue #41)
+// ---------------------------------------------------------------------------
+
+// testNotifyConfig is the config of one notify run, as the tests set it.
+// The fields are the notify.* keys of config.yaml named in #41.
+type testNotifyConfig struct {
+	MinOverall float64 // notify.min_overall: the lowest overall that gets an alert
+	MaxPerRun  int     // notify.max_per_run: the most sends in one run, failed ones included
+	BaseURL    string  // notify.base_url: the web UI; a job's page is BaseURL + "/jobs/<id>"
+}
+
+// callNotifyStage runs RunNotify once on db, with the fake as its Sender.
+// sender == nil means "no sender": the stage then gets a plain nil, not a
+// wrapper around the nil fake (an interface that holds a nil pointer is
+// not == nil). now is the run's clock, written to state_changed_at.
+func callNotifyStage(ctx context.Context, db *sql.DB, sender *fakeSender, cfg testNotifyConfig, now time.Time) error {
+	stageCfg := NotifyConfig{
+		MinOverall: cfg.MinOverall,
+		MaxPerRun:  cfg.MaxPerRun,
+		BaseURL:    cfg.BaseURL,
+	}
+	if sender != nil { // else Sender stays a plain nil
+		stageCfg.Sender = fakeSenderAdapter{sender}
+	}
+	return RunNotify(ctx, db, stageCfg, now)
+}
+
+// fakeSenderAdapter makes the fake a Sender.
+type fakeSenderAdapter struct {
+	fake *fakeSender
+}
+
+// Send turns the alert into a testAlert and passes it to the fake. The
+// fake's systemic error becomes ErrNotifySystemic; both stay in the chain.
+func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) error {
+	err := a.fake.send(ctx, testAlert{
+		JobID:          alert.JobID,
+		Company:        alert.Company,
+		Title:          alert.Title,
+		Location:       alert.Location,
+		EmploymentType: alert.EmploymentType,
+		Hidden:         alert.Hidden,
+		Overall:        alert.Overall,
+		// AlertScores has the same fields as testCategoryScores, so Go converts it directly.
+		Scores:     testCategoryScores(alert.Scores),
+		Summary:    alert.Summary,
+		PostingURL: alert.PostingURL,
+		JobPageURL: alert.JobPageURL,
+	})
+	if errors.Is(err, errFakeSendSystemic) {
+		return fmt.Errorf("%w: %w", ErrNotifySystemic, err)
+	}
+	return err
+}

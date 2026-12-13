@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -55,6 +56,10 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	    role_fit: 0.25
 //	    seniority_fit: 0.20
 //	    location_fit: 0.15
+//	notify:
+//	  min_overall: 6.0
+//	  max_per_run: 10
+//	  base_url: http://gogetjob.example.test:8080
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -89,6 +94,11 @@ type fileConfig struct {
 		Workers        int                 `yaml:"workers"`         // 0 = the default (2)
 		Weights        *match.ScoreWeights `yaml:"weights"`         // nil = the default weights
 	} `yaml:"score"`
+	Notify struct {
+		MinOverall *float64 `yaml:"min_overall"` // a pointer: nil = key not set, 0 = every scored job
+		MaxPerRun  *int     `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no sends
+		BaseURL    string   `yaml:"base_url"`    // the web UI as the phone reaches it, e.g. "http://gogetjob.example.test:8080"; "" = no job page link
+	} `yaml:"notify"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
 		RefreshAfter string `yaml:"refresh_after"` // a Go duration: "24h"
@@ -368,6 +378,60 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 				path, sum, w.TechFit, w.RoleFit, w.SeniorityFit, w.LocationFit)
 		}
 		cfg.Weights = w
+	}
+	return cfg, nil
+}
+
+// Range of overall (computeOverall): notify.min_overall must be in it.
+const (
+	lowestOverall  = 0
+	highestOverall = 10
+)
+
+// loadNotifyConfig reads the notify stage settings from the YAML file at
+// path. A missing file or a missing key gives the default:
+//
+//	notify.min_overall  match.DefaultNotifyMinOverall
+//	notify.max_per_run  match.DefaultNotifyMaxPerRun
+//	notify.base_url     "" (alerts carry no job page link)
+//
+// A mistake is an error here, before any send: min_overall outside 0 to
+// 10 (no job, or every job, would get an alert), a negative max_per_run,
+// or a base_url that is not an http(s) address with a host. The caller
+// fills in cfg.Sender.
+func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+
+	// 1. The threshold. IsNaN: ".nan" in YAML passes every comparison.
+	cfg.MinOverall = match.DefaultNotifyMinOverall
+	if fc.Notify.MinOverall != nil {
+		cfg.MinOverall = *fc.Notify.MinOverall
+	}
+	if math.IsNaN(cfg.MinOverall) || cfg.MinOverall < lowestOverall || cfg.MinOverall > highestOverall {
+		return cfg, fmt.Errorf("config %s: notify.min_overall: must be in %d to %d, the range of overall, got %g",
+			path, lowestOverall, highestOverall, cfg.MinOverall)
+	}
+
+	// 2. The cap. nil = key not set; 0 = no sends, not the default.
+	cfg.MaxPerRun = match.DefaultNotifyMaxPerRun
+	if fc.Notify.MaxPerRun != nil {
+		cfg.MaxPerRun = *fc.Notify.MaxPerRun
+	}
+	if cfg.MaxPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: notify.max_per_run: must not be negative, got %d", path, cfg.MaxPerRun)
+	}
+
+	// 3. The web UI. A typo here would put a dead link in every alert.
+	cfg.BaseURL = strings.TrimSpace(fc.Notify.BaseURL)
+	if cfg.BaseURL == "" {
+		return cfg, nil
+	}
+	parsed, err := url.Parse(cfg.BaseURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return cfg, fmt.Errorf("config %s: notify.base_url: want an address like http://gogetjob.example.test:8080, got %q", path, cfg.BaseURL)
 	}
 	return cfg, nil
 }

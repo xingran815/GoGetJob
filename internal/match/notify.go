@@ -1,0 +1,287 @@
+package match
+
+// The notify stage (issue #41): each good job in state 'scored' goes to a
+// Sender once; a send that worked moves the job to 'notified'. The rules
+// and their tests are at the top of notify_test.go.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+)
+
+// maxNotifyAttempts is how many failed sends a job gets. After that the
+// stage leaves it 'scored' and counts it as stuck, until its content
+// changes (the upsert then sends it back to 'new').
+const maxNotifyAttempts = 3
+
+// Defaults of the notify.* keys in config.yaml, used when the file sets none.
+const (
+	DefaultNotifyMinOverall = 6.0 // a placeholder until a week of real scores shows where good jobs land
+	DefaultNotifyMaxPerRun  = 10  // sends in one run: a backlog never sends hundreds of messages at once
+)
+
+// ErrNotifySystemic means every job would fail the same way: stop the run,
+// change no row. A Sender wraps it: fmt.Errorf("%w: ...", match.ErrNotifySystemic).
+var ErrNotifySystemic = errors.New("send failure that every job would hit, stop the run")
+
+// Sender delivers one alert. The Telegram client is the real one (#43);
+// the tests use a fake (notify_fake_test.go). The rules for its error:
+//
+//	not caused by this alert → wraps ErrNotifySystemic: the run stops, no
+//	                           attempt is counted. Network down, timeout,
+//	                           5xx, 429, bad token, bot blocked, chat not found.
+//	caused by this alert     → any other error: attempts + 1, its text saved in
+//	                           applications.error. E.g. "message too long".
+//
+// So an outage never makes the best jobs stuck (3 failed sends, no reset).
+// Send returns within a bounded time (its HTTP client has a timeout), and
+// its error text never holds the bot token: it lands in the DB and the log.
+type Sender interface {
+	Send(ctx context.Context, alert Alert) error
+}
+
+// Alert is what the message about one job shows. The Sender chooses the
+// layout.
+type Alert struct {
+	JobID          int64       // jobs.id
+	Company        string      // companies.name
+	Title          string      // jobs.title
+	Location       string      // jobs.location; "" = unknown
+	EmploymentType string      // jobs.employment_type as the ATS writes it, e.g. "Full-time"; "" = unknown
+	Hidden         bool        // the company hid the job from its public board (jobs.is_listed = 0)
+	Overall        float64     // overall of the job's newest scores row, 0 to 10
+	Scores         AlertScores // the four category scores of that row
+	Summary        string      // the summary of that row (scores.reasoning): 1 or 2 lines
+	PostingURL     string      // jobs.url: the posting on the company's board
+	JobPageURL     string      // the job's page in the web UI (#42); "" when notify.base_url is not set
+}
+
+// AlertScores are the four category scores of one scores row, 0 to 10 each.
+type AlertScores struct {
+	TechFit      int
+	RoleFit      int
+	SeniorityFit int
+	LocationFit  int
+}
+
+// NotifyConfig is what the notify stage needs for one run: the sender, as
+// ScoreConfig holds the scorer, and the notify.* keys of config.yaml.
+type NotifyConfig struct {
+	Sender     Sender  // who delivers; nil = no sender yet (#43): the stage logs one line and does nothing
+	MinOverall float64 // the lowest overall that gets an alert, e.g. 6.0
+	MaxPerRun  int     // most sends in one run, failed ones included; 0 = none
+	BaseURL    string  // the web UI, e.g. "http://gogetjob.example.test:8080"; "" = alerts carry no job page link
+}
+
+// overallTolerance forgives the rounding of computeOverall at the
+// threshold: scores 4, 10, 8, 2 with the default weights give
+// 5.9999999999999991, not 6, and must still reach min_overall 6.
+const overallTolerance = 1e-9
+
+// scoredJob is one good job ready for a send, with its failed sends so far.
+type scoredJob struct {
+	Attempts int   // failed sends so far; always < maxNotifyAttempts
+	Alert    Alert // what the sender is given
+}
+
+// scoredJobCounts are the listed jobs in state 'scored', in three groups.
+// Only the ready ones are loaded; the others need a count of their own.
+type scoredJobCounts struct {
+	below int // overall below the threshold: no send
+	ready int // at or above the threshold, attempts < maxNotifyAttempts
+	stuck int // at or above the threshold, attempts reached maxNotifyAttempts
+}
+
+// notifyCounts are the numbers of the summary log line that sendAlerts counts.
+type notifyCounts struct {
+	sent   int
+	failed int
+}
+
+// newestScoreJoin joins each job to its newest scores row: the one saved
+// last (highest id). Older rows stay as history and decide nothing. The
+// query must name applications "a" and the scores row is then "s".
+const newestScoreJoin = `
+	JOIN (SELECT job_id, MAX(id) AS id FROM scores GROUP BY job_id) newest ON newest.job_id = a.job_id
+	JOIN scores s ON s.id = newest.id`
+
+// countScoredJobs counts the listed jobs in state 'scored' by their newest
+// overall and their failed sends (see scoredJobCounts).
+func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (scoredJobCounts, error) {
+	threshold := minOverall - overallTolerance
+	var counts scoredJobCounts
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE s.overall < ?),
+		       COUNT(*) FILTER (WHERE s.overall >= ? AND a.attempts < ?),
+		       COUNT(*) FILTER (WHERE s.overall >= ? AND a.attempts >= ?)
+		FROM applications a
+		JOIN jobs j ON j.id = a.job_id`+newestScoreJoin+`
+		WHERE a.state = ?
+		  AND j.delisted_at IS NULL`,
+		threshold, threshold, maxNotifyAttempts, threshold, maxNotifyAttempts, stateScored).
+		Scan(&counts.below, &counts.ready, &counts.stuck)
+	if err != nil {
+		return scoredJobCounts{}, fmt.Errorf("notify: count scored jobs: %w", err)
+	}
+	return counts, nil
+}
+
+// loadScoredJobs returns at most cfg.MaxPerRun ready jobs with their
+// alerts, highest overall first. A delisted job is left alone: nobody can
+// apply to it. A hidden job (is_listed = 0) is loaded like any other.
+func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
+	// COALESCE: a NULL location or employment type is missing data, read as "".
+	// max: SQLite reads a negative LIMIT as "no limit".
+	rows, err := db.QueryContext(ctx, `
+		SELECT a.attempts, j.id, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
+		       s.overall, s.categories, s.reasoning, j.url
+		FROM applications a
+		JOIN jobs j      ON j.id = a.job_id
+		JOIN companies c ON c.id = j.company_id`+newestScoreJoin+`
+		WHERE a.state = ?
+		  AND j.delisted_at IS NULL
+		  AND a.attempts < ?
+		  AND s.overall >= ?
+		ORDER BY s.overall DESC, j.first_seen_at DESC, j.id DESC
+		LIMIT ?`, stateScored, maxNotifyAttempts, cfg.MinOverall-overallTolerance, max(0, cfg.MaxPerRun))
+	if err != nil {
+		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
+	}
+	defer rows.Close()
+
+	var jobs []scoredJob
+	for rows.Next() {
+		var job scoredJob
+		var categoriesJSON string
+		alert := &job.Alert
+		if err := rows.Scan(&job.Attempts, &alert.JobID, &alert.Company, &alert.Title, &alert.Location, &alert.EmploymentType,
+			&alert.Hidden, &alert.Overall, &categoriesJSON, &alert.Summary, &alert.PostingURL); err != nil {
+			return nil, fmt.Errorf("notify: load scored jobs: scan: %w", err)
+		}
+		if alert.Scores, err = decodeAlertScores(categoriesJSON); err != nil {
+			return nil, fmt.Errorf("notify: load scored jobs: job %d: %w", alert.JobID, err)
+		}
+		alert.JobPageURL = jobPageURL(cfg.BaseURL, alert.JobID)
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
+	}
+	return jobs, nil
+}
+
+// decodeAlertScores reads the four scores out of scores.categories, the
+// answer's "categories" object as saveScore stores it.
+func decodeAlertScores(categoriesJSON string) (AlertScores, error) {
+	var categories ScoreCategories
+	if err := json.Unmarshal([]byte(categoriesJSON), &categories); err != nil {
+		return AlertScores{}, fmt.Errorf("decode scores.categories: %w", err)
+	}
+	return AlertScores{
+		TechFit:      categories.TechFit.Score,
+		RoleFit:      categories.RoleFit.Score,
+		SeniorityFit: categories.SeniorityFit.Score,
+		LocationFit:  categories.LocationFit.Score,
+	}, nil
+}
+
+// jobPageURL is the job's page in the web UI: "http://gogetjob.example.test:8080"
+// and job 42 give ".../jobs/42". A trailing "/" of baseURL is dropped.
+// "" when baseURL is "": no web UI yet.
+func jobPageURL(baseURL string, jobID int64) string {
+	if baseURL == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/jobs/%d", strings.TrimRight(baseURL, "/"), jobID)
+}
+
+// sendAlerts hands each job's alert to sender, one at a time, in the order
+// given, and saves what each send did. The first line that fits wins:
+//
+//	the send worked              → 'notified' (saveNotified)
+//	the run was cancelled        → row unchanged, the run stops
+//	a systemic error             → row unchanged, the run stops
+//	any other error              → stays 'scored', attempts + 1, error saved
+//
+// No send starts after a stop. It returns an error only when the run must
+// stop (also after a database error); the counts are returned in every case.
+func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender, changedAt string) (notifyCounts, error) {
+	var counts notifyCounts
+	for _, job := range jobs {
+		alert := job.Alert
+		if err := ctx.Err(); err != nil {
+			return counts, fmt.Errorf("notify: stopped: %w", err)
+		}
+
+		sendErr := sender.Send(ctx, alert)
+		switch {
+		case sendErr == nil:
+			// The alert is out: save it even when the run is being
+			// cancelled, or the next run sends it again.
+			saved, err := saveNotified(context.WithoutCancel(ctx), db, alert.JobID, changedAt)
+			if err != nil {
+				return counts, err
+			}
+			if !saved {
+				log.Printf("match: notify sent job=%d, but its state changed since the load: not saved as notified", alert.JobID)
+			}
+			counts.sent++
+		case ctx.Err() != nil:
+			// The run was cancelled during the send (cron kill, Ctrl-C), so the
+			// send failed: not this job's fault, no attempt is counted.
+			return counts, fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, ctx.Err())
+		case errors.Is(sendErr, ErrNotifySystemic):
+			// Every job would fail the same way: nothing is this job's fault.
+			return counts, fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, sendErr)
+		default:
+			if err := saveSendFailure(ctx, db, alert.JobID, sendErr, changedAt); err != nil {
+				return counts, err
+			}
+			counts.failed++
+			log.Printf("match: notify failed job=%d attempt=%d of %d: %v", alert.JobID, job.Attempts+1, maxNotifyAttempts, sendErr)
+		}
+	}
+	return counts, nil
+}
+
+// saveNotified moves a job whose alert went out to 'notified': attempts,
+// error and last_failed_at cleared. Called only after the send worked: at
+// least once. saved is false when the job is no longer 'scored' (it
+// changed since the load): then nothing is written.
+func saveNotified(ctx context.Context, db *sql.DB, jobID int64, changedAt string) (saved bool, err error) {
+	// "AND state = stateScored": never overwrite a state set since the load.
+	result, err := db.ExecContext(ctx, `
+		UPDATE applications
+		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL, last_failed_at = NULL
+		WHERE job_id = ? AND state = ?`,
+		stateNotified, changedAt, jobID, stateScored)
+	if err != nil {
+		return false, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+	}
+	movedRows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+	}
+	return movedRows == 1, nil
+}
+
+// saveSendFailure records one failed send on the job's row: attempts + 1,
+// error saved, last_failed_at = failedAt (migration 007's rule). The job
+// stays 'scored' and state_changed_at stays: nothing about its state
+// changed. At maxNotifyAttempts it is stuck.
+func saveSendFailure(ctx context.Context, db *sql.DB, jobID int64, sendErr error, failedAt string) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE applications
+		SET attempts = attempts + 1, error = ?, last_failed_at = ?
+		WHERE job_id = ? AND state = ?`,
+		sendErr.Error(), failedAt, jobID, stateScored)
+	if err != nil {
+		return fmt.Errorf("notify: save failed send of job %d: %w", jobID, err)
+	}
+	return nil
+}
