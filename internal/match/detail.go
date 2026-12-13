@@ -18,8 +18,8 @@ import (
 // DefaultDetailMaxPerRun is the cap of detail requests in one run, used
 // when the config file does not set detail.max_per_run. 500 requests take
 // 3 to 10 minutes when companies take turns, and about 22 minutes for one
-// Workday company's backlog (2.6 s each with SameCompanyDelay): inside the
-// 30 minutes between two polls.
+// Workday company's backlog (2.6 s each with SameCompanyDelay): there
+// DefaultDetailTimeBudget ends the run first, and the rest wait.
 const DefaultDetailMaxPerRun = 500
 
 // DefaultDetailRequestDelay is the pause between two detail requests, used
@@ -31,6 +31,19 @@ const DefaultDetailRequestDelay = 250 * time.Millisecond
 // source with a host per board (issue #35), used when the config file does
 // not set detail.same_company_delay.
 const DefaultDetailSameCompanyDelay = 2 * time.Second
+
+// DefaultDetailHostFailuresInARow is how many failed detail requests in a
+// row stop a host for the rest of the run (issue #32), used when the
+// config file does not set detail.host_failures_in_a_row. A host that is
+// down then costs 5 request deadlines and 5 attempts per run, not one of
+// each for every job waiting on it.
+const DefaultDetailHostFailuresInARow = 5
+
+// DefaultDetailTimeBudget is how long after the run's first detail request
+// new requests may start (issue #32), used when the config file does not
+// set detail.time_budget. It catches what the stop per host does not: a
+// slow host that still answers, or many hosts failing at once.
+const DefaultDetailTimeBudget = 10 * time.Minute
 
 // maxDetailAttempts is how many failed requests a job gets. After that the
 // stage leaves it 'kept' and counts it as stuck for stuckWait, or until its
@@ -51,6 +64,13 @@ type DetailConfig struct {
 	// request before went to the same company, or to the same host of a
 	// source with a host per board; the longer one wins.
 	SameCompanyDelay time.Duration
+	// HostFailuresInARow failed requests in a row stop a host for this run;
+	// 0 or less = DefaultDetailHostFailuresInARow: the stop is never off.
+	HostFailuresInARow int
+	// TimeBudget is how long after the run's first request new requests may
+	// start; 0 or less = DefaultDetailTimeBudget: the budget is never off.
+	TimeBudget time.Duration
+	clock      func() time.Time // reads the time for TimeBudget; nil = time.Now. Tests set a fake clock.
 	// The pre-filter's rules for what a detail may bring new (see
 	// decideAfterDetail). Empty = drop nothing, as without prefilter.yaml.
 	EmploymentTypeDrop []string      // as PrefilterConfig.EmploymentTypeDrop, e.g. "Intern"
@@ -267,13 +287,18 @@ func takeTurns(queues [][]keptJob) []keptJob {
 // one job, the first line that fits wins:
 //
 //	attempts >= maxDetailAttempts → no request, counted stuck
-//	its host said slow down       → no request, counted waiting
+//	its host is stopped           → no request, counted waiting
 //	the cap is used up            → no request, counted waiting
+//	the time budget is used up    → no request, counted waiting
 //	request works                 → description saved, 'detailed', counted fetched
 //	  … and its new type or places drop it → 'filtered_out' with reason, also counted dropped
-//	request: ErrRateLimited       → row unchanged; no more requests to that host
+//	request: ErrRateLimited       → row unchanged; its host is stopped
 //	request: any other error      → stays 'kept', attempts + 1, error saved, counted failed
+//	  … and its host's last cfg.HostFailuresInARow requests all failed → its host is stopped
 //	request works, but the job is no longer 'kept' → nothing saved, in no counter
+//
+// The stop per host and the time budget (issue #32): see the top of
+// detail_stop_test.go.
 //
 // Every request sent lowers the cap, also a rate-limited one. The loop
 // never stops early at cap 0, so every job gets its line. A job whose
@@ -282,7 +307,8 @@ func takeTurns(queues [][]keptJob) []keptJob {
 // failed.
 //
 // Between two requests it pauses cfg.RequestDelay: not before the first
-// one, and not for a job that gets no request. When the request before
+// one, and not for a job that gets no request (only the job that finds the
+// time budget used up has waited its pause). When the request before
 // went to the same company, it pauses cfg.SameCompanyDelay if that is
 // longer: after the turns (orderInTurns), only a company with jobs left
 // over the others has requests in a row. The same goes for the same host
@@ -290,10 +316,14 @@ func takeTurns(queues [][]keptJob) []keptJob {
 // two companies on one host. An ATS-wide host (requestHost gives the ATS
 // name) is shared by all its companies, so there only the company counts.
 func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
+	cfg = withDetailDefaults(cfg)
 	var counts detailCounts
 	requestsLeft := cfg.MaxPerRun
-	rateLimitedHosts := map[string]bool{} // hosts that said slow down in this run (see requestHost)
+	stoppedHosts := map[string]bool{}  // hosts that get no more requests in this run (see requestHost)
+	failuresInARow := map[string]int{} // host → its failed requests since its last answer
+	isBudgetUsedUp := false
 	hasSentRequest := false
+	var firstRequestAt time.Time   // starts the time budget
 	var lastRequestCompanyID int64 // the company of the last request sent
 	var lastRequestHost string     // and its host (see requestHost)
 
@@ -307,7 +337,7 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 			continue
 		}
 		host := requestHost(cfg.Sources, job)
-		if rateLimitedHosts[host] || requestsLeft <= 0 {
+		if stoppedHosts[host] || requestsLeft <= 0 || isBudgetUsedUp {
 			counts.waiting++
 			continue
 		}
@@ -322,6 +352,17 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 			if err := pause(ctx, delay); err != nil {
 				return counts, fmt.Errorf("detail: stopped: %w", err)
 			}
+			// After the pause, just before the request: none starts after the budget.
+			if cfg.clock().Sub(firstRequestAt) >= cfg.TimeBudget {
+				isBudgetUsedUp = true
+				log.Printf("match: detail time budget %s used up after %d requests: no more requests in this run",
+					cfg.TimeBudget, cfg.MaxPerRun-requestsLeft)
+				counts.waiting++
+				continue
+			}
+		}
+		if !hasSentRequest {
+			firstRequestAt = cfg.clock()
 		}
 		hasSentRequest = true
 		lastRequestCompanyID = job.CompanyID
@@ -333,7 +374,7 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 		// The special error first: errors.Is also sees it inside a wrapped error.
 		switch {
 		case errors.Is(err, source.ErrRateLimited):
-			rateLimitedHosts[host] = true
+			stoppedHosts[host] = true
 			log.Printf("match: detail rate limited ats=%s host=%s job=%d: no more requests to this host in this run", job.ATS, host, job.ID)
 		case err != nil && ctx.Err() != nil:
 			return counts, fmt.Errorf("detail: stopped: %w", ctx.Err())
@@ -343,7 +384,14 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 			}
 			counts.failed++
 			log.Printf("match: detail failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxDetailAttempts, err)
+			failuresInARow[host]++
+			if failuresInARow[host] >= cfg.HostFailuresInARow {
+				stoppedHosts[host] = true
+				log.Printf("match: detail host stopped ats=%s host=%s job=%d failures=%d: no more requests to this host in this run; last error: %v",
+					job.ATS, host, job.ID, failuresInARow[host], err)
+			}
 		default:
+			failuresInARow[host] = 0 // the host answered: it works
 			newState, reason := decideAfterDetail(job, detail, cfg)
 			saved, err := saveDetail(ctx, db, job, detail, newState, reason, changedAt)
 			if err != nil {
@@ -363,6 +411,22 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 		}
 	}
 	return counts, nil
+}
+
+// withDetailDefaults returns cfg with the defaults in the fields whose 0
+// or less means "the default", so the stop per host and the time budget
+// are never off.
+func withDetailDefaults(cfg DetailConfig) DetailConfig {
+	if cfg.HostFailuresInARow <= 0 {
+		cfg.HostFailuresInARow = DefaultDetailHostFailuresInARow
+	}
+	if cfg.TimeBudget <= 0 {
+		cfg.TimeBudget = DefaultDetailTimeBudget
+	}
+	if cfg.clock == nil {
+		cfg.clock = time.Now
+	}
+	return cfg
 }
 
 // requestHost names the host a detail request of job goes to: what a 429

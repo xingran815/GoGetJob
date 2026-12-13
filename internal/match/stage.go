@@ -92,8 +92,8 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //     stored detail is still fresh): 'detailed', all in one transaction.
 //  2. Jobs that need a request, companies and ATSs taking turns
 //     (orderInTurns), at most cfg.MaxPerRun requests, one at a time with
-//     a pause of cfg.RequestDelay between two. See fetchDetails for what
-//     each answer does.
+//     a pause of cfg.RequestDelay between two, until cfg.TimeBudget is
+//     used up. See fetchDetails for what each answer does.
 //
 // now is the run's clock, written to state_changed_at and
 // detail_fetched_at (UTC RFC 3339). No transaction is open during a
@@ -109,7 +109,8 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //	dropped  of the fetched jobs: those whose new employment type or location
 //	         the pre-filter drops; now 'filtered_out' with its reason
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
-//	waiting  no request this run: the cap was used up, or the host said slow down
+//	waiting  no request this run: the cap or the time budget was used up, or
+//	         its host was stopped (a 429, or cfg.HostFailuresInARow failures in a row)
 //	stuck    no request: attempts reached maxDetailAttempts, and the last
 //	         failure is less than stuckWait ago
 //

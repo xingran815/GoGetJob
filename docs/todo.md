@@ -61,6 +61,17 @@ the run (Workday: that tenant; SmartRecruiters: all its companies). One
 request at a time, `detail.request_delay` between two. Log line:
 `match: detail rate limited ats=… host=… job=…`.
 
+Since #32 two more things end the requests of a run; nothing is saved, the
+next run starts fresh:
+
+- 5 failed requests in a row to one host (`detail.host_failures_in_a_row`)
+  stop that host. Log line: `match: detail host stopped ats=… host=… job=…
+  failures=5 …`. Every failed request counts, also a 404 of a job that just
+  left the board: 5 such jobs in a row stop a healthy host for one run.
+- No new request starts 10 min after the run's first one
+  (`detail.time_budget`). Log line: `match: detail time budget 10m0s used
+  up after N requests …`.
+
 No 429 seen yet. **When one shows up, investigate before changing code:**
 
 - Which ATS, how many companies in the same run, at what time?
