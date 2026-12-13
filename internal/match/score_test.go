@@ -10,8 +10,10 @@ package match
 // names another source:
 //
 //   - allowed calls = the smaller of the cap per run and (the cap per day −
-//     the scores rows made today), never below 0. Failed calls use the cap
-//     per run too; stuck and delisted jobs do not.
+//     the calls made today), never below 0. Every call that reached the
+//     scorer counts in both, whatever happens to its job afterwards; a
+//     systemic error or a call cut off by the stop does not. Stuck and
+//     delisted jobs use neither.
 //   - Answer passes the checks → one new scores row, and state 'scored',
 //     attempts 0, error NULL, state_changed_at = now. Both in one
 //     transaction. Old scores rows of the job stay.
@@ -1079,6 +1081,69 @@ func TestScore_CapPerDayCountsFailedCalls(t *testing.T) {
 		if n := scorer.callCount(); n != run.wantCallsSoFar {
 			t.Errorf("after the run %v later: %d calls so far, want %d", run.after, n, run.wantCallsSoFar)
 		}
+	}
+}
+
+// A call stays counted whatever happens to its job afterwards. In every
+// case job 1 gets some calls, then 3 new jobs wait, and the cap per day
+// has room for exactly 1 more call.
+func TestScore_CapPerDayCountsEveryCall(t *testing.T) {
+	cutOff := errors.New("fake scorer: the answer was cut off (a made-up job error)")
+	tests := []struct {
+		name      string
+		job1Calls int
+		callJob1  func(t *testing.T, db *sql.DB, scorer *fakeScorer, jobID int64, run func())
+	}{
+		{"failed twice, then scored", 3, func(_ *testing.T, _ *sql.DB, scorer *fakeScorer, _ int64, run func()) {
+			scorer.failWith(1, cutOff)
+			run()
+			run()
+			scorer.answerWith(1, goodScoreResult())
+			run()
+		}},
+		{"failed, then its content changed", 1, func(t *testing.T, db *sql.DB, scorer *fakeScorer, jobID int64, run func()) {
+			scorer.failWith(1, cutOff)
+			run()
+			setBackToNew(t, db, jobID)
+		}},
+		{"its content changed during the call", 1, func(t *testing.T, db *sql.DB, scorer *fakeScorer, jobID int64, run func()) {
+			scorer.duringCall = func(context.Context, testScoreJob) { setBackToNew(t, db, jobID) }
+			run()
+			scorer.duringCall = nil
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			company := addScoreCompany(t, db)
+			jobID := addScoreJob(t, db, company, 1, scoreJob{})
+			scorer := newFakeScorer()
+			cfg := defaultScoreConfig()
+			cfg.MaxPerDay = tt.job1Calls + 1
+			captureLog(t)
+			now := scoreNow
+			run := func() {
+				runScoreStage(t, db, scorer, cfg, now)
+				now = now.Add(time.Minute)
+			}
+
+			tt.callJob1(t, db, scorer, jobID, run)
+			addScoreJobs(t, db, company, 2, 4, scoreJob{})
+			run()
+
+			if n := scorer.callCount(); n != tt.job1Calls+1 {
+				t.Errorf("%d calls, want %d (%d for job 1, then 1 more)", n, tt.job1Calls+1, tt.job1Calls)
+			}
+		})
+	}
+}
+
+// setBackToNew does to the job's row what the upsert does when the job's
+// content changes. t.Error, not t.Fatal: a worker goroutine may call it.
+func setBackToNew(t *testing.T, db *sql.DB, jobID int64) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE applications SET state = 'new', attempts = 0, error = NULL WHERE job_id = ?`, jobID); err != nil {
+		t.Error(err)
 	}
 }
 
