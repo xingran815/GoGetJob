@@ -26,8 +26,8 @@ import (
 //
 //	1. read the list ─────────────▶ job page URLs  (sitemap, sitemap index, or ItemList)
 //	2. look in the page cache ────▶ jobs already read
-//	3. read missing / old pages ──▶ at most PagesPerFetch, one after another, with the
-//	                                pause that robots.txt asks for (Crawl-delay)
+//	3. read missing / old pages ──▶ at most PagesPerFetch, one after another
+//	                                (pause: page_delay, or a longer Crawl-delay of robots.txt)
 //	4. every listed URL has an entry? ── yes ▶ jobs ── no ▶ error (the next poll goes on)
 //	   most page reads failed? ───────── yes ▶ error (the site blocks its job pages)
 //
@@ -63,15 +63,18 @@ const (
 )
 
 const (
-	jsonLDFetchTimeout      = 5 * time.Minute        // deadline for one board: 200 pages, a second apart, take 4 to 5 minutes
-	jsonLDTypicalPageTime   = 400 * time.Millisecond // what one job page request is taken to cost when pages are planned (pagesThatFit)
-	jsonLDMaxJobURLs        = 5000                   // a longer list is more likely a wrong slug than a board
-	jsonLDMaxListedURLs     = 50000                  // most <loc>s of the list and its child sitemaps together, before the filter
-	jsonLDMaxChildSitemaps  = 20                     // most child sitemaps of one sitemap index
-	jsonLDMaxRedirects      = 10                     // the same limit as Go's default client
-	jsonLDHTMLTailBytes     = 1024                   // </html> must be this close to the end of a page
-	jsonLDMaxErrorTextBytes = 200                    // most bytes of the site's text quoted in one error (quoteSiteText)
+	jsonLDFetchTimeout      = 5 * time.Minute // deadline for one board: 200 pages, a second apart, take 4 to 5 minutes
+	jsonLDMaxJobURLs        = 5000            // a longer list is more likely a wrong slug than a board
+	jsonLDMaxListedURLs     = 50000           // most <loc>s of the list and its child sitemaps together, before the filter
+	jsonLDMaxChildSitemaps  = 20              // most child sitemaps of one sitemap index
+	jsonLDMaxRedirects      = 10              // the same limit as Go's default client
+	jsonLDHTMLTailBytes     = 1024            // </html> must be this close to the end of a page
+	jsonLDMaxErrorTextBytes = 200             // most bytes of the site's text quoted in one error (quoteSiteText)
 )
+
+// jsonLDTypicalPageTime is what one job page request is taken to cost
+// when pages are planned (pagesThatFitIn).
+const jsonLDTypicalPageTime = 400 * time.Millisecond
 
 // jsonLDFailedReadsBeforeBoardFails is how many page reads of one fetch
 // must fail (and be more than half of its reads) before the whole board
@@ -87,7 +90,7 @@ type JSONLD struct {
 	cacheDir      string
 	refreshAfter  time.Duration
 	pagesPerFetch int
-	pageDelay     time.Duration    // shortest pause between two job pages; tests set 0 so they do not sleep
+	pageDelay     time.Duration    // tests set 0 so they do not sleep
 	now           func() time.Time // the clock; tests set a fixed one
 }
 
@@ -275,13 +278,10 @@ func (j *JSONLD) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return nil, pages.notFinishedError(slug, readCount, len(jobURLs))
 	}
 	if pages.isMostlyFailed() {
-		// The old entries would still give a board, but a stale one, and
-		// nobody would know: the poller must count this fetch as failed.
 		return nil, fmt.Errorf("jsonld %s: %s; most page reads failed, so the board fails (its old entries are kept)", slug, pages.failedReadsText())
 	}
-
-	// No error reaches the poller, so what went wrong is logged here.
 	if pages.rateLimitedBy != nil {
+		// No error reaches the poller, so the 429 (and its Retry-After) is logged here.
 		log.Printf("jsonld %s: refresh stopped by %v; the old entries are kept", slug, pages.rateLimitedBy)
 	}
 	if pages.failedCount > 0 {
@@ -366,21 +366,12 @@ func (j *JSONLD) clientOnBoardHost(board jsonLDBoard) *http.Client {
 
 // jobPagesRead is how the page loop of one fetch went.
 type jobPagesRead struct {
-	triedCount    int    // page reads that gave an answer or failed; not the 429, not a read cut by the context
-	failedCount   int    // how many of triedCount failed
-	firstFailure  string // "<url>: <reason>" of the first page read that failed (not a 429); "" = none
 	rateLimitedBy error  // "<url>: status 429 (Retry-After ...)" of the page that stopped the loop; nil = none
+	firstFailure  string // "<url>: <reason>" of the first page read that failed (not a 429); "" = none
+	failedCount   int    // how many page reads failed (not a 429)
+	triedCount    int    // page reads that gave an answer or failed; not the 429, not a read cut by the context
 	stoppedBy     error  // the context ended (the poller's deadline, a cancel); the loop stopped there
 	outOfTime     bool   // one more page would not fit before the deadline; the loop stopped there
-}
-
-// recordFailure counts one failed page read and keeps the first one's
-// URL and reason.
-func (pages *jobPagesRead) recordFailure(pageURL string, reason error) {
-	pages.failedCount++
-	if pages.firstFailure == "" {
-		pages.firstFailure = pageURL + ": " + reason.Error()
-	}
 }
 
 // isMostlyFailed reports whether the page reads of this fetch failed so
@@ -416,7 +407,7 @@ func (pages jobPagesRead) notFinishedError(slug string, readCount, listedCount i
 	case pages.stoppedBy != nil, pages.outOfTime:
 		message = fmt.Sprintf("jsonld %s: not finished: stopped by the fetch deadline after %d of %d job pages", slug, readCount, listedCount)
 	}
-	if pages.failedCount > 0 {
+	if pages.firstFailure != "" {
 		message += "; " + pages.failedReadsText()
 	}
 	switch {
@@ -430,13 +421,17 @@ func (pages jobPagesRead) notFinishedError(slug string, readCount, listedCount i
 }
 
 // readJobPages reads the pages that were never read, then the old ones
-// (order: pagesToRead), and stores what each gave in the cache. It reads
-// at most pagesPerFetch pages, and no more than fit before the deadline
-// (pagesThatFit), with a pause between two requests (pauseBetweenPages).
+// (order: pagesToRead), at most pagesPerFetch, with a pause between two
+// requests, and stores what each gave in the cache.
+//
+// The pause is pauseBetweenPages. No more pages are planned than fit
+// before the deadline (pagesThatFit).
 func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug string, board jsonLDBoard, cache *jsonLDCache, jobURLs []string) jobPagesRead {
 	var pages jobPagesRead
 	toRead := cache.pagesToRead(jobURLs, j.now(), j.refreshAfter)
-	toRead = toRead[:min(len(toRead), j.pagesPerFetch)]
+	if len(toRead) > j.pagesPerFetch {
+		toRead = toRead[:j.pagesPerFetch]
+	}
 
 	pagePause, err := j.pauseBetweenPages(ctx, httpClient, board, len(toRead))
 	if errors.Is(err, ErrRateLimited) {
@@ -463,6 +458,9 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 			pages.stoppedBy = err
 			return pages
 		}
+		if reason != nil && pages.firstFailure == "" && result != jobPageRateLimited {
+			pages.firstFailure = pageURL + ": " + reason.Error()
+		}
 		switch result {
 		case jobPageHasJob:
 			cache.setJob(pageURL, j.now(), job, postingID)
@@ -475,7 +473,7 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 			// A page read before keeps its old entry and read time, so it
 			// is tried again on the next fetch. A page never read counts
 			// the failure.
-			pages.recordFailure(pageURL, reason)
+			pages.failedCount++
 			j.countFailedRead(slug, cache, pageURL, reason)
 		}
 		pages.triedCount++
@@ -533,14 +531,12 @@ func pagesThatFitIn(timeLeft, pagePause, requestTimeout time.Duration) int {
 }
 
 // waitForPage pauses before page number i of the loop. Before the first
-// page it is the poll's pause after the request before (the worker's
-// pacer; none without one). Before every later page it is pagePause (see
-// pauseBetweenPages), or the poll's pause when that is longer.
-//
-// Instead it says why the loop must stop: outOfTime when the pause and a
-// request that takes the client's whole Timeout would not fit before the
-// deadline (a page cut off by the deadline is not trusted, so it would be
-// wasted), or err when ctx ended.
+// page it is the poll's pause after the request before (the worker's pacer;
+// none without one). Before every later page it is pagePause, or the poll's
+// pause when that is longer. Instead it says why the loop must stop:
+// outOfTime when the pause and a request that takes the client's whole
+// Timeout would not fit before the deadline (a page cut off by the
+// deadline is not trusted, so it would be wasted), or err when ctx ended.
 func (j *JSONLD) waitForPage(ctx context.Context, httpClient *http.Client, i int, pagePause time.Duration) (outOfTime bool, err error) {
 	pacer := requestPacerFrom(ctx)
 	pause := pacer.duePause()
@@ -604,9 +600,9 @@ const (
 	jobPageRateLimited                      // 429: no more page requests in this fetch
 )
 
-// readJobPage requests one job page and reads its first JobPosting: the
-// job, and the block's posting ID ("" = none; jsonLDJobPosting.postingID).
+// readJobPage requests one job page and reads its first JobPosting.
 // reason says why the read failed or was rate limited; nil otherwise.
+// postingID is the block's posting ID ("" = none; jsonLDJobPosting.postingID).
 func (j *JSONLD) readJobPage(ctx context.Context, httpClient *http.Client, pageURL string) (result jobPageResult, job Job, postingID string, reason error) {
 	statusCode, body, _, err := j.get(ctx, httpClient, pageURL)
 	if errors.Is(err, ErrRateLimited) {

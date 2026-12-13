@@ -152,16 +152,17 @@ Which companies need which client is in the private
    been read. Open:
    - Career pages with plain links and no `ItemList`, gzip sitemaps, and
      microdata (`itemtype=`) instead of JSON-LD are not read.
-   - `robots.txt` is not read: check it by hand when adding a site.
+   - Of `robots.txt` only `Crawl-delay` is read (#31, at most 10 s): check
+     its `Allow` / `Disallow` rules by hand when adding a site.
    - `validThrough` is not acted on: a job past its date stays until it
      leaves the list.
    - Country codes stay as sent (`Lyon, FR`), not turned into names.
    - A job whose page URL changes (a title edit on some sites) is
-     delisted and comes back as a new job. Decided 2026-12-13 (#31,
-     point 6): left as it is until it is seen more often (once so far).
-     Idea for then: key the job by a stable id from the URL or the
-     block's `identifier`, where that is stable (on one site
-     `identifier.value` changes).
+     delisted and comes back as a new job.
+     Decided 2026-12-13 (#31, point 6): left as it is until it is seen
+     more often (once so far). Idea for then: key the job by a stable id
+     from the URL or the block's `identifier`, where that is stable (on
+     one site `identifier.value` changes).
    - A changed description is seen up to a day late.
    - A job that really left the site but is still in the list stays for
      3 refreshes: a stored job is dropped only after 3 "no job here"

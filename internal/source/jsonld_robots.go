@@ -14,11 +14,7 @@ import (
 )
 
 // The robots.txt of a job site is read for one thing: its Crawl-delay, the
-// pause the site asks for between two requests.
-//
-//	User-agent: *
-//	Crawl-delay: 5        →  5 s between two job page requests
-//
+// pause the site asks for between two requests (example: crawlDelayOf).
 // Its Allow and Disallow rules are not read: check them by hand when
 // adding a site.
 

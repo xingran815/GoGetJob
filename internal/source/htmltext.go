@@ -33,10 +33,9 @@ func htmlToText(s string) string {
 var (
 	// "<li", then optional (whitespace + attributes), then ">". The
 	// whitespace also keeps <link> from counting as <li>.
-	htmlLI = regexp.MustCompile(`(?i)<li(?:\s` + tagInside + `)?>`)
-	// A line break or a block tag, each with optional (whitespace +
-	// attributes): <br>, <br/>, <br aria-hidden='true'>, <p class="x">,
-	// </div>. The whitespace keeps <brx> from counting as <br>.
+	// "<br" is read the same way: <br>, <br/>, <br aria-hidden='true'>
+	// are line breaks, <brx> is not.
+	htmlLI    = regexp.MustCompile(`(?i)<li(?:\s` + tagInside + `)?>`)
 	htmlBlock = regexp.MustCompile(`(?i)<br(?:\s` + tagInside + `)?\s*/?>|</?(?:p|div|ul|ol|li|h[1-6]|tr|table)(?:\s` + tagInside + `)?>`)
 )
 

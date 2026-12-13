@@ -71,11 +71,9 @@ func (texts *jsonLDTexts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// jsonLDPlaceholder is what one site sends for a value it does not have:
-//
-//	"addressRegion": "UNAVAILABLE"
-//
-// A text that is only this word, in any case, is read as empty.
+// jsonLDPlaceholder is what one site sends for a value it does not have
+// ("addressRegion": "UNAVAILABLE"). A text that is only this word, in any
+// case, is read as empty.
 const jsonLDPlaceholder = "UNAVAILABLE"
 
 // isEmptyText reports whether text says nothing: blank, or only the
@@ -85,8 +83,8 @@ func isEmptyText(text string) bool {
 	return text == "" || strings.EqualFold(text, jsonLDPlaceholder)
 }
 
-// jsonLDValueTexts turns any JSON value into its non-empty texts
-// (isEmptyText). Values more than jsonLDMaxDepth levels deep are ignored.
+// jsonLDValueTexts turns any JSON value into its non-empty texts. Values
+// more than jsonLDMaxDepth levels deep are ignored.
 func jsonLDValueTexts(data []byte) []string {
 	return jsonLDValueTextsAt(data, 1)
 }
@@ -216,7 +214,7 @@ type jsonLDAddress struct {
 	StreetAddress   jsonLDText `json:"streetAddress"`   // kept for later analysis
 	AddressLocality jsonLDText `json:"addressLocality"` // the city
 	AddressRegion   jsonLDText `json:"addressRegion"`
-	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis
+	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis; "UNAVAILABLE" on one site
 	AddressCountry  jsonLDText `json:"addressCountry"` // a code ("FR") or a name ("China"); text or {"name": ...}
 }
 
@@ -306,7 +304,7 @@ type jsonLDJobPosting struct {
 	// Used for the description only when "description" is empty.
 	Responsibilities jsonLDTexts `json:"responsibilities"` // HTML
 	Qualifications   jsonLDTexts `json:"qualifications"`   // HTML
-	Skills           jsonLDTexts `json:"skills"`           // HTML or plain text
+	Skills           jsonLDTexts `json:"skills"`           // "UNAVAILABLE" on one site
 
 	DatePosted           jsonLDText   `json:"datePosted"`           // "2026-11-27", or a time in several formats
 	ValidThrough         jsonLDText   `json:"validThrough"`         // kept, not acted on

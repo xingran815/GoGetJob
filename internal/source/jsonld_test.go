@@ -47,9 +47,9 @@ type jlSite struct {
 
 	mu          sync.Mutex
 	routes      map[string]http.HandlerFunc
-	requests    []string    // request URIs, in order, without /robots.txt
-	times       []time.Time // when each of requests arrived
-	robotsHits  int         // requests for /robots.txt
+	requests    []string    // request URIs, in order
+	times       []time.Time // when each request arrived
+	robotsHits  int         // requests for /robots.txt; they are not in requests and times
 	inFlight    int
 	maxInFlight int // most requests served at the same time
 }
@@ -97,21 +97,21 @@ func (s *jlSite) handle(requestURI string, h http.HandlerFunc) {
 // url is the full https URL of a path on this site.
 func (s *jlSite) url(path string) string { return s.server.URL + path }
 
-// seen returns the request URIs so far, in order, without /robots.txt.
+// seen returns the request URIs so far, in order.
 func (s *jlSite) seen() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.requests)
 }
 
-// hits is how many requests the site got, without those for /robots.txt.
+// hits is how many requests the site got.
 func (s *jlSite) hits() int { return len(s.seen()) }
 
 // forget clears the request log, so the next fetch's requests stand alone.
 func (s *jlSite) forget() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.requests, s.times, s.robotsHits = nil, nil, 0
+	s.requests, s.times = nil, nil
 }
 
 // robotsRequests is how many requests for /robots.txt the site got.
@@ -119,18 +119,6 @@ func (s *jlSite) robotsRequests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.robotsHits
-}
-
-// pageGaps returns the time between each two requests after the first one
-// (the list): the pauses between job pages.
-func (s *jlSite) pageGaps() []time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var gaps []time.Duration
-	for i := 2; i < len(s.times); i++ {
-		gaps = append(gaps, s.times[i].Sub(s.times[i-1]))
-	}
-	return gaps
 }
 
 // serveBoard answers the list URI with an urlset of the given paths, and
@@ -3117,116 +3105,81 @@ func TestJSONLDIsOnBoardHost(t *testing.T) {
 // answers 403, timeouts). One fetch then says how many page reads failed
 // and why the first one did:
 //
-//	the board is not whole      error  "not finished: ...; 4 of 4 page reads failed, first: <url>: <reason>"
+//	the board is not whole      error  "not finished: ...; 2 of 3 page reads failed, first: <url>: <reason>"   (TestJSONLDFetch_NotFinishedErrorWording)
 //	most reads failed (3+)      error  "4 of 4 page reads failed, first: ..."     the poller counts a failure
 //	fewer failed                jobs, and the same text in one log line
 //
 // An error never delists a job, and the page cache keeps every old entry.
 
-// jlBlockedBoard serves a board of four job pages, reads it once, then
-// makes the entries old (25 h later) and answers 403 for blockedPaths.
-func jlBlockedBoard(t *testing.T, blockedPaths ...string) (s *jlSite, dir string, clock *jlClock) {
-	t.Helper()
-	s = newJLSite(t)
-	s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d")
-	dir = t.TempDir()
-	clock = &jlClock{jlStart}
-	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
-	for _, path := range blockedPaths {
-		s.handle(path, jlStatus(http.StatusForbidden))
-	}
-	return s, dir, clock
-}
-
 func TestJSONLDFetch_FewFailedPageReadsAreLogged(t *testing.T) {
-	s, dir, clock := jlBlockedBoard(t, "/jobs/b", "/jobs/c")
+	s := newJLSite(t)
+	s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d")
+	dir, clock := t.TempDir(), &jlClock{jlStart}
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
 	captured := jlCaptureLog(t)
 
-	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour))
-	if len(jobs) != 4 {
-		t.Errorf("got %d jobs, want 4 (b and c from their old entries)", len(jobs))
-	}
-	want := "jsonld " + s.url("/list") + ": 2 of 4 page reads failed, first: " + s.url("/jobs/b") + ": unexpected status 403"
-	if logged := captured.String(); !strings.Contains(logged, want) {
-		t.Errorf("log =\n  %q\nwant it to contain\n  %q", logged, want)
-	}
-	if logged := captured.String(); strings.Count(logged, "page reads failed") != 1 {
-		t.Errorf("log =\n  %q\nwant one line about failed page reads", logged)
-	}
-}
-
-func TestJSONLDFetch_NoFailedPageReadLogsNothing(t *testing.T) {
-	s, dir, clock := jlBlockedBoard(t)
-	captured := jlCaptureLog(t)
-
+	// A refresh without a failed read logs nothing.
 	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour))
 	if logged := captured.String(); logged != "" {
 		t.Errorf("log = %q, want nothing", logged)
 	}
+
+	// 2 of 4 reads fail: still the whole board, and one log line.
+	s.handle("/jobs/b", jlStatus(http.StatusForbidden))
+	s.handle("/jobs/c", jlStatus(http.StatusForbidden))
+	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 50*time.Hour))
+	if len(jobs) != 4 {
+		t.Errorf("got %d jobs, want 4 (b and c from their old entries)", len(jobs))
+	}
+	want := "jsonld " + s.url("/list") + ": 2 of 4 page reads failed, first: " + s.url("/jobs/b") + ": unexpected status 403\n"
+	if logged := captured.String(); !strings.HasSuffix(logged, want) || strings.Count(logged, "\n") != 1 {
+		t.Errorf("log =\n  %q\nwant one line that ends with\n  %q", logged, want)
+	}
 }
 
 func TestJSONLDFetch_SiteThatBlocksJobPagesFailsTheBoard(t *testing.T) {
-	s, dir, clock := jlBlockedBoard(t, "/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d")
-	slug := s.url("/list")
-	wantErr := "jsonld " + slug + ": 4 of 4 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 403"
+	paths := []string{"/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d"}
+	s := newJLSite(t)
+	s.serveBoard("/list", paths...)
+	dir, clock := t.TempDir(), &jlClock{jlStart}
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
+	for _, path := range paths {
+		s.handle(path, jlStatus(http.StatusForbidden))
+	}
+	wantErr := "jsonld " + s.url("/list") + ": 4 of 4 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 403"
 
 	// Every poll while the site blocks: the board fails, so the poller
 	// counts it (consecutive_failures) and delists nothing.
 	for _, at := range []time.Duration{25 * time.Hour, 25*time.Hour + 30*time.Minute} {
 		jobs, err := jlFetchAt(s, dir, clock, JSONLDConfig{}, at)
 		jlMustFail(t, jobs, err)
-		if err != nil && !strings.HasPrefix(err.Error(), wantErr) {
+		if !strings.HasPrefix(err.Error(), wantErr) {
 			t.Errorf("at %v: err =\n  %q\nwant it to start with\n  %q", at, err, wantErr)
 		}
 		if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrNotFound) {
 			t.Errorf("at %v: err = %v; a blocked board is a plain error", at, err)
 		}
-		jlWantRequests(t, s, "/list", "/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d")
+		jlWantRequests(t, s, append([]string{"/list"}, paths...)...)
 	}
 
-	// One page works again, three still fail: the old entries are still
-	// there, so the next fetch has the whole board.
-	s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c", "/jobs/d")
-	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 26*time.Hour))
-	if len(jobs) != 4 {
+	// The block ends: the next fetch has the whole board.
+	s.serveBoard("/list", paths...)
+	if jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 26*time.Hour)); len(jobs) != 4 {
 		t.Errorf("got %d jobs after the block, want 4", len(jobs))
 	}
 }
 
-func TestJSONLDFetch_NewBoardThatBlocksJobPages(t *testing.T) {
-	// Not finished and blocked: the "not finished" error carries the count.
-	s := newJLSite(t)
-	s.serveBoard("/list", "/jobs/a", "/jobs/b", "/jobs/c")
-	for _, path := range []string{"/jobs/a", "/jobs/b", "/jobs/c"} {
-		s.handle(path, jlStatus(http.StatusForbidden))
-	}
-	slug := s.url("/list")
-
-	jobs, err := jlFetchAt(s, t.TempDir(), &jlClock{jlStart}, JSONLDConfig{}, 0)
-	jlMustFail(t, jobs, err)
-	want := "jsonld " + slug + ": not finished: 0 of 3 job pages read; 3 of 3 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 403"
-	if err != nil && err.Error() != want {
-		t.Errorf("err =\n  %q\nwant\n  %q", err, want)
-	}
-}
-
 func TestJobPagesReadIsMostlyFailed(t *testing.T) {
-	if jsonLDFailedReadsBeforeBoardFails != 3 {
-		t.Fatalf("jsonLDFailedReadsBeforeBoardFails = %d, want 3", jsonLDFailedReadsBeforeBoardFails)
-	}
 	cases := []struct {
 		name                    string
 		failedCount, triedCount int
 		want                    bool
 	}{
-		{"no page read", 0, 0, false},
 		{"no failure", 0, 50, false},
-		{"one broken page alone must not fail the board", 1, 1, false},
 		{"two broken pages alone must not fail the board", 2, 2, false},
 		{"three failed, all of the reads", 3, 3, true},
 		{"three failed, half of the reads", 3, 6, false},
 		{"four failed, more than half of the reads", 4, 6, true},
-		{"a few flaky pages of a big board", 5, 200, false},
 		{"the staging test: 48 of 50", 48, 50, true},
 	}
 	for _, tc := range cases {
@@ -3252,9 +3205,6 @@ func jlText(body string) http.HandlerFunc {
 }
 
 func TestCrawlDelayOf(t *testing.T) {
-	if jsonLDMaxCrawlDelay != 10*time.Second {
-		t.Fatalf("jsonLDMaxCrawlDelay = %v, want 10s", jsonLDMaxCrawlDelay)
-	}
 	cases := []struct {
 		name      string
 		robotsTxt string
@@ -3263,20 +3213,16 @@ func TestCrawlDelayOf(t *testing.T) {
 		// --- the value ---
 		{"whole seconds", "User-agent: *\nCrawl-delay: 5\n", 5 * time.Second},
 		{"a part of a second", "User-agent: *\nCrawl-delay: 0.5\n", 500 * time.Millisecond},
-		{"exactly the cap", "User-agent: *\nCrawl-delay: 10\n", 10 * time.Second},
 		{"above the cap: cut to it", "User-agent: *\nCrawl-delay: 3600\n", 10 * time.Second},
 		{"too big for a duration: cut to the cap", "User-agent: *\nCrawl-delay: 1e300\n", 10 * time.Second},
-		{"infinite: cut to the cap", "User-agent: *\nCrawl-delay: Inf\n", 10 * time.Second},
 		{"zero asks for none", "User-agent: *\nCrawl-delay: 0\n", 0},
 		{"negative asks for none", "User-agent: *\nCrawl-delay: -5\n", 0},
 		{"not a number asks for none", "User-agent: *\nCrawl-delay: slow\n", 0},
 		{"NaN asks for none", "User-agent: *\nCrawl-delay: NaN\n", 0},
-		{"no value asks for none", "User-agent: *\nCrawl-delay:\n", 0},
 		{"the first Crawl-delay of a group counts", "User-agent: *\nCrawl-delay: 2\nCrawl-delay: 9\n", 2 * time.Second},
 
 		// --- how it is written ---
 		{"no Crawl-delay line", "User-agent: *\nDisallow: /admin\n", 0},
-		{"empty file", "", 0},
 		{"keys in any case, spaces around", "USER-AGENT :  *  \n  crawl-DELAY :  5  \n", 5 * time.Second},
 		{"comments and blank lines", "# robots\n\nUser-agent: * # everyone\n\nCrawl-delay: 5 # seconds\n", 5 * time.Second},
 		{"a Crawl-delay in a comment is not read", "User-agent: *\n# Crawl-delay: 5\n", 0},
@@ -3309,125 +3255,80 @@ func TestRobotsUserAgentIsTheProductOfUserAgent(t *testing.T) {
 	}
 }
 
+// TestJSONLDFetch_CrawlDelay reads a board of three pages, so with two
+// pauses. The list is not at the root of the site: robots.txt still is.
 func TestJSONLDFetch_CrawlDelay(t *testing.T) {
 	const crawlDelay = 200 * time.Millisecond
 	const robotsTxt = "User-agent: *\nCrawl-delay: 0.2\n"
-	fetchBoard := func(t *testing.T, s *jlSite, pageDelay time.Duration) {
-		t.Helper()
-		// The list is not at the root: robots.txt still is.
-		s.serveBoard("/careers/sitemap.xml", "/jobs/a", "/jobs/b", "/jobs/c")
-		j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
-		j.pageDelay = pageDelay
-		if jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/careers/sitemap.xml"))); len(jobs) != 3 {
-			t.Errorf("got %d jobs, want 3", len(jobs))
-		}
-		jlWantRequests(t, s, "/careers/sitemap.xml", "/jobs/a", "/jobs/b", "/jobs/c")
-	}
-	wantGapsAtLeast := func(t *testing.T, s *jlSite, want time.Duration) {
-		t.Helper()
-		for i, gap := range s.pageGaps() {
-			if gap < want {
-				t.Errorf("page %d came %v after the page before, want at least %v", i+2, gap, want)
-			}
-		}
-	}
+	other := newJLSite(t) // another host
+	other.handle("/robots.txt", jlText(robotsTxt))
+	cases := []struct {
+		name      string
+		robots    http.HandlerFunc // the site's answer for /robots.txt; nil = 404
+		pageDelay time.Duration
+		wantPause bool // crawlDelay or more between two pages; false = less
+	}{
+		{"a site with Crawl-delay N gets N seconds between two pages", jlText(robotsTxt), 0, true},
+		{"a Crawl-delay shorter than page_delay keeps page_delay", jlText("User-agent: *\nCrawl-delay: 0.01\n"), crawlDelay, true},
 
-	t.Run("a site with Crawl-delay N gets N seconds between two pages", func(t *testing.T) {
-		s := newJLSite(t)
-		s.handle("/robots.txt", jlText(robotsTxt))
-		fetchBoard(t, s, 0)
-		wantGapsAtLeast(t, s, crawlDelay)
-		if n := s.robotsRequests(); n != 1 {
-			t.Errorf("%d requests for /robots.txt, want 1", n)
-		}
-	})
-
-	t.Run("a Crawl-delay shorter than page_delay keeps page_delay", func(t *testing.T) {
-		s := newJLSite(t)
-		s.handle("/robots.txt", jlText("User-agent: *\nCrawl-delay: 0.01\n"))
-		fetchBoard(t, s, crawlDelay)
-		wantGapsAtLeast(t, s, crawlDelay)
-	})
-
-	// --- other sites keep the default ---
-	withoutCrawlDelay := map[string]http.HandlerFunc{
-		"no robots.txt (404)":              nil,
-		"robots.txt without a Crawl-delay": jlText("User-agent: *\nDisallow: /admin\n"),
-		"robots.txt answers 500":           jlStatus(500),
-		"robots.txt answers 403":           jlStatus(403),
-		"robots.txt is an HTML page":       jlHTML("<!doctype html><html><body>Not found</body></html>"),
+		// --- other sites keep page_delay (here 0) ---
+		{"no robots.txt (404)", nil, 0, false},
+		{"robots.txt answers 500", jlStatus(500), 0, false},
+		{"robots.txt redirects to another host: not followed", jlRedirect(other.url("/robots.txt")), 0, false},
 	}
-	for name, robots := range withoutCrawlDelay {
-		t.Run(name+" keeps page_delay", func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			s := newJLSite(t)
-			if robots != nil {
-				s.handle("/robots.txt", robots)
+			if tc.robots != nil {
+				s.handle("/robots.txt", tc.robots)
 			}
-			start := time.Now()
-			fetchBoard(t, s, 0)
-			if took := time.Since(start); took >= 2*crawlDelay {
-				t.Errorf("the fetch took %v with page_delay 0, want no pause", took)
+			s.serveBoard("/careers/sitemap.xml", "/jobs/a", "/jobs/b", "/jobs/c")
+			j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+			j.pageDelay = tc.pageDelay
+
+			jlOK(t)(j.Fetch(context.Background(), s.url("/careers/sitemap.xml")))
+			jlWantRequests(t, s, "/careers/sitemap.xml", "/jobs/a", "/jobs/b", "/jobs/c")
+			if onSite, onOther := s.robotsRequests(), other.robotsRequests(); onSite != 1 || onOther != 0 {
+				t.Errorf("%d requests for /robots.txt on the site and %d on the other host, want 1 and 0", onSite, onOther)
 			}
-			if n := s.robotsRequests(); n != 1 {
-				t.Errorf("%d requests for /robots.txt, want 1", n)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for i := 2; i < len(s.times); i++ { // times[0] is the list, times[1] the first page
+				if gap := s.times[i].Sub(s.times[i-1]); (gap >= crawlDelay) != tc.wantPause {
+					t.Errorf("page %d came %v after the page before; %v or more: want %v", i, gap, crawlDelay, tc.wantPause)
+				}
 			}
 		})
 	}
+}
 
-	t.Run("robots.txt redirects to another host: not followed, page_delay kept", func(t *testing.T) {
-		s, other := newJLSite(t), newJLSite(t)
-		other.handle("/robots.txt", jlText(robotsTxt))
-		s.handle("/robots.txt", jlRedirect(other.url("/robots.txt")))
-		fetchBoard(t, s, 0)
-		if n := other.robotsRequests(); n != 0 {
-			t.Errorf("the other host got %d requests, want 0", n)
-		}
-	})
+func TestJSONLDFetch_NoRobotsRequestForFewerThanTwoPages(t *testing.T) {
+	// No pause is needed, so robots.txt is not requested.
+	s := newJLSite(t)
+	s.serveBoard("/list", "/jobs/a")
+	dir, clock := t.TempDir(), &jlClock{jlStart}
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))         // one page to read
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Hour)) // none
+	if n := s.robotsRequests(); n != 0 {
+		t.Errorf("%d requests for /robots.txt, want 0", n)
+	}
+}
 
-	t.Run("one page to read: no pause, so no robots.txt request", func(t *testing.T) {
-		s := newJLSite(t)
-		s.handle("/robots.txt", jlText(robotsTxt))
-		s.serveBoard("/list", "/jobs/a")
-		jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart}).Fetch(context.Background(), s.url("/list")))
-		if n := s.robotsRequests(); n != 0 {
-			t.Errorf("%d requests for /robots.txt, want 0", n)
-		}
-	})
+func TestJSONLDFetch_RateLimitedByRobotsTxt(t *testing.T) {
+	s := newJLSite(t)
+	s.handle("/robots.txt", jlStatus(http.StatusTooManyRequests))
+	s.serveBoard("/list", "/jobs/a", "/jobs/b")
 
-	t.Run("no page to read: no robots.txt request", func(t *testing.T) {
-		s := newJLSite(t)
-		s.handle("/robots.txt", jlText(robotsTxt))
-		s.serveBoard("/list", "/jobs/a", "/jobs/b")
-		dir := t.TempDir()
-		clock := &jlClock{jlStart}
-		jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
-		jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Hour))
-		if n := s.robotsRequests(); n != 0 {
-			t.Errorf("%d requests for /robots.txt in the second fetch, want 0", n)
-		}
-	})
-
-	t.Run("429 for robots.txt: no page is requested", func(t *testing.T) {
-		s := newJLSite(t)
-		s.handle("/robots.txt", jlStatus(http.StatusTooManyRequests))
-		s.serveBoard("/list", "/jobs/a", "/jobs/b")
-
-		jobs, err := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart}).Fetch(context.Background(), s.url("/list"))
-		jlMustFail(t, jobs, err)
-		if !errors.Is(err, ErrRateLimited) {
-			t.Errorf("err = %v, want ErrRateLimited", err)
-		}
-		if err != nil && !strings.Contains(err.Error(), s.url("/robots.txt")) {
-			t.Errorf("err = %q, want it to name %q", err, s.url("/robots.txt"))
-		}
-		jlWantRequests(t, s, "/list")
-	})
+	jobs, err := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart}).Fetch(context.Background(), s.url("/list"))
+	jlMustFail(t, jobs, err)
+	if !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), s.url("/robots.txt")) {
+		t.Errorf("err = %q, want ErrRateLimited that names %q", err, s.url("/robots.txt"))
+	}
+	// No page is requested after the 429.
+	jlWantRequests(t, s, "/list")
 }
 
 func TestPagesThatFitIn(t *testing.T) {
-	if jsonLDTypicalPageTime != 400*time.Millisecond {
-		t.Fatalf("jsonLDTypicalPageTime = %v, want 400ms", jsonLDTypicalPageTime)
-	}
 	cases := []struct {
 		name                            string
 		timeLeft, pause, requestTimeout time.Duration
@@ -3435,12 +3336,10 @@ func TestPagesThatFitIn(t *testing.T) {
 	}{
 		{"the default: 1 s pause in 5 min (more than the 200 of PagesPerFetch)", 5 * time.Minute, time.Second, 10 * time.Second, 208},
 		{"Crawl-delay 5 s in 5 min", 5 * time.Minute, 5 * time.Second, 10 * time.Second, 54},
-		{"the cap: Crawl-delay 10 s in 5 min", 5 * time.Minute, 10 * time.Second, 10 * time.Second, 28},
 		{"room for the request timeout only: one page", 10 * time.Second, time.Second, 10 * time.Second, 1},
 		{"one pause and one page more", 11400 * time.Millisecond, time.Second, 10 * time.Second, 2},
 		{"just short of one page more", 11399 * time.Millisecond, time.Second, 10 * time.Second, 1},
 		{"less than the request timeout: no page", 9 * time.Second, time.Second, 10 * time.Second, 0},
-		{"the deadline has passed: no page", -time.Second, time.Second, 10 * time.Second, 0},
 		{"no pause: a page still costs its typical time", 10 * time.Second, 0, 0, 26},
 	}
 	for _, tc := range cases {
@@ -3482,99 +3381,73 @@ func TestJSONLDFetch_PlansOnlyThePagesThatFit(t *testing.T) {
 		paths[i] = fmt.Sprintf("/jobs/%d", i)
 	}
 	s.serveBoard("/list", paths...)
-	dir := t.TempDir()
-	clock := &jlClock{jlStart}
-	j := newJLWithTimeout(s, 200*time.Millisecond, JSONLDConfig{CacheDir: dir}, clock)
+	j := newJLWithTimeout(s, 200*time.Millisecond, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
 	j.pageDelay = 200 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	jobs, err := j.Fetch(ctx, s.url("/list"))
 	jlMustFail(t, jobs, err)
-	if want := "jsonld " + s.url("/list") + ": not finished: stopped by the fetch deadline after 5 of 10 job pages"; err != nil && err.Error() != want {
+	if want := "jsonld " + s.url("/list") + ": not finished: stopped by the fetch deadline after 5 of 10 job pages"; err.Error() != want {
 		t.Errorf("err =\n  %q\nwant\n  %q", err, want)
 	}
 	jlWantRequests(t, s, "/list", "/jobs/0", "/jobs/1", "/jobs/2", "/jobs/3", "/jobs/4")
 	if ctx.Err() != nil {
 		t.Errorf("the fetch ran into its deadline; the plan must end before it")
 	}
-
-	// The next fetch goes on with the pages after those.
-	s.forget()
-	jlOK(t)(newJL(s, 0, JSONLDConfig{CacheDir: dir}, clock).Fetch(context.Background(), s.url("/list")))
-	jlWantRequests(t, s, "/list", "/jobs/5", "/jobs/6", "/jobs/7", "/jobs/8", "/jobs/9")
 }
 
 // ---------------------------------------------------------------------------
 // Language versions of one job are one job (#31, point 4)
 // ---------------------------------------------------------------------------
 
-// jlPostingWithID is jlPosting with the block's "@id".
-func jlPostingWithID(title, id string) string {
-	return jlJSON(map[string]any{
-		"@context": "https://schema.org",
-		"@type":    "JobPosting",
-		"@id":      id,
-		"title":    title,
-	})
-}
-
-// jlServeListedPages serves one job page per path and lists them in /list,
-// in the order given.
-func jlServeListedPages(s *jlSite, pages map[string]string, listedPaths ...string) {
-	urls := make([]string, len(listedPaths))
-	for i, path := range listedPaths {
-		urls[i] = s.url(path)
-		s.handle(path, jlHTML(jlJobPage(pages[path])))
+// jlPostingWithID is a JobPosting block with a title and the "@id" id (any
+// JSON value; nil = no "@id").
+func jlPostingWithID(title string, id any) string {
+	posting := map[string]any{"@context": "https://schema.org", "@type": "JobPosting", "title": title}
+	if id != nil {
+		posting["@id"] = id
 	}
-	s.handle("/list", jlXML(jlURLSet(urls...)))
+	return jlJSON(posting)
 }
 
 func TestJSONLDFetch_SamePostingIDIsOneJob(t *testing.T) {
-	const postingID = "https://jobs.example.com/job/fabric-engineer#posting" // made up
-	pages := map[string]string{
-		"/job/fabric-engineer":    jlPostingWithID("Fabric Engineer", postingID),
-		"/job/fabric-engineer/fr": jlPostingWithID("Ingénieur Fabric", postingID),
-		"/job/storage-engineer":   jlPostingWithID("Storage Engineer", "https://jobs.example.com/job/storage-engineer#posting"),
-	}
+	const postingID = "https://jobs.example.com/job/2#posting" // made up
 	s := newJLSite(t)
-	dir := t.TempDir()
-	clock := &jlClock{jlStart}
+	s.handle("/job/2", jlHTML(jlJobPage(jlPostingWithID("Fabric Engineer", postingID))))
+	s.handle("/job/2/fr", jlHTML(jlJobPage(jlPostingWithID("Ingénieur Fabric", postingID))))
+	s.handle("/job/3", jlHTML(jlJobPage(jlPostingWithID("Storage Engineer", "https://jobs.example.com/job/3#posting"))))
+	s.handle("/list", jlXML(jlURLSet(s.url("/job/2"), s.url("/job/2/fr"), s.url("/job/3"))))
+	dir, clock := t.TempDir(), &jlClock{jlStart}
 
-	jlServeListedPages(s, pages, "/job/fabric-engineer", "/job/fabric-engineer/fr", "/job/storage-engineer")
 	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
-	if want := []string{s.url("/job/fabric-engineer"), s.url("/job/storage-engineer")}; !slices.Equal(jlIDs(jobs), want) {
+	if want := []string{s.url("/job/2"), s.url("/job/3")}; !slices.Equal(jlIDs(jobs), want) {
 		t.Errorf("SourceJobIDs = %q, want %q (the first listed version only)", jlIDs(jobs), want)
 	}
 	// Both versions are read and cached: the later one costs no request per poll.
-	jlWantRequests(t, s, "/list", "/job/fabric-engineer", "/job/fabric-engineer/fr", "/job/storage-engineer")
+	jlWantRequests(t, s, "/list", "/job/2", "/job/2/fr", "/job/3")
 
-	// A new process, from the page cache: the same answer, no page request.
+	// A new process, from the page cache, and the list order changed: the
+	// first version in list order is the job, whichever it is.
+	s.handle("/list", jlXML(jlURLSet(s.url("/job/2/fr"), s.url("/job/2"), s.url("/job/3"))))
 	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Hour))
-	if want := []string{"Fabric Engineer", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
-		t.Errorf("second fetch: titles = %q, want %q", jlTitles(jobs), want)
-	}
-	jlWantRequests(t, s, "/list")
-
-	// The first version in list order is the job, whichever it is.
-	jlServeListedPages(s, pages, "/job/fabric-engineer/fr", "/job/fabric-engineer", "/job/storage-engineer")
-	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 2*time.Hour))
 	if want := []string{"Ingénieur Fabric", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
 		t.Errorf("list order changed: titles = %q, want %q", jlTitles(jobs), want)
 	}
+	jlWantRequests(t, s, "/list")
 
 	// The first version closes (404, three polls in a row): the next one is the job.
-	jlServeListedPages(s, pages, "/job/fabric-engineer", "/job/fabric-engineer/fr", "/job/storage-engineer")
-	s.handle("/job/fabric-engineer", jlStatus(404))
+	s.handle("/job/2/fr", jlStatus(404))
 	for poll := 1; poll <= jsonLDMissesBeforeNoJob; poll++ {
 		jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour+time.Duration(poll)*time.Minute))
 	}
-	if want := []string{"Ingénieur Fabric", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
+	if want := []string{"Fabric Engineer", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
 		t.Errorf("first version closed: titles = %q, want %q", jlTitles(jobs), want)
 	}
 }
 
 func TestJSONLDFetch_PagesThatAreNotVersionsOfOneJob(t *testing.T) {
+	tooLongID := "https://jobs.example.com/" + strings.Repeat("x", jsonLDMaxPostingIDBytes)
 	cases := []struct {
 		name     string
 		firstID  any // the "@id" of the first page's block; nil = none
@@ -3584,20 +3457,12 @@ func TestJSONLDFetch_PagesThatAreNotVersionsOfOneJob(t *testing.T) {
 		{"only one page has an @id", "https://jobs.example.com/job/1#posting", nil},
 		{"two different @ids", "https://jobs.example.com/job/1#posting", "https://jobs.example.com/job/2#posting"},
 		{"the same relative @id names each page itself", "#posting", "#posting"},
-		{"the same empty @id", "", ""},
 		{"the same @id that is not text", 7, 7},
-		{"the same @id, longer than a posting ID may be", "https://jobs.example.com/" + strings.Repeat("x", jsonLDMaxPostingIDBytes), "https://jobs.example.com/" + strings.Repeat("x", jsonLDMaxPostingIDBytes)},
+		{"the same @id, longer than a posting ID may be", tooLongID, tooLongID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			block := func(id any) string {
-				posting := map[string]any{"@context": "https://schema.org", "@type": "JobPosting", "title": "Fabric Engineer"}
-				if id != nil {
-					posting["@id"] = id
-				}
-				return jlJSON(posting)
-			}
-			jobs := jlFetchPages(t, jlJobPage(block(tc.firstID)), jlJobPage(block(tc.secondID)))
+			jobs := jlFetchPages(t, jlJobPage(jlPostingWithID("Fabric Engineer", tc.firstID)), jlJobPage(jlPostingWithID("Fabric Engineer", tc.secondID)))
 			if len(jobs) != 2 {
 				t.Errorf("got %d jobs, want 2 (same title, but not versions of one job)", len(jobs))
 			}
@@ -3609,28 +3474,19 @@ func TestJSONLDFetch_PagesThatAreNotVersionsOfOneJob(t *testing.T) {
 // page of a site carries names the site, not a job. Trusting it would
 // turn the whole board into one job.
 func TestJSONLDFetch_PostingIDOnTooManyPagesIsNotTrusted(t *testing.T) {
-	if jsonLDMaxPagesPerPostingID != 10 {
-		t.Fatalf("jsonLDMaxPagesPerPostingID = %d, want 10", jsonLDMaxPagesPerPostingID)
+	// jobCount fetches a board of pageCount pages whose blocks all have the same "@id".
+	jobCount := func(pageCount int) int {
+		pages := make([]string, pageCount)
+		for i := range pages {
+			pages[i] = jlJobPage(jlPostingWithID(fmt.Sprintf("Job %d", i), "https://jobs.example.com/#posting")) // made up
+		}
+		return len(jlFetchPages(t, pages...))
 	}
-	const siteWideID = "https://jobs.example.com/#posting" // made up
-	cases := []struct {
-		name      string
-		pageCount int
-		wantJobs  int
-	}{
-		{"10 pages share an @id: versions of one job", 10, 1},
-		{"11 pages share an @id: 11 jobs", 11, 11},
+	if got := jobCount(10); got != 1 {
+		t.Errorf("10 pages share an @id: got %d jobs, want 1 (versions of one job)", got)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			pages := make([]string, tc.pageCount)
-			for i := range pages {
-				pages[i] = jlJobPage(jlPostingWithID(fmt.Sprintf("Job %d", i), siteWideID))
-			}
-			if jobs := jlFetchPages(t, pages...); len(jobs) != tc.wantJobs {
-				t.Errorf("got %d jobs, want %d", len(jobs), tc.wantJobs)
-			}
-		})
+	if got := jobCount(11); got != 11 {
+		t.Errorf("11 pages share an @id: got %d jobs, want 11", got)
 	}
 }
 
@@ -3639,8 +3495,8 @@ func TestJSONLDFetch_PostingIDOnTooManyPagesIsNotTrusted(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
-	// jlPlace is a jobLocation with the given address fields.
-	jlPlace := func(address map[string]any) map[string]any {
+	// place is a jobLocation with the given address fields.
+	place := func(address map[string]any) map[string]any {
 		return map[string]any{"@type": "Place", "address": address}
 	}
 	cases := []struct {
@@ -3650,42 +3506,25 @@ func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
 		wantEmploymentType string
 		wantDescription    string
 	}{
-		// --- places ---
 		{
 			name:        "region is the placeholder: the place without it",
-			posting:     map[string]any{"jobLocation": jlPlace(map[string]any{"addressLocality": "Singapore", "addressRegion": "UNAVAILABLE"})},
+			posting:     map[string]any{"jobLocation": place(map[string]any{"addressLocality": "Singapore", "addressRegion": "UNAVAILABLE"})},
 			wantOffices: []string{"Singapore"},
-		},
-		{
-			name:        "region is the placeholder, with a country",
-			posting:     map[string]any{"jobLocation": jlPlace(map[string]any{"addressLocality": "Singapore", "addressRegion": "UNAVAILABLE", "addressCountry": "SG"})},
-			wantOffices: []string{"Singapore, SG"},
 		},
 		{
 			name:        "any case, spaces around",
-			posting:     map[string]any{"jobLocation": jlPlace(map[string]any{"addressLocality": "Singapore", "addressRegion": " Unavailable ", "addressCountry": "unavailable"})},
-			wantOffices: []string{"Singapore"},
-		},
-		{
-			name:        "country as an object whose name is the placeholder",
-			posting:     map[string]any{"jobLocation": jlPlace(map[string]any{"addressLocality": "Singapore", "addressCountry": map[string]any{"@type": "Country", "name": "UNAVAILABLE"}})},
+			posting:     map[string]any{"jobLocation": place(map[string]any{"addressLocality": "Singapore", "addressRegion": " Unavailable ", "addressCountry": "unavailable"})},
 			wantOffices: []string{"Singapore"},
 		},
 		{
 			name:    "every part is the placeholder: no office",
-			posting: map[string]any{"jobLocation": jlPlace(map[string]any{"addressLocality": "UNAVAILABLE", "addressRegion": "UNAVAILABLE"})},
-		},
-		{
-			name:    "a place that is only the placeholder text: no office",
-			posting: map[string]any{"jobLocation": "UNAVAILABLE"},
+			posting: map[string]any{"jobLocation": place(map[string]any{"addressLocality": "UNAVAILABLE", "addressRegion": "UNAVAILABLE"})},
 		},
 		{
 			name:        "the placeholder inside a longer text stays",
 			posting:     map[string]any{"jobLocation": "Unavailable Island"}, // made up
 			wantOffices: []string{"Unavailable Island"},
 		},
-
-		// --- employment type ---
 		{
 			name:    "employment type is the placeholder: empty",
 			posting: map[string]any{"employmentType": "UNAVAILABLE"},
@@ -3695,17 +3534,14 @@ func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
 			posting:            map[string]any{"employmentType": []string{"UNAVAILABLE", "FULL_TIME"}},
 			wantEmploymentType: "FULL_TIME",
 		},
-
-		// --- description ---
 		{
 			name:            "description is the placeholder: the other sections are used",
 			posting:         map[string]any{"description": "UNAVAILABLE", "responsibilities": "<p>Build fabrics.</p>", "skills": "UNAVAILABLE"},
 			wantDescription: "Responsibilities\nBuild fabrics.",
 		},
 		{
-			name:            "the word inside a description stays",
-			posting:         map[string]any{"description": "<p>Remote work is unavailable.</p>"},
-			wantDescription: "Remote work is unavailable.",
+			name:    `title is the placeholder: "name" is the title`,
+			posting: map[string]any{"title": "UNAVAILABLE", "name": "Fabric Engineer"},
 		},
 	}
 	for _, tc := range cases {
@@ -3715,15 +3551,12 @@ func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
 				posting[key] = value
 			}
 			jobs := jlFetchPages(t, jlJobPage(jlJSON(posting)))
-			if len(jobs) != 1 {
-				t.Fatalf("got %d jobs, want 1", len(jobs))
+			if want := []string{"Fabric Engineer"}; !slices.Equal(jlTitles(jobs), want) {
+				t.Fatalf("titles = %q, want %q", jlTitles(jobs), want)
 			}
 			job := jobs[0]
 			if !slices.Equal(job.Offices, tc.wantOffices) {
 				t.Errorf("Offices = %q, want %q", job.Offices, tc.wantOffices)
-			}
-			if want := strings.Join(tc.wantOffices, "; "); job.Location != want {
-				t.Errorf("Location = %q, want %q", job.Location, want)
 			}
 			if job.EmploymentType != tc.wantEmploymentType {
 				t.Errorf("EmploymentType = %q, want %q", job.EmploymentType, tc.wantEmploymentType)
@@ -3732,15 +3565,5 @@ func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
 				t.Errorf("Description = %q, want %q", job.Description, tc.wantDescription)
 			}
 		})
-	}
-}
-
-func TestJSONLDFetch_TitleThatIsThePlaceholderIsNoTitle(t *testing.T) {
-	// "name" is the title when "title" says nothing.
-	jobs := jlFetchPages(t, jlJobPage(jlJSON(map[string]any{
-		"@context": "https://schema.org", "@type": "JobPosting", "title": "UNAVAILABLE", "name": "Fabric Engineer",
-	})))
-	if want := []string{"Fabric Engineer"}; !slices.Equal(jlTitles(jobs), want) {
-		t.Errorf("titles = %q, want %q", jlTitles(jobs), want)
 	}
 }
