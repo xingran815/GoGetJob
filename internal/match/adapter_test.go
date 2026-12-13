@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
+
 	"gogetjob/internal/source"
 )
 
@@ -280,4 +282,25 @@ func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) error {
 		return fmt.Errorf("%w: %w", ErrNotifySystemic, err)
 	}
 	return err
+}
+
+// ---------------------------------------------------------------------------
+// The real scorer (issue #39)
+// ---------------------------------------------------------------------------
+
+// testRealScorerConfig is what a test sets on the real scorer: the two
+// score.* keys of config.yaml and the text of the profile file.
+type testRealScorerConfig struct {
+	Model   string // score.model, e.g. "claude-opus-5-5"
+	Effort  string // score.effort: low, medium, high, xhigh or max
+	Profile string // the text of profile/score-profile.md
+}
+
+// newRealScorer builds the real scorer (the Anthropic client of score.go)
+// with cfg, and returns it as a Scorer. The API key and the API's address
+// come from the environment (ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL): every
+// test points both at a fake API before it calls this function.
+func newRealScorer(cfg testRealScorerConfig) Scorer {
+	effort := anthropic.OutputConfigEffort(cfg.Effort)
+	return newAnthropicClient(newAnthropicConfig(0, cfg.Model, effort), cfg.Profile)
 }

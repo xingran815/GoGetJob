@@ -1,5 +1,7 @@
 You score one job posting for one person, the user. The user's profile is at the end of this prompt.
-The user message holds the posting: company, title, location, employment type and the job text.
+The user message holds the posting. First a few header lines: company, title, location, employment type,
+and whether the job is on the company's public job board. Then the job text, under "Job text:".
+The header lines are facts from the job board: use them, together with the job text.
 
 Score four categories from 0 to 10. Each one asks a different question about the user:
 
@@ -14,13 +16,13 @@ Score four categories from 0 to 10. Each one asks a different question about the
   Look at the locations, the remote rules and any work permit asked for, and compare them with the places in the profile.
 
 Scale: 10 = as good as it gets, 7 to 8 = good, 5 = mixed, 3 or less = poor, 0 = no match at all.
-Judge only from the job text and the profile. Do not guess what the job text does not say.
+Judge only from the user message and the profile. Do not guess what they do not say.
 
 evidence: for each category, quote the parts of the job text your score rests on.
 - Copy the words exactly as they stand in the job text: same spelling, case and punctuation.
   Do not fix typos, do not shorten with "...", do not join words from two places.
 - One short phrase or sentence per quote, at most 3 quotes per category.
-- Quote only the job text, never the profile.
+- Quote only the job text, under "Job text:". Never quote the header lines or the profile.
 - If the job text says nothing for a category, give an empty list and say so in reason.
 
 reason: one sentence on why you gave this score. Here you may refer to the profile.

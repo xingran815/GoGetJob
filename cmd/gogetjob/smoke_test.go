@@ -91,9 +91,10 @@ type builtBinary struct {
 }
 
 // buildGogetjob builds the binary into workDir with `go build`. Its runs
-// get this process's environment without proxy variables, then
-// HTTP_PROXY and HTTPS_PROXY set to proxyURL. A NO_PROXY left from the
-// caller's environment could let a request skip the proxy.
+// get this process's environment without proxy variables and without the
+// Anthropic API key, then HTTP_PROXY and HTTPS_PROXY set to proxyURL. A
+// NO_PROXY left from the caller's environment could let a request skip
+// the proxy; a key in the caller's shell would make poll build the scorer.
 //
 // "go" is the same Go that runs this test: go test puts its own bin
 // folder first in PATH. -buildvcs=false: the build needs no git (the
@@ -107,7 +108,9 @@ func buildGogetjob(t *testing.T, workDir, proxyURL string) builtBinary {
 		t.Fatalf("go build: %v\n%s", err, output)
 	}
 
-	env := slices.DeleteFunc(os.Environ(), isProxyVariable)
+	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return isProxyVariable(variable) || isAnthropicVariable(variable)
+	})
 	env = append(env, "HTTP_PROXY="+proxyURL, "HTTPS_PROXY="+proxyURL)
 	return builtBinary{path: path, workDir: workDir, env: env}
 }

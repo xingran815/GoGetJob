@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gogetjob/internal/util"
 )
@@ -46,6 +47,18 @@ const (
 	minCategoryScore = 0
 	maxCategoryScore = 10
 )
+
+// maxScoreTextLength is the longest job text, in characters, that the
+// stage sends to the scorer (#39). About 50 000 tokens: the longest real
+// job texts are 10 to 20 times shorter, and one call stays at about
+// $0.10 of input on Sonnet. A longer text is an error for its job, without
+// a call. The API would reject a text over the model's context with a 400,
+// and every 400 stops the run (sortAPIError).
+const maxScoreTextLength = 200_000
+
+// errJobTextTooLong: the job text is over maxScoreTextLength, so the stage
+// made no call. An error for the job, but no call for the cap per day.
+var errJobTextTooLong = errors.New("job text too long")
 
 // A job in a place where the owner cannot work gets at most this overall,
 // so it never ranks above a job he can take (computeOverall).
@@ -80,7 +93,7 @@ type ScoreAnswer struct {
 	Text          string // the model's answer, JSON in scoreSchema → result_json
 	Model         string // the model that really answered, e.g. "claude-sonnet-5-5" → model
 	PromptVersion string // e.g. "score-v1-3fa2c9e1", see promptVersion → prompt_version
-	InputTokens   int64  // every input token, cached ones included (not TokenUsage.InputTokens) → input_tokens
+	InputTokens   int64  // every input token: not cached + written to the cache + read from it → input_tokens
 	CachedTokens  int64  // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64  // tokens the model wrote, thinking included → output_tokens
 }
@@ -90,7 +103,7 @@ type ScoreAnswer struct {
 // two caps guard the money: a bug that sends the same jobs again and again
 // still makes only so many calls.
 type ScoreConfig struct {
-	Scorer         Scorer        // who scores; nil = no scorer yet (part B): the stage logs one line and does nothing
+	Scorer         Scorer        // who scores; nil = no API key: the stage logs one line and does nothing
 	MaxPerRun      int           // most scoring calls in one run; 0 = none
 	MaxPerDay      int           // most scoring calls in scoreDay, failed ones included
 	RequestTimeout time.Duration // deadline of one call; must be > 0
@@ -404,6 +417,11 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []s
 // is an error for this job, like a failed call. It is a function of its own
 // so that defer cancel() runs after each call, not at the end of the run.
 func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) (checkedAnswer, error) {
+	// A text over the limit is never sent: an error for this job, no call.
+	if length := utf8.RuneCountInString(job.Input.Text); length > maxScoreTextLength {
+		return checkedAnswer{}, fmt.Errorf("%w: %d characters, the limit is %d: not sent to the scorer", errJobTextTooLong, length, maxScoreTextLength)
+	}
+
 	callCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 
@@ -612,8 +630,11 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 // maxScoreAttempts the job is no longer loaded: it is stuck.
 func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error, failedAt string) error {
 	// First: the call was made, whatever has happened to the job since.
-	if err := saveUnscoredCall(ctx, db, jobID, failedAt); err != nil {
-		return err
+	// A text over the limit was never sent: no call to count.
+	if !errors.Is(jobErr, errJobTextTooLong) {
+		if err := saveUnscoredCall(ctx, db, jobID, failedAt); err != nil {
+			return err
+		}
 	}
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications

@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
 const defaultAnthropicModel = anthropic.ModelClaudeSonnet5_5
@@ -39,10 +41,12 @@ type anthropicConfig struct {
 	effort    anthropic.OutputConfigEffort
 }
 
+// anthropicClient is the real Scorer: one Claude API call per job.
 type anthropicClient struct {
-	client       *anthropic.Client
-	config       anthropicConfig
-	systemPrompt string // scorePrompt + profile, joined once in newAnthropicClient
+	client        *anthropic.Client
+	config        anthropicConfig
+	systemPrompt  string // scorePrompt + profile, joined once in newAnthropicClient
+	promptVersion string // promptVersion(profile), in every ScoreAnswer
 }
 
 // JobScore is the model's answer for one job, in the schema of
@@ -84,19 +88,6 @@ type Salary struct {
 	Source string  `json:"source"` // "job_text" or "none"
 }
 
-type TokenUsage struct {
-	// input that was neither written to nor read from the cache
-	InputTokens int64
-	// input read from the cache
-	CacheReadInputTokens int64
-	// input written into the cache on this call
-	CacheCreationInputTokens int64
-	// total input tokens, including cache reads and writes
-	TotalInputTokens int64
-	// everything the model wrote, including its hidden thinking
-	OutputTokens int64
-}
-
 func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputConfigEffort) anthropicConfig {
 	if maxTokens <= 0 {
 		maxTokens = defaultAnthropicMaxTokens
@@ -119,10 +110,23 @@ func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputCo
 func newAnthropicClient(config anthropicConfig, profile string) *anthropicClient {
 	client := anthropic.NewClient()
 	return &anthropicClient{
-		client:       &client,
-		config:       config,
-		systemPrompt: scorePrompt + "\nThe user's profile:\n" + profile,
+		client:        &client,
+		config:        config,
+		systemPrompt:  scorePrompt + "\nThe user's profile:\n" + profile,
+		promptVersion: promptVersion(profile),
 	}
+}
+
+// NewAnthropicScorer is the real scorer for poll. It reads the profile at
+// profilePath (an error when it is missing or empty) and asks model, at
+// effort, about each job; "" means the default (defaultAnthropicModel,
+// defaultAnthropicEffort). The SDK reads the key from ANTHROPIC_API_KEY.
+func NewAnthropicScorer(model string, effort anthropic.OutputConfigEffort, profilePath string) (Scorer, error) {
+	profile, err := readScoreProfile(profilePath)
+	if err != nil {
+		return nil, err
+	}
+	return newAnthropicClient(newAnthropicConfig(0, model, effort), profile), nil
 }
 
 // readScoreProfile reads the private profile (profile/score-profile.md,
@@ -148,49 +152,128 @@ func promptVersion(profile string) string {
 	return scorePromptPrefix + hex.EncodeToString(sum[:])[:8]
 }
 
-func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*anthropic.Message, error) {
-	messageParams := anthropic.MessageNewParams{
+// Score sends one job to the model and returns its answer text as it came:
+// the stage decodes and checks it (checkAnswer). The rules and their tests
+// are at the top of score_real_test.go.
+func (c *anthropicClient) Score(ctx context.Context, job JobToScore) (ScoreAnswer, error) {
+	message, err := c.sendMessage(ctx, job)
+	if err != nil {
+		return ScoreAnswer{}, err
+	}
+	text, err := readAnswerText(message)
+	if err != nil {
+		return ScoreAnswer{}, err
+	}
+
+	// After a refusal fallback, usage counts only the model that answered:
+	// the attempt that declined is billed, but not counted here (rare; its
+	// tokens are in usage.iterations).
+	usage := message.Usage
+	return ScoreAnswer{
+		Text:          text,
+		Model:         message.Model, // after a refusal fallback: the model that took over
+		PromptVersion: c.promptVersion,
+		InputTokens:   usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens,
+		CachedTokens:  usage.CacheReadInputTokens,
+		OutputTokens:  usage.OutputTokens,
+	}, nil
+}
+
+// sendMessage sends one job: the system prompt with the cache mark first,
+// then everything about the job, so the cache can serve the start of every
+// call. fallbacks "default": when the model declines for a safety reason,
+// the API asks another model in the same call (a beta, hence Beta.Messages).
+func (c *anthropicClient) sendMessage(ctx context.Context, job JobToScore) (*anthropic.BetaMessage, error) {
+	messageParams := anthropic.BetaMessageNewParams{
 		Model:     c.config.model,
 		MaxTokens: c.config.maxTokens,
-		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock(jobText)),
+		Messages: []anthropic.BetaMessageParam{
+			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(formatJobMessage(job))),
 		},
-		System: []anthropic.TextBlockParam{{
-			Text:         c.systemPrompt,                            // the same bytes on every call
-			CacheControl: anthropic.NewCacheControlEphemeralParam(), // the mark
+		System: []anthropic.BetaTextBlockParam{{
+			Text:         c.systemPrompt,                                // the same bytes on every call
+			CacheControl: anthropic.NewBetaCacheControlEphemeralParam(), // the mark
 		}},
-		OutputConfig: anthropic.OutputConfigParam{
-			Effort: c.config.effort,
-			Format: anthropic.JSONOutputFormatParam{
+		OutputConfig: anthropic.BetaOutputConfigParam{
+			Effort: anthropic.BetaOutputConfigEffort(c.config.effort),
+			Format: anthropic.BetaJSONOutputFormatParam{
 				Schema: scoreSchema,
 			},
 		},
+		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
+		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
 	}
-	message, err := c.client.Messages.New(ctx, messageParams)
+	// The SDK retries a failed attempt twice; lastStatus keeps the HTTP
+	// status of the last answer, for sortAPIError.
+	lastStatus := 0
+	recordStatus := option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		res, err := next(req)
+		if res != nil {
+			lastStatus = res.StatusCode
+		}
+		return res, err
+	})
+	message, err := c.client.Beta.Messages.New(ctx, messageParams, recordStatus)
 	if err != nil {
-		return nil, sortAPIError(err)
+		return nil, sortAPIError(err, lastStatus)
 	}
 	return message, nil
 }
 
-func getTokenUsage(message *anthropic.Message) TokenUsage {
-	var usage TokenUsage
-	usage.InputTokens = message.Usage.InputTokens
-	usage.CacheReadInputTokens = message.Usage.CacheReadInputTokens
-	usage.CacheCreationInputTokens = message.Usage.CacheCreationInputTokens
-	usage.OutputTokens = message.Usage.OutputTokens
-	usage.TotalInputTokens = usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
-	return usage
+// formatJobMessage writes the user message: what the model reads about one
+// job. An unknown location or employment type reads "unknown":
+//
+//	Company: Examplo Compute
+//	Title: GPU Inference Engineer
+//	Location: Remote (Freedonia)
+//	Employment type: Full-time
+//	On the public job board: yes
+//
+//	Job text:
+//	Write and tune CUDA kernels …
+func formatJobMessage(job JobToScore) string {
+	onPublicBoard := "yes"
+	if job.Hidden {
+		onPublicBoard = "no, the company hid it"
+	}
+	lines := []string{
+		"Company: " + job.Company,
+		"Title: " + job.Title,
+		"Location: " + orUnknown(job.Location),
+		"Employment type: " + orUnknown(job.EmploymentType),
+		"On the public job board: " + onPublicBoard,
+		"",
+		"Job text:",
+		job.Text,
+	}
+	return strings.Join(lines, "\n")
 }
 
-// sortAPIError puts an error from the score call on one of two piles:
+// orUnknown returns value, or "unknown" when value is "".
+func orUnknown(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
+}
+
+// sortAPIError puts an error from the score call on one of two piles.
+// lastStatus is the HTTP status of the last answer the API sent (0: none):
 //
-//	400, 401, 404, 429, 529 → systemic (wraps ErrScoreSystemic): stop the run
-//	anything else           → this job only (attempts + 1)
+//	400, 401, 404, 429, 529               → systemic (wraps ErrScoreSystemic): stop the run
+//	deadline, while waiting after 429/529 → systemic
+//	no connection (network, DNS)          → systemic
+//	anything else, e.g. 500 or deadline   → this job only (attempts + 1)
 //
 // 404 (wrong model name) and 529 (API overloaded) are not named in #28:
-// every job would hit them, so they are systemic too.
-func sortAPIError(err error) error {
+// every job would hit them, so they are systemic too. Every 400 is
+// systemic (#39): one job's text cannot cause one, because the stage
+// never sends a text over maxScoreTextLength.
+//
+// A systemic error leaves the job untouched, so it is tried again in the
+// next run. Counted against the job instead, an hour without network would
+// use up the three attempts of every job it hit, and they would be stuck.
+func sortAPIError(err error, lastStatus int) error {
 	if err == nil {
 		return nil
 	}
@@ -198,35 +281,64 @@ func sortAPIError(err error) error {
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
 		case http.StatusBadRequest:
-			return fmt.Errorf("the API rejected the schema (400): %w: %w", ErrScoreSystemic, err)
+			return fmt.Errorf("the API rejected the request (400): %w: %w", ErrScoreSystemic, err)
 		case http.StatusUnauthorized:
 			return fmt.Errorf("wrong Anthropic API key (401): %w: %w", ErrScoreSystemic, err)
 		case http.StatusTooManyRequests:
 			return fmt.Errorf("rate limited by the API (429): %w: %w", ErrScoreSystemic, err)
 		case http.StatusNotFound:
 			return fmt.Errorf("model cannot be reached (404): %w: %w", ErrScoreSystemic, err)
-		case 529:
+		case statusOverloaded:
 			return fmt.Errorf("API is overloaded (529): %w: %w", ErrScoreSystemic, err)
 		}
+	}
+
+	// The deadline came while the SDK waited to retry a 429 or 529: it waits
+	// as long as the API's retry-after header says, with no upper limit.
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		if lastStatus == http.StatusTooManyRequests || lastStatus == statusOverloaded {
+			return fmt.Errorf("API answered %d and the call ran out of time waiting to retry: %w: %w", lastStatus, ErrScoreSystemic, err)
+		}
+		return fmt.Errorf("score call: %w", err)
+	}
+
+	// No answer at all, after the SDK's retries: the network or DNS is down.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return fmt.Errorf("no connection to the Anthropic API, check the network: %w: %w", ErrScoreSystemic, err)
 	}
 	return fmt.Errorf("score call: %w", err)
 }
 
-func parseJobScore(message *anthropic.Message) (JobScore, error) {
+// statusOverloaded is the HTTP status the API sends when it is overloaded.
+// net/http has no name for it.
+const statusOverloaded = 529
+
+// readAnswerText reads why the model stopped, then returns the text of its
+// answer. Only end_turn is a finished answer. A refusal, a cut-off answer
+// or another stop reason is an error for this job, never systemic. A
+// refusal comes back when the fallback model declined too, or could not
+// run (rate limited or overloaded: then the API may name another model).
+func readAnswerText(message *anthropic.BetaMessage) (string, error) {
 	switch message.StopReason {
-	case anthropic.StopReasonMaxTokens:
-		return JobScore{}, fmt.Errorf("response was cut off at token limit")
-	case anthropic.StopReasonRefusal:
-		return JobScore{}, fmt.Errorf("model refused to answer")
-	case anthropic.StopReasonEndTurn:
+	case anthropic.BetaStopReasonMaxTokens:
+		return "", errors.New("answer cut off at max_tokens: raise defaultAnthropicMaxTokens (score.go) or lower score.effort")
+	case anthropic.BetaStopReasonRefusal:
+		details := message.StopDetails
+		err := fmt.Errorf("model %s refused (category %q); the fallback refused too or could not run", message.Model, details.Category)
+		if details.RecommendedModel != "" {
+			err = fmt.Errorf("%w; the API recommends %s", err, details.RecommendedModel)
+		}
+		return "", err
+	case anthropic.BetaStopReasonEndTurn:
 		for _, block := range message.Content {
-			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
-				return decodeJobScore(textBlock.Text)
+			if textBlock, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
+				return textBlock.Text, nil
 			}
 		}
-		return JobScore{}, fmt.Errorf("no text block found in message content")
+		return "", errors.New("answer has no text block")
 	default:
-		return JobScore{}, fmt.Errorf("unexpected stop reason: %s", message.StopReason)
+		return "", fmt.Errorf("unexpected stop reason: %s", message.StopReason)
 	}
 }
 

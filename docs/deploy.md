@@ -82,8 +82,8 @@ a binary with the scorer**, the API key and the private score profile. The
 owner copies the key; Claude never handles it.
 
 ```bash
-scp .env <vm>:gogetjob/.env
 scp profile/score-profile.md <vm>:gogetjob/profile/score-profile.md
+scp .env <vm>:gogetjob/.env
 ssh <vm> 'chmod 600 gogetjob/.env gogetjob/profile/score-profile.md'
 ```
 
@@ -99,7 +99,9 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
   whole poll.
 - Copy the profile again after every change. A new profile gives a new
   `prompt_version`; jobs already scored keep their old score.
-- A missing or empty profile is one error when the scorer starts
-  (`readScoreProfile`), not one error per job.
+- With the key set and the profile missing or empty, `poll` stops at
+  start with an error that names the file, and fetches nothing. So copy
+  the profile before the key. Without a key, `poll` fetches and does not
+  score.
 - `score.model` and `score.effort` in `config.yaml` are optional; left
   out, the defaults in `internal/match/score.go` apply.
