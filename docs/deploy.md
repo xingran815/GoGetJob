@@ -45,6 +45,13 @@ scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
 - A changed list only applies to jobs that are still `new`. Jobs already
   `filtered_out`, `kept` or `detailed` keep their state; re-judging them
   is not built yet.
+- The `boost:` list in the same file (#40) sets which waiting jobs are
+  scored first. It drops nothing, and a changed list applies to every
+  `detailed` job from the next poll.
+- **Copy a file with a new key only after the binary that knows it is
+  deployed**: an unknown key is an error, and `poll` stops before fetching.
+  The same on the way back: delete the `boost:` block on the VM before you
+  roll back to a binary without it.
 
 The next cron poll migrates. To check at once: `ssh <vm> 'cd gogetjob && ./poll.sh'`
 and read `logs/poll.log`. Roll back: `mv bin/gogetjob.prev bin/gogetjob`.

@@ -25,6 +25,7 @@ type testWords struct {
 	DepartmentDrop     []string          `yaml:"department_drop"`      // a match in a department name drops the job
 	TitleDrop          []string          `yaml:"title_drop"`           // whole words or phrases; a match drops the job
 	Location           testLocationWords `yaml:"location"`
+	Boost              []string          `yaml:"boost"` // not a pre-filter list: the scoring order (#40)
 }
 
 // testLocationWords are the lists for one location part.

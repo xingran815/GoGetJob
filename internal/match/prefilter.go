@@ -21,6 +21,7 @@ type PrefilterConfig struct {
 	DepartmentDrop     []string      `yaml:"department_drop"`      // a match in a department name drops the job
 	TitleDrop          []string      `yaml:"title_drop"`           // a match in the title drops the job
 	Location           LocationWords `yaml:"location"`
+	Boost              []string      `yaml:"boost"` // drops nothing, IsEmpty ignores it: the scoring order (#40)
 }
 
 // IsEmpty reports whether every word list is empty. With such a config

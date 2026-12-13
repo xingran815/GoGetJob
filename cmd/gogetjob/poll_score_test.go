@@ -20,12 +20,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
+	"gogetjob/internal/source"
 )
 
 // callRunPollWithoutScorer runs your runPoll once, with no scorer.
@@ -103,5 +105,49 @@ func TestRunPoll_SystemicScoringErrorFailsThePoll(t *testing.T) {
 	}
 	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateDetailed {
 		t.Errorf("state = %q, want %q: a systemic error changes no row", row.State, stateDetailed)
+	}
+}
+
+// orderScorer remembers the titles it is asked to score and fails each call
+// for that job only: the test needs the order, not a score.
+type orderScorer struct{ titles []string } // one worker, so no lock
+
+func (s *orderScorer) Score(_ context.Context, job match.JobToScore) (match.ScoreAnswer, error) {
+	s.titles = append(s.titles, job.Title)
+	return match.ScoreAnswer{}, errors.New("test: no answer (made up)")
+}
+
+// #40: the boost words of the word list file reach the scoring stage, so the
+// one call goes to the older job with a boost word, not to the newer one.
+func TestRunPoll_BoostWordsSetTheScoringOrder(t *testing.T) {
+	db := newTestDB(t)
+	addCompany(t, db, "exampleco")
+	oldRankedJob := source.Job{ // made up
+		SourceJobID: "3", Title: "Zorb Engineer", Location: "Remote",
+		URL: "https://example.com/jobs/3", Description: "Build zorbs.",
+	}
+	fake := newFakeSource()
+	fake.setJobs("exampleco", oldRankedJob, keptJob)
+	captureLog(t)
+	path := writeWordLists(t, wordLists+"boost: [zorb]\n")
+	poll := func(scoreCfg match.ScoreConfig) {
+		t.Helper()
+		if err := runPoll(context.Background(), db, newTestPoller(db, fake), path, testDetailConfig(fake), scoreCfg); err != nil {
+			t.Fatalf("runPoll: %v", err)
+		}
+	}
+	poll(match.ScoreConfig{}) // no scorer: both jobs wait in 'detailed'
+	if _, err := db.Exec(`UPDATE jobs SET first_seen_at = '2000-01-01T00:00:00Z' WHERE source_job_id = '3'`); err != nil {
+		t.Fatal(err)
+	}
+	scorer := &orderScorer{}
+
+	poll(match.ScoreConfig{
+		Scorer: scorer, MaxPerRun: 1, MaxPerDay: 1,
+		RequestTimeout: time.Second, Workers: 1, Weights: match.DefaultScoreWeights,
+	})
+
+	if want := []string{oldRankedJob.Title}; !slices.Equal(scorer.titles, want) {
+		t.Errorf("scored = %q, want %q: the job with a boost word, though it is older", scorer.titles, want)
 	}
 }

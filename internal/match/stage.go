@@ -150,10 +150,10 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 }
 
 // RunScore is the scoring stage: it sends listed jobs in state 'detailed'
-// to cfg.Scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
-// and at most cfg.MaxPerDay calls in 24 hours, failed ones included
-// (allowedCalls). A job
-// with maxScoreAttempts failed calls gets no call: it is stuck. See
+// to cfg.Scorer, one call per job: highest rank first (cfg.BoostWords, see
+// rankJob), then newest first. At most cfg.MaxPerRun calls, and at most
+// cfg.MaxPerDay calls in 24 hours, failed ones included (allowedCalls).
+// A job with maxScoreAttempts failed calls gets no call: it is stuck. See
 // scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
 // stops the run: no call starts after it (scoreJobs says what "after"
 // means), and RunScore returns it, so the poll ends with an error you can
@@ -191,8 +191,11 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 	if err != nil {
 		return err
 	}
+	if len(cfg.BoostWords) == 0 {
+		log.Print("match: score order=newest: no boost words; add boost: to the word list file to score likely matches first")
+	}
 	// Load first, call after: the rows are closed before the first call.
-	jobs, err := loadDetailedJobs(ctx, db, allowed)
+	jobs, err := loadDetailedJobs(ctx, db, allowed, cfg.BoostWords)
 	if err != nil {
 		return err
 	}
