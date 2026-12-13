@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -97,11 +98,34 @@ type detailedJob struct {
 	Input    JobToScore // what the scorer is given
 }
 
+// checkedAnswer is a scorer's answer that passed every check, ready to save.
+type checkedAnswer struct {
+	Score         JobScore    // decoded; the quotes that are not in the job text are removed
+	QuotesRemoved int         // how many quotes were removed
+	Overall       float64     // computed in Go (computeOverall)
+	Answer        ScoreAnswer // as the scorer returned it: text, model, prompt version, tokens
+}
+
 // scoreJobs sends the jobs to the scorer one at a time, in the order given.
-func scoreJobs(ctx context.Context, scorer Scorer, jobs []detailedJob, cfg ScoreConfig) error {
+// For one job:
+//
+//	answer passes the checks → state 'scored', one new scores row
+//	answer passes, but the job is no longer 'detailed' → nothing saved
+//
+// A database error stops the run and is returned.
+func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) error {
 	for _, job := range jobs {
-		// Not saved yet: the next steps save the answer or the error.
-		_, _ = callScorer(ctx, scorer, job.Input, cfg.RequestTimeout)
+		checked, err := scoreOneJob(ctx, scorer, job, cfg)
+		if err != nil {
+			continue // not saved yet: the next step saves the error
+		}
+		saved, err := saveScore(ctx, db, job.ID, checked, changedAt)
+		if err != nil {
+			return err
+		}
+		if !saved {
+			log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+		}
 	}
 	return nil
 }
@@ -164,12 +188,45 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int) ([]detailedJob
 	return jobs, nil
 }
 
-// callScorer makes one call with its own deadline. It is a function of its
-// own so that defer cancel() runs after each call, not at the end of the run.
-func callScorer(ctx context.Context, scorer Scorer, job JobToScore, timeout time.Duration) (ScoreAnswer, error) {
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+// scoreOneJob calls the scorer for one job, with a deadline of its own, and
+// checks the answer. It touches no database. An answer that fails a check
+// is an error for this job, like a failed call. It is a function of its own
+// so that defer cancel() runs after each call, not at the end of the run.
+func scoreOneJob(ctx context.Context, scorer Scorer, job detailedJob, cfg ScoreConfig) (checkedAnswer, error) {
+	callCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
-	return scorer.Score(callCtx, job)
+
+	answer, err := scorer.Score(callCtx, job.Input)
+	if err != nil {
+		return checkedAnswer{}, err
+	}
+	return checkAnswer(answer, job.Input.Text, cfg.Weights)
+}
+
+// checkAnswer decodes the scorer's answer (decodeJobScore), removes the
+// quotes that are not in the job text (keepFoundQuotes) and computes
+// overall. A decode error is an error for this job; a removed quote is not.
+func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (checkedAnswer, error) {
+	score, err := decodeJobScore(answer.Text)
+	if err != nil {
+		return checkedAnswer{}, err
+	}
+
+	// Pointers, so the loop changes the categories inside score, not copies.
+	categories := &score.Categories
+	quotesRemoved := 0
+	for _, category := range []*CriterionScore{&categories.TechFit, &categories.RoleFit, &categories.SeniorityFit, &categories.LocationFit} {
+		var removed int
+		category.Evidence, removed = keepFoundQuotes(category.Evidence, jobText)
+		quotesRemoved += removed
+	}
+
+	return checkedAnswer{
+		Score:         score,
+		QuotesRemoved: quotesRemoved,
+		Overall:       computeOverall(score, weights),
+		Answer:        answer,
+	}, nil
 }
 
 // decodeJobScore turns the model's answer text into a JobScore. An answer
@@ -261,4 +318,59 @@ func computeOverall(score JobScore, weights ScoreWeights) float64 {
 		overall = min(overall, notEligibleMaxOverall)
 	}
 	return overall
+}
+
+// saveScore saves a checked answer: state 'scored' and one new scores row,
+// together in one small transaction, opened only after the call has
+// answered. Old scores rows of the job stay as history. saved is false when
+// the job is no longer 'detailed' (it changed since the load): then nothing
+// is written.
+func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnswer, changedAt string) (saved bool, err error) {
+	// categories = the answer's "categories" object, invented quotes removed.
+	categories, err := json.Marshal(checked.Score.Categories)
+	if err != nil {
+		return false, fmt.Errorf("score: save job %d: categories: %w", jobID, err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("score: save job %d: begin: %w", jobID, err)
+	}
+	defer tx.Rollback() // does nothing after a successful Commit
+
+	// 1. State first. "AND state = stateDetailed": never overwrite a state
+	// set since the load. A success clears the failures before it.
+	result, err := tx.ExecContext(ctx, `
+		UPDATE applications
+		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+		WHERE job_id = ? AND state = ?`,
+		stateScored, changedAt, jobID, stateDetailed)
+	if err != nil {
+		return false, fmt.Errorf("score: save job %d: state: %w", jobID, err)
+	}
+	movedRows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("score: save job %d: state: %w", jobID, err)
+	}
+	if movedRows == 0 {
+		return false, nil // the deferred Rollback ends the transaction
+	}
+
+	// 2. The scores row. result_json is the answer as the model sent it,
+	// invented quotes included: they show what the model did. A nil salary
+	// text is stored as NULL.
+	answer := checked.Answer
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO scores (job_id, overall, categories, reasoning, salary_estimate, model, prompt_version,
+		                    created_at, result_json, input_tokens, cached_tokens, output_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		jobID, checked.Overall, string(categories), checked.Score.Summary, checked.Score.Salary.Text,
+		answer.Model, answer.PromptVersion, changedAt, answer.Text,
+		answer.InputTokens, answer.CachedTokens, answer.OutputTokens); err != nil {
+		return false, fmt.Errorf("score: save job %d: scores row: %w", jobID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("score: save job %d: commit: %w", jobID, err)
+	}
+	return true, nil
 }

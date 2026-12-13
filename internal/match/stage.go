@@ -24,6 +24,7 @@ const (
 	stateKept        = "kept"         // passed the pre-filter: waits for its description
 	stateDetailed    = "detailed"     // description is there: ready for scoring
 	stateFilteredOut = "filtered_out" // dropped, with a reason
+	stateScored      = "scored"       // has a scores row: ready for an alert
 )
 
 // RunPrefilter is the pre-filter stage: it runs decide on every job whose
@@ -149,11 +150,13 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // RunScore is the scoring stage: it sends listed jobs in state 'detailed'
 // to scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
 // and at most cfg.MaxPerDay scores rows in 24 hours (allowedCalls). A job
-// with maxScoreAttempts failed calls gets no call: it is stuck.
+// with maxScoreAttempts failed calls gets no call: it is stuck. See
+// scoreJobs for what each answer does.
 //
 // scorer nil means there is no scorer yet (part B of #28): one log line,
 // nothing else, no error. now is the run's clock: it says which scores
-// rows count for the cap per day.
+// rows count for the cap per day, and it is written to state_changed_at
+// and scores.created_at (UTC RFC 3339). No transaction is open during a call.
 func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, now time.Time) error {
 	if scorer == nil {
 		log.Print("match: score skipped: no scorer configured")
@@ -169,5 +172,5 @@ func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, n
 	if err != nil {
 		return err
 	}
-	return scoreJobs(ctx, scorer, jobs, cfg)
+	return scoreJobs(ctx, db, scorer, jobs, cfg, now.UTC().Format(time.RFC3339))
 }
