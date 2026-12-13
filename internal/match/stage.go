@@ -162,7 +162,8 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // cfg.Scorer nil means there is no scorer yet (part B of #28): one log line,
 // nothing else, no error. now is the run's clock: it says which calls
 // count for the cap per day, and it is written to state_changed_at,
-// last_failed_at and scores.created_at (UTC RFC 3339). No transaction is open during a call.
+// last_failed_at, scores.created_at and unscored_calls.called_at (UTC RFC
+// 3339). No transaction is open during a call.
 //
 // It logs one summary line, also after a stop:
 //

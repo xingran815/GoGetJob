@@ -247,9 +247,11 @@ func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome
 //	a systemic error (ErrScoreSystemic)  → row unchanged, the run stops
 //	the call was cut off by the stop      → row unchanged
 //	the call failed, or the answer failed a check → stays 'detailed',
-//	                                        attempts + 1, error saved
+//	                                        attempts + 1, error saved,
+//	                                        one unscored_calls row
 //	answer passes the checks → state 'scored', one new scores row
-//	answer passes, but the job is no longer 'detailed' → nothing saved
+//	answer passes, but the job is no longer 'detailed' → one unscored_calls
+//	                                        row, nothing else
 //
 // It returns an error only when the run must stop: then the error says
 // why, and RunScore returns it, so the poll shows it. A database error
@@ -280,7 +282,10 @@ func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *
 			return err
 		}
 		if !saved {
-			log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+			if err := saveUnscoredCall(ctx, db, job.ID, changedAt); err != nil {
+				return err
+			}
+			log.Printf("match: score skip job=%d: its state changed since the load; not saved, the call still counts for the cap per day", job.ID)
 			return nil
 		}
 		counts.scored++
@@ -316,14 +321,15 @@ func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err e
 //	140 calls in the last 24 h · caps 25 and 150 → min(25, 150 − 140) = 10
 //	140 calls · the cap per day lowered to 100   → min(25, −40) → 0
 //
-// The calls of the last 24 h are counted from what they left behind:
+// The calls of the last 24 h are counted from rows that are only added,
+// one for each counted call:
 //
-//	a saved answer → one scores row (created_at)
-//	a failed call  → attempts + 1 on a 'detailed' job (last_failed_at)
+//	a saved answer → scores (created_at)
+//	any other call → unscored_calls (called_at, see saveUnscoredCall)
 //
-// A job that failed in the window counts all its attempts, also older ones:
-// a few too many, the safe side for a cap that guards the money. A call
-// that left nothing (systemic error, cut off by the stop) is not counted.
+// Not from applications.attempts: a success or a content change sets it
+// back to 0. A call with a systemic error, or cut off by the stop, leaves
+// no row and is not counted.
 // Never below 0: loadDetailedJobs cuts its list to this number.
 func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) (int, error) {
 	// All times are UTC RFC 3339 text, so they compare correctly as strings.
@@ -333,11 +339,10 @@ func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Tim
 		SELECT (SELECT COUNT(*)
 		        FROM scores
 		        WHERE created_at > ?)
-		     + (SELECT COALESCE(SUM(attempts), 0)
-		        FROM applications
-		        WHERE state = ?
-		          AND last_failed_at > ?)`,
-		since, stateDetailed, since).Scan(&callsToday); err != nil {
+		     + (SELECT COUNT(*)
+		        FROM unscored_calls
+		        WHERE called_at > ?)`,
+		since, since).Scan(&callsToday); err != nil {
 		return 0, fmt.Errorf("score: count the calls of the last 24 h: %w", err)
 	}
 	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-callsToday)), nil
@@ -601,11 +606,15 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 }
 
 // saveScoreFailure records one failed call, or an answer that failed a
-// check, on the job's row: attempts + 1, error saved, last_failed_at =
-// failedAt (the cap per day counts it, see allowedCalls). The job stays
-// 'detailed' and state_changed_at stays: nothing about its state changed.
-// At maxScoreAttempts the job is no longer loaded: it is stuck.
+// check: the call (saveUnscoredCall), and on the job's row attempts + 1,
+// the error and last_failed_at. The job stays 'detailed' and
+// state_changed_at stays: nothing about its state changed. At
+// maxScoreAttempts the job is no longer loaded: it is stuck.
 func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error, failedAt string) error {
+	// First: the call was made, whatever has happened to the job since.
+	if err := saveUnscoredCall(ctx, db, jobID, failedAt); err != nil {
+		return err
+	}
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications
 		SET attempts = attempts + 1, error = ?, last_failed_at = ?
@@ -613,6 +622,19 @@ func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error
 		jobErr.Error(), failedAt, jobID, stateDetailed)
 	if err != nil {
 		return fmt.Errorf("score: save failure of job %d: %w", jobID, err)
+	}
+	return nil
+}
+
+// saveUnscoredCall adds one unscored_calls row: a call that made no scores
+// row, so that the cap per day still counts it (allowedCalls).
+func saveUnscoredCall(ctx context.Context, db *sql.DB, jobID int64, calledAt string) error {
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO unscored_calls (job_id, called_at)
+		VALUES (?, ?)`,
+		jobID, calledAt)
+	if err != nil {
+		return fmt.Errorf("score: save call of job %d: %w", jobID, err)
 	}
 	return nil
 }
