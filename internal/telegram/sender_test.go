@@ -168,6 +168,12 @@ var failures = []struct {
 		wantSystemic: false,
 		wantInError:  "message text is empty",
 	},
+	{
+		name:         "400 text must be non-empty is for this alert only",
+		handler:      answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: text must be non-empty"}`),
+		wantSystemic: false,
+		wantInError:  "text must be non-empty",
+	},
 
 	// --- systemic: not this alert's fault, stop the run ---
 	{
@@ -205,6 +211,12 @@ var failures = []struct {
 		handler:      answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to send text messages to the chat"}`),
 		wantSystemic: true,
 		wantInError:  "not enough rights",
+	},
+	{
+		name:         "unknown 400 also points at the job's text",
+		handler:      answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: some new reason"}`),
+		wantSystemic: true,
+		wantInError:  "this job's text",
 	},
 	{
 		name:         "403 bot blocked by the owner is systemic",
@@ -311,7 +323,7 @@ func TestSend_BadCharacterInTheTokenIsSystemic(t *testing.T) {
 	err := sender.Send(context.Background(), exampleAlert())
 
 	if !errors.Is(err, match.ErrNotifySystemic) {
-		t.Errorf("Send: %v, want a systemic error", err)
+		t.Fatalf("Send: %v, want a systemic error", err)
 	}
 	if !strings.Contains(err.Error(), TokenEnv) {
 		t.Errorf("error %q does not say to check %s", err, TokenEnv)

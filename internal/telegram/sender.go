@@ -200,7 +200,8 @@ func sortAnswer(resp *http.Response) error {
 	case status == http.StatusBadRequest && isTextRejected(answer.Description):
 		return fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
 	case status == http.StatusBadRequest:
-		return fmt.Errorf("bad request about the chat (400: %s), check %s: %w", answer.Description, ChatIDEnv, match.ErrNotifySystemic)
+		return fmt.Errorf("bad request (400: %s), check %s, or this job's text if every poll stops at this job: %w",
+			answer.Description, ChatIDEnv, match.ErrNotifySystemic)
 	case status == http.StatusTooManyRequests:
 		return fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
 	case status == http.StatusUnauthorized:

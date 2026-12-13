@@ -158,7 +158,9 @@ the token.
   a log line.
   - bad token (401) or malformed token (404): check `TELEGRAM_BOT_TOKEN`
   - "chat not found", or any other 400 about the chat (e.g. the group became
-    a supergroup): check `TELEGRAM_CHAT_ID`
+    a supergroup): check `TELEGRAM_CHAT_ID`. But if every poll stops at the
+    same job with a 400, that job's text is the cause, not the chat: the
+    job ID is in the log line.
   - bot blocked (403): unblock the bot in Telegram
   - rate limit (429): nothing to do; the error says how long to wait, when Telegram says
   - network or Telegram down (timeout, 5xx): nothing to do
