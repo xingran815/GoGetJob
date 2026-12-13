@@ -107,24 +107,37 @@ type checkedAnswer struct {
 }
 
 // scoreJobs sends the jobs to the scorer one at a time, in the order given.
-// For one job:
+// For one job, the first line that fits wins:
 //
+//	the run was cancelled during the call → row unchanged, the run stops
+//	the call failed, or the answer failed a check → stays 'detailed',
+//	                                        attempts + 1, error saved
 //	answer passes the checks → state 'scored', one new scores row
 //	answer passes, but the job is no longer 'detailed' → nothing saved
 //
-// A database error stops the run and is returned.
+// A database error, or a cancelled run, stops the run and is returned.
 func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) error {
 	for _, job := range jobs {
 		checked, err := scoreOneJob(ctx, scorer, job, cfg)
-		if err != nil {
-			continue // not saved yet: the next step saves the error
-		}
-		saved, err := saveScore(ctx, db, job.ID, checked, changedAt)
-		if err != nil {
-			return err
-		}
-		if !saved {
-			log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+
+		switch {
+		case err != nil && ctx.Err() != nil:
+			// The run's own context ended, not just the call's deadline:
+			// not the job's fault, so no attempt is counted.
+			return fmt.Errorf("score: stopped: %w", ctx.Err())
+		case err != nil:
+			if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
+				return err
+			}
+			log.Printf("match: score failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxScoreAttempts, err)
+		default:
+			saved, err := saveScore(ctx, db, job.ID, checked, changedAt)
+			if err != nil {
+				return err
+			}
+			if !saved {
+				log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+			}
 		}
 	}
 	return nil
@@ -373,4 +386,20 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 		return false, fmt.Errorf("score: save job %d: commit: %w", jobID, err)
 	}
 	return true, nil
+}
+
+// saveScoreFailure records one failed call, or an answer that failed a
+// check, on the job's row: attempts + 1, error saved. The job stays
+// 'detailed' and state_changed_at stays: nothing about its state changed.
+// At maxScoreAttempts the job is no longer loaded: it is stuck.
+func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE applications
+		SET attempts = attempts + 1, error = ?
+		WHERE job_id = ? AND state = ?`,
+		jobErr.Error(), jobID, stateDetailed)
+	if err != nil {
+		return fmt.Errorf("score: save failure of job %d: %w", jobID, err)
+	}
+	return nil
 }
