@@ -65,10 +65,10 @@ type DetailConfig struct {
 	// source with a host per board; the longer one wins.
 	SameCompanyDelay time.Duration
 	// HostFailuresInARow failed requests in a row stop a host for this run;
-	// 0 = DefaultDetailHostFailuresInARow.
+	// 0 or less = DefaultDetailHostFailuresInARow: the stop is never off.
 	HostFailuresInARow int
 	// TimeBudget is how long after the run's first request new requests may
-	// start; 0 = DefaultDetailTimeBudget.
+	// start; 0 or less = DefaultDetailTimeBudget: the budget is never off.
 	TimeBudget time.Duration
 	clock      func() time.Time // reads the time for TimeBudget; nil = time.Now. Tests set a fake clock.
 	// The pre-filter's rules for what a detail may bring new (see
@@ -316,7 +316,7 @@ func takeTurns(queues [][]keptJob) []keptJob {
 // two companies on one host. An ATS-wide host (requestHost gives the ATS
 // name) is shared by all its companies, so there only the company counts.
 func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailConfig, changedAt string) (detailCounts, error) {
-	cfg = withDefaults(cfg)
+	cfg = withDetailDefaults(cfg)
 	var counts detailCounts
 	requestsLeft := cfg.MaxPerRun
 	stoppedHosts := map[string]bool{}  // hosts that get no more requests in this run (see requestHost)
@@ -413,9 +413,10 @@ func fetchDetails(ctx context.Context, db *sql.DB, jobs []keptJob, cfg DetailCon
 	return counts, nil
 }
 
-// withDefaults returns cfg with the defaults in the fields whose 0 means
-// "the default", so the stop per host and the time budget are never off.
-func withDefaults(cfg DetailConfig) DetailConfig {
+// withDetailDefaults returns cfg with the defaults in the fields whose 0
+// or less means "the default", so the stop per host and the time budget
+// are never off.
+func withDetailDefaults(cfg DetailConfig) DetailConfig {
 	if cfg.HostFailuresInARow <= 0 {
 		cfg.HostFailuresInARow = DefaultDetailHostFailuresInARow
 	}
