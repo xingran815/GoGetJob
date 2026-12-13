@@ -76,9 +76,9 @@ func (texts *jsonLDTexts) UnmarshalJSON(data []byte) error {
 // case, is read as empty.
 const jsonLDPlaceholder = "UNAVAILABLE"
 
-// isEmptyText reports whether text says nothing: blank, or only the
-// placeholder. "Unavailable until March" is a text.
-func isEmptyText(text string) bool {
+// isBlankOrPlaceholder reports whether text says nothing: blank, or only
+// the placeholder. "Unavailable until March" is a text.
+func isBlankOrPlaceholder(text string) bool {
 	text = strings.TrimSpace(text)
 	return text == "" || strings.EqualFold(text, jsonLDPlaceholder)
 }
@@ -99,7 +99,7 @@ func jsonLDValueTextsAt(data []byte, depth int) []string {
 	switch data[0] {
 	case '"':
 		var s string
-		if json.Unmarshal(data, &s) != nil || isEmptyText(s) {
+		if json.Unmarshal(data, &s) != nil || isBlankOrPlaceholder(s) {
 			return nil
 		}
 		return []string{s}
@@ -214,7 +214,7 @@ type jsonLDAddress struct {
 	StreetAddress   jsonLDText `json:"streetAddress"`   // kept for later analysis
 	AddressLocality jsonLDText `json:"addressLocality"` // the city
 	AddressRegion   jsonLDText `json:"addressRegion"`
-	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis; "UNAVAILABLE" on one site
+	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis; one site sends "UNAVAILABLE", read as empty (isBlankOrPlaceholder)
 	AddressCountry  jsonLDText `json:"addressCountry"` // a code ("FR") or a name ("China"); text or {"name": ...}
 }
 
@@ -294,7 +294,7 @@ func (places *jsonLDPlaces) UnmarshalJSON(data []byte) error {
 type jsonLDJobPosting struct {
 	Context jsonLDText  `json:"@context"` // "https://schema.org"
 	Type    jsonLDTexts `json:"@type"`    // "JobPosting"
-	ID      jsonLDText  `json:"@id"`      // tells the language versions of one job apart from other jobs (postingID)
+	ID      jsonLDText  `json:"@id"`      // with the page's URL, it tells a language version of a job from another job (postingID, jsonLDCache.laterVersions)
 	URL     jsonLDText  `json:"url"`      // kept, not used: one site names another path than the listed one
 
 	Title       jsonLDText `json:"title"`       // becomes Job.Title
@@ -304,7 +304,7 @@ type jsonLDJobPosting struct {
 	// Used for the description only when "description" is empty.
 	Responsibilities jsonLDTexts `json:"responsibilities"` // HTML
 	Qualifications   jsonLDTexts `json:"qualifications"`   // HTML
-	Skills           jsonLDTexts `json:"skills"`           // "UNAVAILABLE" on one site
+	Skills           jsonLDTexts `json:"skills"`           // one site sends "UNAVAILABLE", read as empty (isBlankOrPlaceholder)
 
 	DatePosted           jsonLDText   `json:"datePosted"`           // "2026-11-27", or a time in several formats
 	ValidThrough         jsonLDText   `json:"validThrough"`         // kept, not acted on
@@ -364,9 +364,10 @@ func (posting jsonLDJobPosting) toJob() Job {
 // ID; it is stored in the page cache once per page.
 const jsonLDMaxPostingIDBytes = 2048
 
-// postingID returns the block's "@id" when it can tell two pages of one
-// job from two jobs: an absolute URL (or another name with a scheme, such
-// as "urn:uuid:..."). Any other "@id" gives "":
+// postingID returns the block's "@id" when it can help to tell two pages
+// of one job from two jobs (jsonLDCache.laterVersions): an absolute URL
+// (or another name with a scheme, such as "urn:uuid:..."). Any other "@id"
+// gives "":
 //
 //	"https://jobs.example.com/job/2#posting"   →  kept: the same text on /job/2 and /job/2/fr
 //	"#posting"                                 →  "": relative, so it names each page itself

@@ -73,6 +73,7 @@ jsonld:
 
   # Pause between two job page requests of one worker. A Go duration: 1s.
   # poll.request_delay applies too: the longer of the two is used.
+  # A longer Crawl-delay of the site's robots.txt wins, at most 10 s.
   # page_delay: 1s
 
 workday:

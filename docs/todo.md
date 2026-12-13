@@ -197,10 +197,21 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
   answers "not finished" for its first polls, and the poller counts each
   one with `markFailure`. Idea: a sentinel error that the poller treats
   like a rate limit. The poller is core code.
-- **`page_delay` is per worker, not per host**: since #29 two boards on one
-  host (one sitemap, two filters) share that host's pool, at most
-  `poll.workers_per_ats` (2) workers. Each worker pauses on its own, so the
-  host can still get two requests at the same time.
+- **`page_delay` and `Crawl-delay` are per worker, not per host**: since
+  #29 two boards on one host (one sitemap, two filters) share that host's
+  pool, at most `poll.workers_per_ats` (2) workers. Each worker pauses on
+  its own (`page_delay`, or the longer `Crawl-delay` of `robots.txt`), so
+  the host can still get two requests at the same time.
+- **Known limits of #31** (failed page reads, `robots.txt`):
+  - A blocked board with only 1 or 2 listed pages never fails; it only
+    logs the failed reads.
+  - A new board whose pages are all blocked fails 3 polls. Then its pages
+    are stored as "no job here", and the board is quiet for about a day
+    before it fails again.
+  - `robots.txt` is requested on every fetch that reads 2 or more pages;
+    it is not cached.
+  - The first job page after the `robots.txt` request waits only the
+    worker's pause, not the `Crawl-delay`.
 - **A manual poll next to cron**: a cache save first removes the board's
   old temp files. A manual `gogetjob poll` (cron holds `flock`, a manual
   run may not) can remove the other process's temp file; that save fails

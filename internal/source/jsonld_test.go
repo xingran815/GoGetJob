@@ -3106,7 +3106,8 @@ func TestJSONLDIsOnBoardHost(t *testing.T) {
 // and why the first one did:
 //
 //	the board is not whole      error  "not finished: ...; 2 of 3 page reads failed, first: <url>: <reason>"   (TestJSONLDFetch_NotFinishedErrorWording)
-//	most reads failed (3+)      error  "4 of 4 page reads failed, first: ..."     the poller counts a failure
+//	3 or more reads failed, and more than the board has fresh jobs (isBlockedBoard)
+//	                            error  "4 of 4 page reads failed, first: ..."     the poller counts a failure
 //	fewer failed                jobs, and the same text in one log line
 //
 // An error never delists a job, and the page cache keeps every old entry.
@@ -3146,15 +3147,18 @@ func TestJSONLDFetch_SiteThatBlocksJobPagesFailsTheBoard(t *testing.T) {
 	for _, path := range paths {
 		s.handle(path, jlStatus(http.StatusForbidden))
 	}
-	wantErr := "jsonld " + s.url("/list") + ": 4 of 4 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 403"
+	wantErr := "jsonld " + s.url("/list") + ": 4 of 4 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 403" +
+		"; more page reads failed than the board has fresh jobs (0), so the board fails (its old entries are kept)"
 
-	// Every poll while the site blocks: the board fails, so the poller
-	// counts it (consecutive_failures) and delists nothing.
+	// Every poll while the site blocks (here two in a row): the board
+	// fails, so the poller counts it (consecutive_failures) and delists
+	// nothing. The pages keep their old read time, so every poll tries
+	// all of them again.
 	for _, at := range []time.Duration{25 * time.Hour, 25*time.Hour + 30*time.Minute} {
 		jobs, err := jlFetchAt(s, dir, clock, JSONLDConfig{}, at)
 		jlMustFail(t, jobs, err)
-		if !strings.HasPrefix(err.Error(), wantErr) {
-			t.Errorf("at %v: err =\n  %q\nwant it to start with\n  %q", at, err, wantErr)
+		if err.Error() != wantErr {
+			t.Errorf("at %v: err =\n  %q\nwant\n  %q", at, err, wantErr)
 		}
 		if errors.Is(err, ErrRateLimited) || errors.Is(err, ErrNotFound) {
 			t.Errorf("at %v: err = %v; a blocked board is a plain error", at, err)
@@ -3169,24 +3173,88 @@ func TestJSONLDFetch_SiteThatBlocksJobPagesFailsTheBoard(t *testing.T) {
 	}
 }
 
-func TestJobPagesReadIsMostlyFailed(t *testing.T) {
+// TestJSONLDFetch_FewBrokenPagesNeverFailTheBoard: a broken page keeps its
+// old entry and is tried again on every poll; a healthy page is read once
+// a day. So most polls read the broken pages only, and all of those reads
+// fail. The board must still succeed: its other jobs are fresh.
+//
+//	day 0          20 pages read
+//	day 1 + 1 h    20 read, 3 fail   17 fresh jobs  →  jobs, one log line
+//	30 min later    3 read, 3 fail   17 fresh jobs  →  jobs, one log line
+//	a new URL       4 read, 3 fail   18 fresh jobs  →  jobs, the new one too
+func TestJSONLDFetch_FewBrokenPagesNeverFailTheBoard(t *testing.T) {
+	paths := make([]string, 20)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/jobs/%d", i)
+	}
+	s := newJLSite(t)
+	s.serveBoard("/list", paths...)
+	dir, clock := t.TempDir(), &jlClock{jlStart}
+	jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
+
+	brokenPaths := paths[:3]
+	breakPages := func() {
+		for _, path := range brokenPaths {
+			s.handle(path, jlStatus(http.StatusInternalServerError))
+		}
+	}
+	breakPages()
+	captured := jlCaptureLog(t)
+	// wantLogLine checks the last log line: "<tried> page reads failed".
+	wantLogLine := func(triedCount int) {
+		t.Helper()
+		want := fmt.Sprintf("jsonld %s: 3 of %d page reads failed, first: %s: unexpected status 500\n", s.url("/list"), triedCount, s.url("/jobs/0"))
+		if logged := captured.String(); !strings.HasSuffix(logged, want) {
+			t.Errorf("log =\n  %q\nwant its last line to end with\n  %q", logged, want)
+		}
+	}
+
+	// Day 1 + 1 h: every page is old and read again; 3 of them fail.
+	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour))
+	if len(jobs) != 20 {
+		t.Errorf("day 1: got %d jobs, want 20 (the 3 broken pages from their old entries)", len(jobs))
+	}
+	wantLogLine(20)
+
+	// 30 min later: only the 3 broken pages are read, and all 3 fail.
+	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour+30*time.Minute))
+	if len(jobs) != 20 {
+		t.Errorf("30 min later: got %d jobs, want 20", len(jobs))
+	}
+	jlWantRequests(t, s, append([]string{"/list"}, brokenPaths...)...)
+	wantLogLine(3)
+
+	// A new job is listed: it is read and returned on the next poll.
+	s.serveBoard("/list", append(slices.Clone(paths), "/jobs/new")...)
+	breakPages() // serveBoard made every page healthy again
+	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 26*time.Hour))
+	if len(jobs) != 21 || !slices.Contains(jlIDs(jobs), s.url("/jobs/new")) {
+		t.Errorf("a new job is listed: got %d jobs %q, want 21 with %q", len(jobs), jlIDs(jobs), s.url("/jobs/new"))
+	}
+	wantLogLine(4)
+}
+
+func TestJobPagesReadIsBlockedBoard(t *testing.T) {
 	cases := []struct {
-		name                    string
-		failedCount, triedCount int
-		want                    bool
+		name                       string
+		failedCount, freshJobCount int
+		want                       bool
 	}{
 		{"no failure", 0, 50, false},
-		{"two broken pages alone must not fail the board", 2, 2, false},
-		{"three failed, all of the reads", 3, 3, true},
-		{"three failed, half of the reads", 3, 6, false},
-		{"four failed, more than half of the reads", 4, 6, true},
-		{"the staging test: 48 of 50", 48, 50, true},
+		{"two broken pages must not fail the board, even without a fresh job", 2, 0, false},
+		{"three failed, no fresh job", 3, 0, true},
+		{"three failed, two fresh jobs", 3, 2, true},
+		{"three failed, as many fresh jobs", 3, 3, false},
+		{"four failed, three fresh jobs", 4, 3, true},
+		{"a board of 40 pages, blocked for a day", 40, 0, true},
+		{"3 broken pages of 40", 3, 37, false},
+		{"a new board: 48 of 50 pages failed (the staging test)", 48, 2, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pages := jobPagesRead{failedCount: tc.failedCount, triedCount: tc.triedCount}
-			if got := pages.isMostlyFailed(); got != tc.want {
-				t.Errorf("isMostlyFailed() = %v, want %v", got, tc.want)
+			pages := jobPagesRead{failedCount: tc.failedCount}
+			if got := pages.isBlockedBoard(tc.freshJobCount); got != tc.want {
+				t.Errorf("isBlockedBoard(%d) with %d failed reads = %v, want %v", tc.freshJobCount, tc.failedCount, got, tc.want)
 			}
 		})
 	}
@@ -3269,6 +3337,8 @@ func TestJSONLDFetch_CrawlDelay(t *testing.T) {
 		wantPause bool // crawlDelay or more between two pages; false = less
 	}{
 		{"a site with Crawl-delay N gets N seconds between two pages", jlText(robotsTxt), 0, true},
+		// The next two rows fail when robots.txt is not read, and when the shorter pause wins.
+		{"a Crawl-delay longer than page_delay wins", jlText(robotsTxt), crawlDelay / 10, true},
 		{"a Crawl-delay shorter than page_delay keeps page_delay", jlText("User-agent: *\nCrawl-delay: 0.01\n"), crawlDelay, true},
 
 		// --- other sites keep page_delay (here 0) ---
@@ -3314,18 +3384,55 @@ func TestJSONLDFetch_NoRobotsRequestForFewerThanTwoPages(t *testing.T) {
 	}
 }
 
-func TestJSONLDFetch_RateLimitedByRobotsTxt(t *testing.T) {
+// A 429 on robots.txt must not stop the page reads: a site that always
+// answers 429 there would never show a new job, and no failure would be
+// counted. It is read as the longest Crawl-delay instead.
+func TestJSONLDReadCrawlDelay_RateLimitedRobotsTxtGivesTheLongestCrawlDelay(t *testing.T) {
+	s := newJLSite(t)
+	s.handle("/robots.txt", jlStatus(http.StatusTooManyRequests))
+	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+	board, err := parseJSONLDSlug(s.url("/careers/sitemap.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	crawlDelay, err := j.readCrawlDelay(context.Background(), j.clientOnBoardHost(board), board)
+	if err != nil || crawlDelay != jsonLDMaxCrawlDelay {
+		t.Errorf("readCrawlDelay = %v, %v; want %v (jsonLDMaxCrawlDelay) and no error", crawlDelay, err, jsonLDMaxCrawlDelay)
+	}
+	if n := s.robotsRequests(); n != 1 {
+		t.Errorf("%d requests for /robots.txt, want 1", n)
+	}
+
+	// Only a context that ended is an error.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := j.readCrawlDelay(cancelled, j.clientOnBoardHost(board), board); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled context: err = %v, want context.Canceled", err)
+	}
+}
+
+// TestJSONLDFetch_RateLimitedRobotsTxtStillReadsPages: after a 429 on
+// robots.txt the pages are read, jsonLDMaxCrawlDelay (10 s) apart. The
+// test does not wait for that: with a 5 s deadline only the first page is
+// planned, and a first page needs no pause.
+func TestJSONLDFetch_RateLimitedRobotsTxtStillReadsPages(t *testing.T) {
 	s := newJLSite(t)
 	s.handle("/robots.txt", jlStatus(http.StatusTooManyRequests))
 	s.serveBoard("/list", "/jobs/a", "/jobs/b")
+	j := newJLWithTimeout(s, 200*time.Millisecond, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	jobs, err := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart}).Fetch(context.Background(), s.url("/list"))
+	jobs, err := j.Fetch(ctx, s.url("/list"))
 	jlMustFail(t, jobs, err)
-	if !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), s.url("/robots.txt")) {
-		t.Errorf("err = %q, want ErrRateLimited that names %q", err, s.url("/robots.txt"))
+	if want := "jsonld " + s.url("/list") + ": not finished: stopped by the fetch deadline after 1 of 2 job pages"; err.Error() != want {
+		t.Errorf("err =\n  %q\nwant\n  %q", err, want)
 	}
-	// No page is requested after the 429.
-	jlWantRequests(t, s, "/list")
+	if errors.Is(err, ErrRateLimited) {
+		t.Errorf("err = %v; a 429 on robots.txt is not a rate limit of the board", err)
+	}
+	jlWantRequests(t, s, "/list", "/jobs/a")
 }
 
 func TestPagesThatFitIn(t *testing.T) {
@@ -3351,20 +3458,20 @@ func TestPagesThatFitIn(t *testing.T) {
 	}
 }
 
-func TestPagesThatFit(t *testing.T) {
+func TestPagesThatFitBeforeDeadline(t *testing.T) {
 	t.Run("no deadline fits any number", func(t *testing.T) {
-		if got := pagesThatFit(context.Background(), time.Hour, time.Minute); got < jsonLDMaxJobURLs {
-			t.Errorf("pagesThatFit = %d, want at least a whole board (%d)", got, jsonLDMaxJobURLs)
+		if got := pagesThatFitBeforeDeadline(context.Background(), time.Hour, time.Minute); got < jsonLDMaxJobURLs {
+			t.Errorf("pagesThatFitBeforeDeadline = %d, want at least a whole board (%d)", got, jsonLDMaxJobURLs)
 		}
 	})
 
 	t.Run("the worker's pause counts when it is longer", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		withoutPacer := pagesThatFit(ctx, time.Second, 0)
-		withPacer := pagesThatFit(WithRequestPacer(ctx, NewRequestPacer(9*time.Second)), time.Second, 0)
+		withoutPacer := pagesThatFitBeforeDeadline(ctx, time.Second, 0)
+		withPacer := pagesThatFitBeforeDeadline(WithRequestPacer(ctx, NewRequestPacer(9*time.Second)), time.Second, 0)
 		if withoutPacer < 2000 || withPacer > 400 {
-			t.Errorf("pagesThatFit = %d without a pacer and %d with a 9 s pacer, want about 2572 and 383", withoutPacer, withPacer)
+			t.Errorf("pagesThatFitBeforeDeadline = %d without a pacer and %d with a 9 s pacer, want about 2572 and 383", withoutPacer, withPacer)
 		}
 	})
 }
@@ -3374,6 +3481,10 @@ func TestPagesThatFit(t *testing.T) {
 //
 //	3 s deadline, 200 ms pause, 200 ms client timeout:
 //	1 + (3 s − 200 ms) / (200 ms + 400 ms) = 5 pages
+//
+// A slow machine plans fewer: the list and robots.txt requests take from
+// the 3 s. So the test wants some pages, not all 10 (reading all 10 would
+// take 2 s and fit), and not exactly 5.
 func TestJSONLDFetch_PlansOnlyThePagesThatFit(t *testing.T) {
 	s := newJLSite(t)
 	paths := make([]string, 10)
@@ -3388,10 +3499,14 @@ func TestJSONLDFetch_PlansOnlyThePagesThatFit(t *testing.T) {
 
 	jobs, err := j.Fetch(ctx, s.url("/list"))
 	jlMustFail(t, jobs, err)
-	if want := "jsonld " + s.url("/list") + ": not finished: stopped by the fetch deadline after 5 of 10 job pages"; err.Error() != want {
+	pageCount := s.hits() - 1 // without the list
+	if pageCount < 1 || pageCount >= len(paths) {
+		t.Fatalf("%d of %d job pages requested, want some but not all (5 on a fast machine); err = %v", pageCount, len(paths), err)
+	}
+	if want := fmt.Sprintf("jsonld %s: not finished: stopped by the fetch deadline after %d of 10 job pages", s.url("/list"), pageCount); err.Error() != want {
 		t.Errorf("err =\n  %q\nwant\n  %q", err, want)
 	}
-	jlWantRequests(t, s, "/list", "/jobs/0", "/jobs/1", "/jobs/2", "/jobs/3", "/jobs/4")
+	jlWantRequests(t, s, append([]string{"/list"}, paths[:pageCount]...)...)
 	if ctx.Err() != nil {
 		t.Errorf("the fetch ran into its deadline; the plan must end before it")
 	}
@@ -3400,6 +3515,18 @@ func TestJSONLDFetch_PlansOnlyThePagesThatFit(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Language versions of one job are one job (#31, point 4)
 // ---------------------------------------------------------------------------
+//
+// A listed page is a later version of another listed page (its base) when
+// both blocks have the same absolute "@id" and its URL lies under the
+// base's URL. Only the base is returned as a job:
+//
+//	/job/2      "@id" ".../job/2#posting"   ← the base
+//	/job/2/fr   "@id" ".../job/2#posting"   ← a later version: not a job of its own
+//
+// The same "@id" on unrelated paths (/jobs/0, /jobs/1) is two jobs.
+
+// jlSharedPostingID is the "@id" that the pages of one job share. Made up.
+const jlSharedPostingID = "https://jobs.example.com/job/2#posting"
 
 // jlPostingWithID is a JobPosting block with a title and the "@id" id (any
 // JSON value; nil = no "@id").
@@ -3411,82 +3538,152 @@ func jlPostingWithID(title string, id any) string {
 	return jlJSON(posting)
 }
 
-func TestJSONLDFetch_SamePostingIDIsOneJob(t *testing.T) {
-	const postingID = "https://jobs.example.com/job/2#posting" // made up
+// jlJobPathsOf serves one job page per listed path (its block has the
+// "@id" idOf(path); nil = none), lists the paths in the given order, and
+// returns the paths of the jobs a new client reads.
+func jlJobPathsOf(t *testing.T, idOf func(path string) any, listedPaths ...string) []string {
+	t.Helper()
 	s := newJLSite(t)
-	s.handle("/job/2", jlHTML(jlJobPage(jlPostingWithID("Fabric Engineer", postingID))))
-	s.handle("/job/2/fr", jlHTML(jlJobPage(jlPostingWithID("Ingénieur Fabric", postingID))))
+	urls := make([]string, len(listedPaths))
+	for i, path := range listedPaths {
+		urls[i] = s.url(path)
+		s.handle(path, jlHTML(jlJobPage(jlPostingWithID("Job "+path, idOf(path)))))
+	}
+	s.handle("/list", jlXML(jlURLSet(urls...)))
+	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+	jobs := jlOK(t)(j.Fetch(context.Background(), s.url("/list")))
+	jobPaths := make([]string, len(jobs))
+	for i, job := range jobs {
+		jobPaths[i] = strings.TrimPrefix(job.SourceJobID, s.server.URL)
+	}
+	return jobPaths
+}
+
+// jlSameIDOnEveryPage is an idOf for jlJobPathsOf.
+func jlSameIDOnEveryPage(string) any { return jlSharedPostingID }
+
+func TestJSONLDFetch_SamePostingIDUnderOnePathIsOneJob(t *testing.T) {
+	s := newJLSite(t)
+	s.handle("/job/2", jlHTML(jlJobPage(jlPostingWithID("Fabric Engineer", jlSharedPostingID))))
+	s.handle("/job/2/fr", jlHTML(jlJobPage(jlPostingWithID("Ingénieur Fabric", jlSharedPostingID))))
 	s.handle("/job/3", jlHTML(jlJobPage(jlPostingWithID("Storage Engineer", "https://jobs.example.com/job/3#posting"))))
 	s.handle("/list", jlXML(jlURLSet(s.url("/job/2"), s.url("/job/2/fr"), s.url("/job/3"))))
 	dir, clock := t.TempDir(), &jlClock{jlStart}
 
 	jobs := jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 0))
 	if want := []string{s.url("/job/2"), s.url("/job/3")}; !slices.Equal(jlIDs(jobs), want) {
-		t.Errorf("SourceJobIDs = %q, want %q (the first listed version only)", jlIDs(jobs), want)
+		t.Errorf("SourceJobIDs = %q, want %q (the base only)", jlIDs(jobs), want)
 	}
 	// Both versions are read and cached: the later one costs no request per poll.
 	jlWantRequests(t, s, "/list", "/job/2", "/job/2/fr", "/job/3")
 
 	// A new process, from the page cache, and the list order changed: the
-	// first version in list order is the job, whichever it is.
+	// base is still the job.
 	s.handle("/list", jlXML(jlURLSet(s.url("/job/2/fr"), s.url("/job/2"), s.url("/job/3"))))
 	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, time.Hour))
-	if want := []string{"Ingénieur Fabric", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
+	if want := []string{"Fabric Engineer", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
 		t.Errorf("list order changed: titles = %q, want %q", jlTitles(jobs), want)
 	}
 	jlWantRequests(t, s, "/list")
 
-	// The first version closes (404, three polls in a row): the next one is the job.
-	s.handle("/job/2/fr", jlStatus(404))
+	// The base leaves the list: its version is a job again.
+	s.handle("/list", jlXML(jlURLSet(s.url("/job/2/fr"), s.url("/job/3"))))
+	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 2*time.Hour))
+	if want := []string{s.url("/job/2/fr"), s.url("/job/3")}; !slices.Equal(jlIDs(jobs), want) {
+		t.Errorf("the base left the list: SourceJobIDs = %q, want %q", jlIDs(jobs), want)
+	}
+
+	// The base is listed again, then its page closes (404, three polls in
+	// a row): its version is the job.
+	s.handle("/list", jlXML(jlURLSet(s.url("/job/2"), s.url("/job/2/fr"), s.url("/job/3"))))
+	jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 3*time.Hour))
+	if want := []string{"Fabric Engineer", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
+		t.Errorf("the base is listed again: titles = %q, want %q", jlTitles(jobs), want)
+	}
+	s.handle("/job/2", jlStatus(404))
 	for poll := 1; poll <= jsonLDMissesBeforeNoJob; poll++ {
 		jobs = jlOK(t)(jlFetchAt(s, dir, clock, JSONLDConfig{}, 25*time.Hour+time.Duration(poll)*time.Minute))
 	}
-	if want := []string{"Fabric Engineer", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
-		t.Errorf("first version closed: titles = %q, want %q", jlTitles(jobs), want)
+	if want := []string{"Ingénieur Fabric", "Storage Engineer"}; !slices.Equal(jlTitles(jobs), want) {
+		t.Errorf("the base's page closed: titles = %q, want %q", jlTitles(jobs), want)
 	}
 }
 
+// TestJSONLDFetch_LaterVersionLiesUnderItsBase: every page here has the
+// same "@id", so only the paths decide.
+func TestJSONLDFetch_LaterVersionLiesUnderItsBase(t *testing.T) {
+	cases := []struct {
+		name        string
+		listedPaths []string
+		wantJobs    []string // paths
+	}{
+		// --- one job ---
+		{"a page under the job's URL is a version of it", []string{"/job/2", "/job/2/fr"}, []string{"/job/2"}},
+		{"list order does not matter: the base is kept", []string{"/job/2/fr", "/job/2"}, []string{"/job/2"}},
+		{"two versions of one base", []string{"/job/2/de", "/job/2", "/job/2/fr"}, []string{"/job/2"}},
+		{"a version two folders under its base", []string{"/job/2", "/job/2/lang/fr"}, []string{"/job/2"}},
+		{"a version of a version", []string{"/job/2/fr/print", "/job/2/fr", "/job/2"}, []string{"/job/2"}},
+		{"the base is listed with a slash at its end", []string{"/job/2/", "/job/2/fr"}, []string{"/job/2/"}},
+
+		// --- different jobs ---
+		{"the base is not listed: the version is a job", []string{"/job/2/fr"}, []string{"/job/2/fr"}},
+		{"two versions without their base are two jobs", []string{"/job/2/fr", "/job/2/de"}, []string{"/job/2/fr", "/job/2/de"}},
+		{"unrelated paths", []string{"/jobs/a", "/jobs/b"}, []string{"/jobs/a", "/jobs/b"}},
+		{"a longer name is not a path under the base", []string{"/job/2", "/job/20", "/job/2-fr"}, []string{"/job/2", "/job/20", "/job/2-fr"}},
+		{"the home page is never a base", []string{"/", "/job/2"}, []string{"/", "/job/2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := jlJobPathsOf(t, jlSameIDOnEveryPage, tc.listedPaths...); !slices.Equal(got, tc.wantJobs) {
+				t.Errorf("listed %q: jobs = %q, want %q", tc.listedPaths, got, tc.wantJobs)
+			}
+		})
+	}
+}
+
+// TestJSONLDFetch_OnePostingIDOnEveryPageKeepsEveryJob: a site's template
+// may put one "@id" on every job page. It names the site, not a job:
+// trusting it alone would turn the whole board into one job.
+func TestJSONLDFetch_OnePostingIDOnEveryPageKeepsEveryJob(t *testing.T) {
+	paths := make([]string, 10)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/jobs/%d", i)
+	}
+	if got := jlJobPathsOf(t, jlSameIDOnEveryPage, paths...); !slices.Equal(got, paths) {
+		t.Errorf("10 jobs share an @id: jobs = %q, want all 10: %q", got, paths)
+	}
+}
+
+// TestJSONLDFetch_PagesThatAreNotVersionsOfOneJob: /job/2/fr lies under
+// /job/2, so only the "@id"s decide.
 func TestJSONLDFetch_PagesThatAreNotVersionsOfOneJob(t *testing.T) {
 	tooLongID := "https://jobs.example.com/" + strings.Repeat("x", jsonLDMaxPostingIDBytes)
 	cases := []struct {
-		name     string
-		firstID  any // the "@id" of the first page's block; nil = none
-		secondID any
+		name    string
+		baseID  any // the "@id" of the block of /job/2; nil = none
+		underID any // the "@id" of the block of /job/2/fr
 	}{
 		{"no @id, as before", nil, nil},
-		{"only one page has an @id", "https://jobs.example.com/job/1#posting", nil},
-		{"two different @ids", "https://jobs.example.com/job/1#posting", "https://jobs.example.com/job/2#posting"},
+		{"only one page has an @id", jlSharedPostingID, nil},
+		{"two different @ids", jlSharedPostingID, "https://jobs.example.com/job/2/fr#posting"},
 		{"the same relative @id names each page itself", "#posting", "#posting"},
 		{"the same @id that is not text", 7, 7},
 		{"the same @id, longer than a posting ID may be", tooLongID, tooLongID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			jobs := jlFetchPages(t, jlJobPage(jlPostingWithID("Fabric Engineer", tc.firstID)), jlJobPage(jlPostingWithID("Fabric Engineer", tc.secondID)))
-			if len(jobs) != 2 {
-				t.Errorf("got %d jobs, want 2 (same title, but not versions of one job)", len(jobs))
+			idOf := func(path string) any {
+				if path == "/job/2" {
+					return tc.baseID
+				}
+				return tc.underID
+			}
+			want := []string{"/job/2", "/job/2/fr"}
+			if got := jlJobPathsOf(t, idOf, want...); !slices.Equal(got, want) {
+				t.Errorf("jobs = %q, want both %q (one path under the other, but not versions of one job)", got, want)
 			}
 		})
-	}
-}
-
-// TestJSONLDFetch_PostingIDOnTooManyPagesIsNotTrusted: an "@id" that every
-// page of a site carries names the site, not a job. Trusting it would
-// turn the whole board into one job.
-func TestJSONLDFetch_PostingIDOnTooManyPagesIsNotTrusted(t *testing.T) {
-	// jobCount fetches a board of pageCount pages whose blocks all have the same "@id".
-	jobCount := func(pageCount int) int {
-		pages := make([]string, pageCount)
-		for i := range pages {
-			pages[i] = jlJobPage(jlPostingWithID(fmt.Sprintf("Job %d", i), "https://jobs.example.com/#posting")) // made up
-		}
-		return len(jlFetchPages(t, pages...))
-	}
-	if got := jobCount(10); got != 1 {
-		t.Errorf("10 pages share an @id: got %d jobs, want 1 (versions of one job)", got)
-	}
-	if got := jobCount(11); got != 11 {
-		t.Errorf("11 pages share an @id: got %d jobs, want 11", got)
 	}
 }
 

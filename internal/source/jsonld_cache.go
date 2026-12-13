@@ -20,8 +20,8 @@ import (
 //	{"version": 2, "slug": "https://jobs.example.com/sitemap.xml#/job/",
 //	 "empty_since": "...",                                  ← only while the list is empty
 //	 "entries": {"https://jobs.example.com/job/1": {"read_at": "...", "job": {...}},
-//	             "https://jobs.example.com/job/2": {"read_at": "...", "job": {...}, "misses": 1},
-//	             "https://jobs.example.com/job/2/fr": {"read_at": "...", "job": {...}, "posting_id": "https://jobs.example.com/job/2#posting"},
+//	             "https://jobs.example.com/job/2": {"read_at": "...", "job": {...}, "posting_id": "https://jobs.example.com/job/2#posting", "misses": 1},
+//	             "https://jobs.example.com/job/2/fr": {"read_at": "...", "job": {...}, "posting_id": "https://jobs.example.com/job/2#posting"},   ← a later version of /job/2
 //	             "https://jobs.example.com/job/3": {"read_at": "..."},     ← no job here
 //	             "https://jobs.example.com/job/4": {"read_at": "0001-01-01T00:00:00Z", "failures": 2}}}   ← never read yet
 //
@@ -29,6 +29,10 @@ import (
 // board then fails until its pages are read again. It never gives a part
 // of the board. Such a cache is also "unknown": it cannot tell whether the
 // poller stored jobs of the board, so an empty list is not believed at once.
+//
+// /job/2/fr is a later version of /job/2 (another language): it lies under
+// /job/2 and has the same posting_id, so it is not returned as a job
+// (laterVersions).
 
 // jsonLDCacheVersion changes when the file layout changes; an old file
 // then counts as an empty cache. 2: misses and empty_since.
@@ -45,11 +49,6 @@ const jsonLDMissesBeforeNoJob = 3
 // always fails (a JobPosting without a title) must not block the board
 // forever; the page is tried again at its next refresh.
 const jsonLDFailuresBeforeNoJob = 3
-
-// jsonLDMaxPagesPerPostingID is how many listed pages may share one
-// posting ID and still count as versions of one job (its languages). An ID
-// on more pages names the site or its template, not a job: all are kept.
-const jsonLDMaxPagesPerPostingID = 10
 
 // jsonLDCacheEntry is what one job page gave.
 type jsonLDCacheEntry struct {
@@ -348,9 +347,22 @@ func (cache *jsonLDCache) countEntries(jobURLs []string) int {
 	return count
 }
 
+// countFreshJobs is how many of the listed URLs have an entry that holds a
+// job and is not old (isOld): the page gave its job within refreshAfter.
+func (cache *jsonLDCache) countFreshJobs(jobURLs []string, now time.Time, refreshAfter time.Duration) int {
+	count := 0
+	for _, jobURL := range jobURLs {
+		entry := cache.entries[jobURL]
+		if entry.Job != nil && !entry.isOld(now, refreshAfter) {
+			count++
+		}
+	}
+	return count
+}
+
 // jobs returns the job of every listed URL that has one, in list order,
-// without the later versions of a job that an earlier page shows already
-// (laterVersions).
+// without the later versions of a job that another listed page (its base)
+// shows already (laterVersions).
 //
 // SourceJobID and URL are set here and only here, to the URL from the
 // list: it is the cache key, it is what the next list names again, and
@@ -371,33 +383,73 @@ func (cache *jsonLDCache) jobs(jobURLs []string) []Job {
 	return jobs
 }
 
-// laterVersions returns the listed URLs whose page shows a job that an
-// earlier listed page shows already: both blocks have the same posting ID.
-// One site lists each job once per language:
+// laterVersions returns the listed URLs whose page is a later version of
+// another listed page, its base. One site lists each job once per
+// language, under the job's own URL:
 //
-//	/job/2      posting_id ".../job/2#posting"   ← kept: the first in list order
-//	/job/2/fr   posting_id ".../job/2#posting"   ← a later version
+//	/job/2      posting_id ".../job/2#posting"   ← the base: kept, wherever it stands in the list
+//	/job/2/fr   posting_id ".../job/2#posting"   ← a later version: under /job/2, the same posting ID
 //
-// A page without a posting ID is never a version of another page. An ID
-// on more than jsonLDMaxPagesPerPostingID pages is not trusted: none of
-// those pages is a later version.
+// A page is a later version only when all of this holds:
+//
+//  1. it and its base are listed, and both hold a job
+//  2. both have the same posting ID, and it is not ""
+//  3. its URL lies under the base's URL (hasListedBase)
+//
+// The posting ID alone is not enough: one site's template may put the same
+// "@id" on every job page, and /jobs/a and /jobs/b are two jobs. When the
+// base leaves the list (or holds no job any more), its versions are jobs
+// again.
 func (cache *jsonLDCache) laterVersions(jobURLs []string) map[string]bool {
-	pagesOfPosting := make(map[string][]string) // posting ID → its listed pages that hold a job, in list order
+	postingIDOf := make(map[string]string) // listed URL whose page holds a job with a posting ID → that ID
 	for _, jobURL := range jobURLs {
 		entry := cache.entries[jobURL]
 		if entry.Job != nil && entry.PostingID != "" {
-			pagesOfPosting[entry.PostingID] = append(pagesOfPosting[entry.PostingID], jobURL)
+			postingIDOf[jobURL] = entry.PostingID
 		}
 	}
 
 	isLaterVersion := make(map[string]bool)
-	for _, pageURLs := range pagesOfPosting {
-		if len(pageURLs) > jsonLDMaxPagesPerPostingID {
-			continue
-		}
-		for _, pageURL := range pageURLs[1:] {
+	for pageURL := range postingIDOf {
+		if hasListedBase(pageURL, postingIDOf) {
 			isLaterVersion[pageURL] = true
 		}
 	}
 	return isLaterVersion
+}
+
+// hasListedBase reports whether pageURL lies under another URL of
+// postingIDOf that has the same posting ID: its base. A URL lies under a
+// base when it starts with the base (without a "/" at its end) + "/". So
+// the base can only be one of pageURL's parent paths:
+//
+//	https://jobs.example.com/job/2/fr  →  https://jobs.example.com/job/2
+//	                                      https://jobs.example.com/job     (each also with "/" at its end)
+//
+// "/job/20" is not under "/job/2". The home page (scheme://host) is never
+// a base: every page of the site lies under it.
+func hasListedBase(pageURL string, postingIDOf map[string]string) bool {
+	schemeEnd := strings.Index(pageURL, "://")
+	if schemeEnd < 0 {
+		return false
+	}
+	hostStart := schemeEnd + len("://")
+	postingID := postingIDOf[pageURL]
+
+	parentURL := pageURL
+	for {
+		lastSlash := strings.LastIndex(parentURL, "/")
+		if lastSlash < hostStart {
+			return false // pageURL has no path
+		}
+		parentURL = parentURL[:lastSlash]
+		if !strings.Contains(parentURL[hostStart:], "/") {
+			return false // parentURL is scheme://host, the home page: never a base
+		}
+		for _, baseURL := range []string{parentURL, parentURL + "/"} {
+			if baseURL != pageURL && postingIDOf[baseURL] == postingID {
+				return true
+			}
+		}
+	}
 }

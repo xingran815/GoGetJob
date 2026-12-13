@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -27,11 +26,13 @@ const robotsUserAgent = "gogetjob"
 const jsonLDMaxCrawlDelay = 10 * time.Second
 
 // readCrawlDelay requests /robots.txt on the board's host, after the
-// worker's pause, and returns its Crawl-delay; 0 when the site has no
-// robots.txt, or one that cannot be read or asks for none.
+// worker's pause, and returns its Crawl-delay:
 //
-// err is not nil only when the page loop must not start: a 429 (it wraps
-// ErrRateLimited and names the URL), or ctx ended.
+//	200 with a Crawl-delay   that delay, at most jsonLDMaxCrawlDelay
+//	429                      jsonLDMaxCrawlDelay: the site asks for fewer requests; its job pages are still read
+//	anything else            0: no robots.txt, or one that cannot be read or asks for none
+//
+// err is not nil only when ctx ended.
 func (j *JSONLD) readCrawlDelay(ctx context.Context, httpClient *http.Client, board jsonLDBoard) (crawlDelay time.Duration, err error) {
 	robotsURL := (&url.URL{Scheme: board.listURL.Scheme, Host: board.listURL.Host, Path: "/robots.txt"}).String()
 	_ = WaitBeforeRequest(ctx) // its error is ctx's: checked below
@@ -44,7 +45,7 @@ func (j *JSONLD) readCrawlDelay(ctx context.Context, httpClient *http.Client, bo
 	case ctx.Err() != nil:
 		return 0, ctx.Err()
 	case errors.Is(err, ErrRateLimited):
-		return 0, fmt.Errorf("%s: %w", robotsURL, err)
+		return jsonLDMaxCrawlDelay, nil
 	case err != nil, statusCode != http.StatusOK:
 		return 0, nil
 	}
@@ -56,8 +57,9 @@ func (j *JSONLD) readCrawlDelay(ctx context.Context, httpClient *http.Client, bo
 //
 // A robots.txt is a list of groups: one or more "User-agent" lines, then
 // the rules for them. The group that names robotsUserAgent counts; only
-// when there is none, the group for "*". The first Crawl-delay of the
-// group counts. Keys and names are compared without case; "#" starts a
+// when there is none, the group for "*". The first Crawl-delay above 0 of
+// the group counts: a line with 0, or with a value that is not a number,
+// is skipped. Keys and names are compared without case; "#" starts a
 // comment.
 //
 //	User-agent: otherbot     ← not this client
