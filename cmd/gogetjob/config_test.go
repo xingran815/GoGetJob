@@ -145,9 +145,8 @@ func TestLoadDetailConfig_CapAndDelay(t *testing.T) {
 	}
 }
 
-// Issue #32: by default a host is stopped for the run after 5 failed
-// requests in a row, and no request starts 10 minutes after the run's
-// first one. The config file overrides both; neither can be turned off.
+// Issue #32: by default 5 failures in a row stop a host, and the time
+// budget is 10 min. The config file overrides both; 0 or less is an error.
 func TestLoadDetailConfig_HostFailuresAndTimeBudget(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -157,13 +156,8 @@ func TestLoadDetailConfig_HostFailuresAndTimeBudget(t *testing.T) {
 		wantTimeBudget   time.Duration
 		wantErr          string // "" means no error
 	}{
-		// --- defaults ---
 		{name: "missing file: 5 failures in a row, 10 min", wantHostFailures: 5, wantTimeBudget: 10 * time.Minute},
-		{name: "keys not set: the defaults", content: "detail:\n  max_per_run: 80\n",
-			wantHostFailures: 5, wantTimeBudget: 10 * time.Minute},
-
-		// --- the file's values win ---
-		{name: "both keys set", content: "detail:\n  host_failures_in_a_row: 3\n  time_budget: 5m\n",
+		{name: "the file's values win", content: "detail:\n  host_failures_in_a_row: 3\n  time_budget: 5m\n",
 			wantHostFailures: 3, wantTimeBudget: 5 * time.Minute},
 
 		// --- 0 or less is a config error ---

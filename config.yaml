@@ -38,17 +38,14 @@ detail:
   # max_per_run: 500
 
   # Failed detail requests in a row that stop a host for the rest of the
-  # run: one Workday tenant, or all of SmartRecruiters (one host). Any
-  # answer sets the host's count back to 0; a 429 stops it at once. The
-  # next run tries the host again. A host that is down then costs 5
-  # request deadlines per run, not one for every job waiting on it.
-  # Must be greater than 0.
+  # run (one Workday tenant, or all of SmartRecruiters); the next run tries
+  # it again. A host that is down then costs 5 request deadlines per run,
+  # not one for every job waiting on it. Must be greater than 0.
   # host_failures_in_a_row: 5
 
-  # No new detail request starts this long after the run's first one; a
-  # request already sent may finish. The jobs left wait for the next poll.
-  # A run over 30 min makes the next poll skip. A Go duration: 10m. Must
-  # be greater than 0.
+  # No new detail request starts this long after the run's first one; the
+  # jobs left wait for the next poll. A run over 30 min makes the next poll
+  # skip. A Go duration: 10m. Must be greater than 0.
   # time_budget: 10m
 
   # Deadline for one detail request. A Go duration with a unit: 8s.

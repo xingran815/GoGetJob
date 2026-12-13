@@ -109,9 +109,8 @@ func RunPrefilter(ctx context.Context, db *sql.DB, cfg PrefilterConfig, now time
 //	dropped  of the fetched jobs: those whose new employment type or location
 //	         the pre-filter drops; now 'filtered_out' with its reason
 //	failed   requests that failed; attempts + 1 (a rate limit is not counted)
-//	waiting  no request this run: the cap was used up, the time budget was
-//	         used up, or the host was stopped: it said slow down (429), or
-//	         its last cfg.HostFailuresInARow requests failed
+//	waiting  no request this run: the cap or the time budget was used up, or
+//	         its host was stopped (a 429, or cfg.HostFailuresInARow failures in a row)
 //	stuck    no request: attempts reached maxDetailAttempts, and the last
 //	         failure is less than stuckWait ago
 //

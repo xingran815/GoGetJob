@@ -64,11 +64,11 @@ type DetailConfig struct {
 	// request before went to the same company, or to the same host of a
 	// source with a host per board; the longer one wins.
 	SameCompanyDelay time.Duration
-	// HostFailuresInARow failed requests in a row stop a host for the rest
-	// of the run; a 429 stops it at once. 0 = DefaultDetailHostFailuresInARow.
+	// HostFailuresInARow failed requests in a row stop a host for this run;
+	// 0 = DefaultDetailHostFailuresInARow.
 	HostFailuresInARow int
-	// TimeBudget is how long after the run's first request new requests
-	// may start; a request already sent may finish. 0 = DefaultDetailTimeBudget.
+	// TimeBudget is how long after the run's first request new requests may
+	// start; 0 = DefaultDetailTimeBudget.
 	TimeBudget time.Duration
 	clock      func() time.Time // reads the time for TimeBudget; nil = time.Now. Tests set a fake clock.
 	// The pre-filter's rules for what a detail may bring new (see
@@ -297,13 +297,8 @@ func takeTurns(queues [][]keptJob) []keptJob {
 //	  … and its host's last cfg.HostFailuresInARow requests all failed → its host is stopped
 //	request works, but the job is no longer 'kept' → nothing saved, in no counter
 //
-// A stopped host gets no more requests in this run (issue #32). Each host
-// counts its failed requests in a row; any answer sets the count back to 0.
-// A 429 is in no count: it stops the host at once. Nothing is saved, so
-// the next run asks every host again.
-//
-// The time budget starts with the first request sent. It is checked after
-// the pause, just before a request: no request starts once it is used up.
+// The stop per host and the time budget (issue #32): see the top of
+// detail_stop_test.go.
 //
 // Every request sent lowers the cap, also a rate-limited one. The loop
 // never stops early at cap 0, so every job gets its line. A job whose
