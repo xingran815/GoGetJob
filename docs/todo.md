@@ -157,7 +157,11 @@ Which companies need which client is in the private
      leaves the list.
    - Country codes stay as sent (`Lyon, FR`), not turned into names.
    - A job whose page URL changes (a title edit on some sites) is
-     delisted and comes back as a new job.
+     delisted and comes back as a new job. Decided 2026-12-13 (#31,
+     point 6): left as it is until it is seen more often (once so far).
+     Idea for then: key the job by a stable id from the URL or the
+     block's `identifier`, where that is stable (on one site
+     `identifier.value` changes).
    - A changed description is seen up to a day late.
    - A job that really left the site but is still in the list stays for
      3 refreshes: a stored job is dropped only after 3 "no job here"

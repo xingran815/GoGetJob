@@ -104,7 +104,7 @@ func TestJSONLDFetch_RateLimitedAfterAFailedPageNamesRetryAfter(t *testing.T) {
 	if !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("err = %v, want ErrRateLimited", err)
 	}
-	for _, want := range []string{"first failure: " + s.url("/jobs/a") + ": unexpected status 500", s.url("/jobs/b") + `: status 429 (Retry-After "60")`} {
+	for _, want := range []string{"1 of 1 page reads failed, first: " + s.url("/jobs/a") + ": unexpected status 500", s.url("/jobs/b") + `: status 429 (Retry-After "60")`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %q, want it to contain %q", err, want)
 		}

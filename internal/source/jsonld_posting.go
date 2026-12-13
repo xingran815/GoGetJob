@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -70,8 +71,22 @@ func (texts *jsonLDTexts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// jsonLDValueTexts turns any JSON value into its non-empty texts. Values
-// more than jsonLDMaxDepth levels deep are ignored.
+// jsonLDPlaceholder is what one site sends for a value it does not have:
+//
+//	"addressRegion": "UNAVAILABLE"
+//
+// A text that is only this word, in any case, is read as empty.
+const jsonLDPlaceholder = "UNAVAILABLE"
+
+// isEmptyText reports whether text says nothing: blank, or only the
+// placeholder. "Unavailable until March" is a text.
+func isEmptyText(text string) bool {
+	text = strings.TrimSpace(text)
+	return text == "" || strings.EqualFold(text, jsonLDPlaceholder)
+}
+
+// jsonLDValueTexts turns any JSON value into its non-empty texts
+// (isEmptyText). Values more than jsonLDMaxDepth levels deep are ignored.
 func jsonLDValueTexts(data []byte) []string {
 	return jsonLDValueTextsAt(data, 1)
 }
@@ -86,7 +101,7 @@ func jsonLDValueTextsAt(data []byte, depth int) []string {
 	switch data[0] {
 	case '"':
 		var s string
-		if json.Unmarshal(data, &s) != nil || strings.TrimSpace(s) == "" {
+		if json.Unmarshal(data, &s) != nil || isEmptyText(s) {
 			return nil
 		}
 		return []string{s}
@@ -201,7 +216,7 @@ type jsonLDAddress struct {
 	StreetAddress   jsonLDText `json:"streetAddress"`   // kept for later analysis
 	AddressLocality jsonLDText `json:"addressLocality"` // the city
 	AddressRegion   jsonLDText `json:"addressRegion"`
-	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis; "UNAVAILABLE" on one site
+	PostalCode      jsonLDText `json:"postalCode"`     // kept for later analysis
 	AddressCountry  jsonLDText `json:"addressCountry"` // a code ("FR") or a name ("China"); text or {"name": ...}
 }
 
@@ -281,7 +296,7 @@ func (places *jsonLDPlaces) UnmarshalJSON(data []byte) error {
 type jsonLDJobPosting struct {
 	Context jsonLDText  `json:"@context"` // "https://schema.org"
 	Type    jsonLDTexts `json:"@type"`    // "JobPosting"
-	ID      jsonLDText  `json:"@id"`      // kept for later analysis
+	ID      jsonLDText  `json:"@id"`      // tells the language versions of one job apart from other jobs (postingID)
 	URL     jsonLDText  `json:"url"`      // kept, not used: one site names another path than the listed one
 
 	Title       jsonLDText `json:"title"`       // becomes Job.Title
@@ -291,7 +306,7 @@ type jsonLDJobPosting struct {
 	// Used for the description only when "description" is empty.
 	Responsibilities jsonLDTexts `json:"responsibilities"` // HTML
 	Qualifications   jsonLDTexts `json:"qualifications"`   // HTML
-	Skills           jsonLDTexts `json:"skills"`           // "UNAVAILABLE" on one site
+	Skills           jsonLDTexts `json:"skills"`           // HTML or plain text
 
 	DatePosted           jsonLDText   `json:"datePosted"`           // "2026-11-27", or a time in several formats
 	ValidThrough         jsonLDText   `json:"validThrough"`         // kept, not acted on
@@ -345,6 +360,28 @@ func (posting jsonLDJobPosting) toJob() Job {
 		PostedAt:       jsonLDDateInUTC(string(posting.DatePosted)),
 		EmploymentType: cleanLineText(string(posting.EmploymentType), jsonLDMaxEmploymentTypeRunes),
 	}
+}
+
+// jsonLDMaxPostingIDBytes is the longest "@id" that is used as a posting
+// ID; it is stored in the page cache once per page.
+const jsonLDMaxPostingIDBytes = 2048
+
+// postingID returns the block's "@id" when it can tell two pages of one
+// job from two jobs: an absolute URL (or another name with a scheme, such
+// as "urn:uuid:..."). Any other "@id" gives "":
+//
+//	"https://jobs.example.com/job/2#posting"   →  kept: the same text on /job/2 and /job/2/fr
+//	"#posting"                                 →  "": relative, so it names each page itself
+func (posting jsonLDJobPosting) postingID() string {
+	id := strings.TrimSpace(string(posting.ID))
+	if len(id) > jsonLDMaxPostingIDBytes {
+		return ""
+	}
+	parsed, err := url.Parse(id)
+	if err != nil || !parsed.IsAbs() {
+		return ""
+	}
+	return id
 }
 
 // officeNames returns one name per place: "locality, region, country",

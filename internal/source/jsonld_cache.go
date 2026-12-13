@@ -21,6 +21,7 @@ import (
 //	 "empty_since": "...",                                  ← only while the list is empty
 //	 "entries": {"https://jobs.example.com/job/1": {"read_at": "...", "job": {...}},
 //	             "https://jobs.example.com/job/2": {"read_at": "...", "job": {...}, "misses": 1},
+//	             "https://jobs.example.com/job/2/fr": {"read_at": "...", "job": {...}, "posting_id": "https://jobs.example.com/job/2#posting"},
 //	             "https://jobs.example.com/job/3": {"read_at": "..."},     ← no job here
 //	             "https://jobs.example.com/job/4": {"read_at": "0001-01-01T00:00:00Z", "failures": 2}}}   ← never read yet
 //
@@ -45,12 +46,18 @@ const jsonLDMissesBeforeNoJob = 3
 // forever; the page is tried again at its next refresh.
 const jsonLDFailuresBeforeNoJob = 3
 
+// jsonLDMaxPagesPerPostingID is how many listed pages may share one
+// posting ID and still count as versions of one job (its languages). An ID
+// on more pages names the site or its template, not a job: all are kept.
+const jsonLDMaxPagesPerPostingID = 10
+
 // jsonLDCacheEntry is what one job page gave.
 type jsonLDCacheEntry struct {
-	ReadAt   time.Time `json:"read_at"`            // when Job was read; a miss keeps it, so the page stays old; zero = never read
-	Job      *Job      `json:"job,omitempty"`      // nil = "no job here" (no JobPosting, 404 or 410)
-	Misses   int       `json:"misses,omitempty"`   // "no job here" answers in a row while Job is set
-	Failures int       `json:"failures,omitempty"` // failed reads in a row of a page never read (zero ReadAt)
+	ReadAt    time.Time `json:"read_at"`              // when Job was read; a miss keeps it, so the page stays old; zero = never read
+	Job       *Job      `json:"job,omitempty"`        // nil = "no job here" (no JobPosting, 404 or 410)
+	PostingID string    `json:"posting_id,omitempty"` // the "@id" of the page's JobPosting (jsonLDJobPosting.postingID); "" = it has none
+	Misses    int       `json:"misses,omitempty"`     // "no job here" answers in a row while Job is set
+	Failures  int       `json:"failures,omitempty"`   // failed reads in a row of a page never read (zero ReadAt)
 }
 
 // isTrusted reports whether the entry could have been written by this
@@ -266,9 +273,10 @@ func (cache *jsonLDCache) keepOnly(jobURLs []string, now time.Time, refreshAfter
 	}
 }
 
-// setJob stores the job a page gave; it ends any run of misses.
-func (cache *jsonLDCache) setJob(pageURL string, readAt time.Time, job Job) {
-	cache.entries[pageURL] = jsonLDCacheEntry{ReadAt: readAt, Job: &job}
+// setJob stores the job a page gave, and the posting ID of its block ("" =
+// none); it ends any run of misses.
+func (cache *jsonLDCache) setJob(pageURL string, readAt time.Time, job Job, postingID string) {
+	cache.entries[pageURL] = jsonLDCacheEntry{ReadAt: readAt, Job: &job, PostingID: postingID}
 	cache.changed = true
 }
 
@@ -340,16 +348,19 @@ func (cache *jsonLDCache) countEntries(jobURLs []string) int {
 	return count
 }
 
-// jobs returns the job of every listed URL that has one, in list order.
+// jobs returns the job of every listed URL that has one, in list order,
+// without the later versions of a job that an earlier page shows already
+// (laterVersions).
 //
 // SourceJobID and URL are set here and only here, to the URL from the
 // list: it is the cache key, it is what the next list names again, and
 // the block's own "url" names another path on one site.
 func (cache *jsonLDCache) jobs(jobURLs []string) []Job {
+	isLaterVersion := cache.laterVersions(jobURLs)
 	jobs := make([]Job, 0, len(jobURLs)) // non-nil even when empty
 	for _, jobURL := range jobURLs {
 		entry := cache.entries[jobURL]
-		if entry.Job == nil {
+		if entry.Job == nil || isLaterVersion[jobURL] {
 			continue
 		}
 		job := *entry.Job
@@ -358,4 +369,35 @@ func (cache *jsonLDCache) jobs(jobURLs []string) []Job {
 		jobs = append(jobs, job)
 	}
 	return jobs
+}
+
+// laterVersions returns the listed URLs whose page shows a job that an
+// earlier listed page shows already: both blocks have the same posting ID.
+// One site lists each job once per language:
+//
+//	/job/2      posting_id ".../job/2#posting"   ← kept: the first in list order
+//	/job/2/fr   posting_id ".../job/2#posting"   ← a later version
+//
+// A page without a posting ID is never a version of another page. An ID
+// on more than jsonLDMaxPagesPerPostingID pages is not trusted: none of
+// those pages is a later version.
+func (cache *jsonLDCache) laterVersions(jobURLs []string) map[string]bool {
+	pagesOfPosting := make(map[string][]string) // posting ID → its listed pages that hold a job, in list order
+	for _, jobURL := range jobURLs {
+		entry := cache.entries[jobURL]
+		if entry.Job != nil && entry.PostingID != "" {
+			pagesOfPosting[entry.PostingID] = append(pagesOfPosting[entry.PostingID], jobURL)
+		}
+	}
+
+	isLaterVersion := make(map[string]bool)
+	for _, pageURLs := range pagesOfPosting {
+		if len(pageURLs) > jsonLDMaxPagesPerPostingID {
+			continue
+		}
+		for _, pageURL := range pageURLs[1:] {
+			isLaterVersion[pageURL] = true
+		}
+	}
+	return isLaterVersion
 }

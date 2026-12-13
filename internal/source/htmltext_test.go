@@ -37,6 +37,17 @@ func TestHTMLToLines(t *testing.T) {
 		{"list items get bullets", "<ul><li>One</li><li>Two</li></ul>", "• One\n• Two"},
 		{"list item with attributes", `<li class="x">One</li>`, "• One"},
 		{"blocks become lines", "<div>A</div><p>B</p>C<br>D<br/>E", "A\nB\nC\nD\nE"},
+
+		// --- <br> with attributes is a new line too (#31, point 3) ---
+		{"<br> with a single-quoted attribute", "Job Description<br aria-hidden='true'>We are looking", "Job Description\nWe are looking"},
+		{"<br> with a style attribute", `Tasks<br style="a:b">Build`, "Tasks\nBuild"},
+		{"<br/> with a class attribute", `Tasks<br class="x"/>Build`, "Tasks\nBuild"},
+		{"<br /> with a space", "Tasks<br />Build", "Tasks\nBuild"},
+		{"<BR> in upper case with an attribute", `Tasks<BR CLEAR="all">Build`, "Tasks\nBuild"},
+		{"<br> with a > inside a quoted attribute", `Tasks<br data-x="a>b">Build`, "Tasks\nBuild"},
+		{"<br> with a line end before >", "Tasks<br\n>Build", "Tasks\nBuild"},
+		{"<brx> is not a line break", "Tasks<brx>Build", "TasksBuild"},
+
 		{"inline tags vanish", "<p><b>Go</b> and <span style=\"x\">C++</span></p>", "Go and C++"},
 		{"unescaped once: &lt; stays text", "<li>&lt;1ms latency</li><li>&gt; 50 miles</li>", "• <1ms latency\n• > 50 miles"},
 		{"ampersand", "Go &amp; C++", "Go & C++"},
