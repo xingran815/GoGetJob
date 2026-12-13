@@ -54,6 +54,12 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		// scoreCfg.Scorer stays nil until part B builds the Anthropic client:
+		// the scoring stage then logs one line and does nothing.
+		scoreCfg, err := loadScoreConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
 		jsonLDCfg, err := loadJSONLDConfig(*configPath)
 		if err != nil {
 			log.Fatal(err)
@@ -76,7 +82,7 @@ func main() {
 		detailCfg.Sources = sources // the detail stage asks the same clients
 		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
-		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg); err != nil {
+		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg, scoreCfg); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

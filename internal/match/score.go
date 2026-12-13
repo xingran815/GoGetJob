@@ -1,0 +1,294 @@
+package match
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed" // for //go:embed below
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+)
+
+const defaultAnthropicModel = anthropic.ModelClaudeSonnet5_5
+const defaultAnthropicMaxTokens = 16000
+const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
+
+// scorePrompt holds the scoring instructions (prompt score_v1). They are
+// public and compiled into the binary; the private profile is added at start.
+//
+//go:embed score_v1.md
+var scorePrompt string
+
+// scorePromptPrefix starts every prompt_version. "v1" is the version of
+// score_v1.md: raise it by hand when you edit that file.
+const scorePromptPrefix = "score-v1-"
+
+var (
+	// ErrScoreSystemic means every job would fail the same way: stop the run.
+	ErrScoreSystemic = errors.New("system failure, stop the run")
+)
+
+type anthropicConfig struct {
+	maxTokens int64
+	model     string
+	effort    anthropic.OutputConfigEffort
+}
+
+type anthropicClient struct {
+	client       *anthropic.Client
+	config       anthropicConfig
+	systemPrompt string // scorePrompt + profile, joined once in newAnthropicClient
+}
+
+// JobScore is the model's answer for one job, in the schema of
+// docs/phase2-plan.html, section 8 (scoreSchema below). The model sends no
+// overall score: Go computes it from the categories and the weights.
+type JobScore struct {
+	Categories      ScoreCategories `json:"categories"`
+	RedFlags        []RedFlag       `json:"red_flags"`
+	LocationVerdict string          `json:"location_verdict"` // "eligible", "unclear" or "not_eligible"
+	EmploymentType  string          `json:"employment_type"`  // "full_time", "contract", "intern", "part_time" or "unknown"
+	Salary          Salary          `json:"salary"`
+	Summary         string          `json:"summary"` // 1 or 2 lines for the alert
+}
+
+// ScoreCategories are the four questions the model answers about a job.
+type ScoreCategories struct {
+	TechFit      CriterionScore `json:"tech_fit"`      // do his skills match?
+	RoleFit      CriterionScore `json:"role_fit"`      // is it the kind of work he wants?
+	SeniorityFit CriterionScore `json:"seniority_fit"` // is the level right?
+	LocationFit  CriterionScore `json:"location_fit"`  // can he work there?
+}
+
+// CriterionScore is the answer for one category.
+type CriterionScore struct {
+	Score    int      `json:"score"`    // 0 to 10, checked in decodeJobScore
+	Evidence []string `json:"evidence"` // exact quotes from the job text
+	Reason   string   `json:"reason"`
+}
+
+// RedFlag is one warning sign in the job text, e.g. "unpaid overtime expected".
+type RedFlag struct {
+	Flag     string `json:"flag"`
+	Evidence string `json:"evidence"` // a quote from the job text
+}
+
+// Salary is what the job text says about pay.
+type Salary struct {
+	Text   *string `json:"text"`   // nil = the job text names no salary
+	Source string  `json:"source"` // "job_text" or "none"
+}
+
+type TokenUsage struct {
+	// input that was neither written to nor read from the cache
+	InputTokens int64
+	// input read from the cache
+	CacheReadInputTokens int64
+	// input written into the cache on this call
+	CacheCreationInputTokens int64
+	// total input tokens, including cache reads and writes
+	TotalInputTokens int64
+	// everything the model wrote, including its hidden thinking
+	OutputTokens int64
+}
+
+func newAnthropicConfig(maxTokens int64, model string, effort anthropic.OutputConfigEffort) anthropicConfig {
+	if maxTokens <= 0 {
+		maxTokens = defaultAnthropicMaxTokens
+	}
+	if model == "" {
+		model = defaultAnthropicModel
+	}
+	if effort == "" {
+		effort = defaultAnthropicEffort
+	}
+	return anthropicConfig{
+		maxTokens: maxTokens,
+		model:     model,
+		effort:    effort,
+	}
+}
+
+// newAnthropicClient joins scorePrompt and profile here, once, so every call
+// sends the same system prompt and the cache can serve it.
+func newAnthropicClient(config anthropicConfig, profile string) *anthropicClient {
+	client := anthropic.NewClient()
+	return &anthropicClient{
+		client:       &client,
+		config:       config,
+		systemPrompt: scorePrompt + "\nThe user's profile:\n" + profile,
+	}
+}
+
+// readScoreProfile reads the private profile (profile/score-profile.md,
+// git-ignored) that every job is scored against. A missing or empty file
+// is an error: it must stop the start, not fail every job one by one.
+func readScoreProfile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read score profile: %w", err)
+	}
+	profile := strings.TrimSpace(string(data))
+	if profile == "" {
+		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
+	}
+	return profile, nil
+}
+
+// promptVersion is the value for scores.prompt_version, e.g.
+// "score-v1-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// profile's SHA-256. Editing the profile changes it by itself.
+func promptVersion(profile string) string {
+	sum := sha256.Sum256([]byte(profile))
+	return scorePromptPrefix + hex.EncodeToString(sum[:])[:8]
+}
+
+func (c *anthropicClient) sendMessage(ctx context.Context, jobText string) (*anthropic.Message, error) {
+	messageParams := anthropic.MessageNewParams{
+		Model:     c.config.model,
+		MaxTokens: c.config.maxTokens,
+		Messages: []anthropic.MessageParam{
+			anthropic.NewUserMessage(anthropic.NewTextBlock(jobText)),
+		},
+		System: []anthropic.TextBlockParam{{
+			Text:         c.systemPrompt,                            // the same bytes on every call
+			CacheControl: anthropic.NewCacheControlEphemeralParam(), // the mark
+		}},
+		OutputConfig: anthropic.OutputConfigParam{
+			Effort: c.config.effort,
+			Format: anthropic.JSONOutputFormatParam{
+				Schema: scoreSchema,
+			},
+		},
+	}
+	message, err := c.client.Messages.New(ctx, messageParams)
+	if err != nil {
+		return nil, sortAPIError(err)
+	}
+	return message, nil
+}
+
+func getTokenUsage(message *anthropic.Message) TokenUsage {
+	var usage TokenUsage
+	usage.InputTokens = message.Usage.InputTokens
+	usage.CacheReadInputTokens = message.Usage.CacheReadInputTokens
+	usage.CacheCreationInputTokens = message.Usage.CacheCreationInputTokens
+	usage.OutputTokens = message.Usage.OutputTokens
+	usage.TotalInputTokens = usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+	return usage
+}
+
+// sortAPIError puts an error from the score call on one of two piles:
+//
+//	400, 401, 404, 429, 529 → systemic (wraps ErrScoreSystemic): stop the run
+//	anything else           → this job only (attempts + 1)
+//
+// 404 (wrong model name) and 529 (API overloaded) are not named in #28:
+// every job would hit them, so they are systemic too.
+func sortAPIError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusBadRequest:
+			return fmt.Errorf("the API rejected the schema (400): %w: %w", ErrScoreSystemic, err)
+		case http.StatusUnauthorized:
+			return fmt.Errorf("wrong Anthropic API key (401): %w: %w", ErrScoreSystemic, err)
+		case http.StatusTooManyRequests:
+			return fmt.Errorf("rate limited by the API (429): %w: %w", ErrScoreSystemic, err)
+		case http.StatusNotFound:
+			return fmt.Errorf("model cannot be reached (404): %w: %w", ErrScoreSystemic, err)
+		case 529:
+			return fmt.Errorf("API is overloaded (529): %w: %w", ErrScoreSystemic, err)
+		}
+	}
+	return fmt.Errorf("score call: %w", err)
+}
+
+func parseJobScore(message *anthropic.Message) (JobScore, error) {
+	switch message.StopReason {
+	case anthropic.StopReasonMaxTokens:
+		return JobScore{}, fmt.Errorf("response was cut off at token limit")
+	case anthropic.StopReasonRefusal:
+		return JobScore{}, fmt.Errorf("model refused to answer")
+	case anthropic.StopReasonEndTurn:
+		for _, block := range message.Content {
+			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
+				return decodeJobScore(textBlock.Text)
+			}
+		}
+		return JobScore{}, fmt.Errorf("no text block found in message content")
+	default:
+		return JobScore{}, fmt.Errorf("unexpected stop reason: %s", message.StopReason)
+	}
+}
+
+// criterionSchema is one category in scoreSchema (CriterionScore).
+// minimum/maximum are not supported here, so decodeJobScore checks 0 to 10.
+var criterionSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"score": map[string]any{"type": "integer", "description": "0 to 10"},
+		"evidence": map[string]any{
+			"type":        "array",
+			"items":       map[string]any{"type": "string"},
+			"description": "exact quotes from the job text",
+		},
+		"reason": map[string]any{"type": "string"},
+	},
+	"required":             []string{"score", "evidence", "reason"},
+	"additionalProperties": false,
+}
+
+// scoreSchema is the answer the API must send (JobScore), as in
+// docs/phase2-plan.html, section 8. Every object needs
+// additionalProperties: false.
+var scoreSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"categories": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"tech_fit":      criterionSchema,
+				"role_fit":      criterionSchema,
+				"seniority_fit": criterionSchema,
+				"location_fit":  criterionSchema,
+			},
+			"required":             []string{"tech_fit", "role_fit", "seniority_fit", "location_fit"},
+			"additionalProperties": false,
+		},
+		"red_flags": map[string]any{
+			"type": "array",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"flag":     map[string]any{"type": "string"},
+					"evidence": map[string]any{"type": "string"},
+				},
+				"required":             []string{"flag", "evidence"},
+				"additionalProperties": false,
+			},
+		},
+		"location_verdict": map[string]any{"type": "string", "enum": []string{"eligible", "unclear", "not_eligible"}},
+		"employment_type":  map[string]any{"type": "string", "enum": []string{"full_time", "contract", "intern", "part_time", "unknown"}},
+		"salary": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"text":   map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
+				"source": map[string]any{"type": "string", "enum": []string{"job_text", "none"}},
+			},
+			"required":             []string{"text", "source"},
+			"additionalProperties": false,
+		},
+		"summary": map[string]any{"type": "string", "description": "1 or 2 lines for the alert"},
+	},
+	"required":             []string{"categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"},
+	"additionalProperties": false,
+}

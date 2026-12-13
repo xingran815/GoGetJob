@@ -1,12 +1,14 @@
-// Package match decides which jobs are worth scoring, in stages. Each
-// stage reads the jobs waiting in one state and moves them to the next:
+// Package match decides which jobs are worth scoring and scores them, in
+// stages. Each stage reads the jobs waiting in one state and moves them to
+// the next:
 //
-//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──(scoring, later)
+//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored
 //	          │
 //	          └──▶ filtered_out
 //
 // This file holds the states and the stage functions. The work of each
-// stage is in its own file: prefilter.go and detail.go.
+// stage is in its own file: prefilter.go, detail.go and score_stage.go
+// (score.go is the real scorer, #39).
 package match
 
 import (
@@ -24,6 +26,7 @@ const (
 	stateKept        = "kept"         // passed the pre-filter: waits for its description
 	stateDetailed    = "detailed"     // description is there: ready for scoring
 	stateFilteredOut = "filtered_out" // dropped, with a reason
+	stateScored      = "scored"       // has a scores row: ready for an alert
 )
 
 // RunPrefilter is the pre-filter stage: it runs decide on every job whose
@@ -143,5 +146,62 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 	counts, err := fetchDetails(ctx, db, orderInTurns(jobsToFetch), cfg, changedAt)
 	log.Printf("match: detail checked=%d fetched=%d dropped=%d failed=%d waiting=%d stuck=%d",
 		len(jobs), counts.fetched, counts.dropped, counts.failed, counts.waiting, counts.stuck)
+	return err
+}
+
+// RunScore is the scoring stage: it sends listed jobs in state 'detailed'
+// to cfg.Scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
+// and at most cfg.MaxPerDay calls in 24 hours, failed ones included
+// (allowedCalls). A job
+// with maxScoreAttempts failed calls gets no call: it is stuck. See
+// scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
+// stops the run: no call starts after it (scoreJobs says what "after"
+// means), and RunScore returns it, so the poll ends with an error you can
+// see.
+//
+// cfg.Scorer nil means there is no scorer yet (part B of #28): one log line,
+// nothing else, no error. now is the run's clock: it says which calls
+// count for the cap per day, and it is written to state_changed_at,
+// last_failed_at and scores.created_at (UTC RFC 3339). No transaction is open during a call.
+//
+// It logs one summary line, also after a stop:
+//
+//	match: score checked=N scored=N failed=N waiting=N stuck=N quotes_removed=N tokens in=N cached=N out=N
+//
+//	checked         listed jobs in state 'detailed': ready ones and stuck ones
+//	scored          answers that passed the checks; the job is now 'scored'
+//	failed          failed calls and answers that failed a check; attempts + 1
+//	waiting         ready jobs the caps kept out of this run
+//	stuck           no call: attempts reached maxScoreAttempts
+//	quotes_removed  quotes of the scored answers that are not in the job text
+//	tokens          in (cached ones included), cached, out: of the scored answers
+//
+// Jobs left over after a stop are in no counter: the returned error says why.
+func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) error {
+	if cfg.Scorer == nil {
+		log.Print("match: score skipped: no scorer configured")
+		return nil
+	}
+
+	ready, stuck, err := countDetailedJobs(ctx, db)
+	if err != nil {
+		return err
+	}
+	allowed, err := allowedCalls(ctx, db, cfg, now)
+	if err != nil {
+		return err
+	}
+	// Load first, call after: the rows are closed before the first call.
+	jobs, err := loadDetailedJobs(ctx, db, allowed)
+	if err != nil {
+		return err
+	}
+
+	counts, err := scoreJobs(ctx, db, jobs, cfg, now.UTC().Format(time.RFC3339))
+	// max: a job can turn 'detailed' between the count and the load.
+	waiting := max(0, ready-len(jobs))
+	log.Printf("match: score checked=%d scored=%d failed=%d waiting=%d stuck=%d quotes_removed=%d tokens in=%d cached=%d out=%d",
+		ready+stuck, counts.scored, counts.failed, waiting, stuck, counts.quotesRemoved,
+		counts.tokensIn, counts.tokensCached, counts.tokensOut)
 	return err
 }

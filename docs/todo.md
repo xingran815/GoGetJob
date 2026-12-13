@@ -261,6 +261,28 @@ so a German title passes the title lists unseen.
   Buchhaltung, Vertrieb, Werkstudent, Praktikum, ...), with golden cases.
 - Check `(m/w/d)` and `(all genders)` in titles: they must not match a word.
 
+## Scoring: later (#28, #39)
+
+Left out of #28 and #39 on purpose:
+
+- **Score again after a profile change**: a new profile gives a new
+  `prompt_version`, but jobs already `scored` keep their old score. A
+  command to score old jobs again would fix that.
+- **Batch API**: half the price, but the answer comes within 24 h instead
+  of at once. Worth it for a large backlog, when alerts can wait.
+- **Company information** (size, stage), cached for about 30 days as in
+  the plan: gives the role and seniority scores more to go on.
+- **Stuck scoring jobs**: after 3 failed calls a job stays `detailed` until
+  its content changes. The detail stage gives its stuck jobs 3 new tries
+  after 24 h (#30). Decide whether scoring should do the same.
+- **Tokens of failed answers**: an answer that fails a check was paid for,
+  but its tokens are in no `scores` row and not in the summary line, which
+  counts saved answers only.
+- **Checked red flags are not stored**: the stage drops a red flag whose
+  quote is not in the job text, but red flags have no column; they are only
+  in `result_json`, as the model sent them. Before an alert shows red flags
+  (Phase 3), add a column for the checked list, or run the check again.
+
 ## Smaller items
 
 - **Stuck detail jobs** (#9): after 3 failed detail requests a job stays
