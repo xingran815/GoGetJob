@@ -67,7 +67,7 @@ type ScoreCategories struct {
 
 // CriterionScore is the answer for one category.
 type CriterionScore struct {
-	Score    int      `json:"score"`    // 0 to 10, checked in parseJobScore
+	Score    int      `json:"score"`    // 0 to 10, checked in decodeJobScore
 	Evidence []string `json:"evidence"` // exact quotes from the job text
 	Reason   string   `json:"reason"`
 }

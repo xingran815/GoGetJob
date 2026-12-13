@@ -1790,6 +1790,40 @@ func TestKeepFoundQuotes(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 20. Part A, step 4: overall = the sum of weight × score; "not_eligible"
+//     caps it at 3. TestScore_Overall checks the same through the stage.
+// ---------------------------------------------------------------------------
+
+func TestComputeOverall(t *testing.T) {
+	weights := ScoreWeights{TechFit: 0.40, RoleFit: 0.25, SeniorityFit: 0.20, LocationFit: 0.15}
+	tests := []struct {
+		name                            string
+		tech, role, seniority, location int
+		verdict                         string
+		wantOverall                     float64
+	}{
+		{"0.40×10 + 0.25×8 + 0.20×6 + 0.15×4", 10, 8, 6, 4, verdictEligible, 7.8},
+		{"unclear: no cap", 10, 8, 6, 4, verdictUnclear, 7.8},
+		{"not eligible: 7.8 is capped at 3", 10, 8, 6, 4, verdictNotEligible, 3},
+		{"not eligible: 1.7 is below the cap and stays", 2, 2, 2, 0, verdictNotEligible, 1.7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var score JobScore
+			score.Categories.TechFit.Score = tt.tech
+			score.Categories.RoleFit.Score = tt.role
+			score.Categories.SeniorityFit.Score = tt.seniority
+			score.Categories.LocationFit.Score = tt.location
+			score.LocationVerdict = tt.verdict
+
+			if got := computeOverall(score, weights); math.Abs(got-tt.wantOverall) > 0.001 {
+				t.Errorf("overall = %v, want %v", got, tt.wantOverall)
+			}
+		})
+	}
+}
+
 // fakeAnthropicAPI is what newFakeAnthropicAPI started.
 type fakeAnthropicAPI struct {
 	lastRequest []byte // body of the last request, JSON

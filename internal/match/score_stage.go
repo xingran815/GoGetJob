@@ -18,6 +18,13 @@ const (
 	maxCategoryScore = 10
 )
 
+// A job in a place where the owner cannot work gets at most this overall,
+// so it never ranks above a job he can take (computeOverall).
+const (
+	locationNotEligible   = "not_eligible" // a JobScore.LocationVerdict
+	notEligibleMaxOverall = 3.0
+)
+
 // Scorer scores one job. anthropicClient is the real one (#39); the tests
 // use a fake (score_fake_test.go). An error that wraps ErrScoreSystemic
 // would hit every job the same way: the stage stops the run. Any other
@@ -47,6 +54,16 @@ type ScoreAnswer struct {
 	InputTokens   int64  // every input token, cached ones included (not TokenUsage.InputTokens) → input_tokens
 	CachedTokens  int64  // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64  // tokens the model wrote, thinking included → output_tokens
+}
+
+// ScoreWeights says how much each category counts in overall
+// (config.yaml: score.weights). When the four add up to 1, overall stays
+// in 0 to 10. Changing a weight needs no new call: overall is computed in Go.
+type ScoreWeights struct {
+	TechFit      float64 // weight of tech_fit, e.g. 0.40
+	RoleFit      float64 // weight of role_fit, e.g. 0.25
+	SeniorityFit float64 // weight of seniority_fit, e.g. 0.20
+	LocationFit  float64 // weight of location_fit, e.g. 0.15
 }
 
 // decodeJobScore turns the model's answer text into a JobScore. An answer
@@ -116,4 +133,26 @@ func keepFoundQuotes(quotes []string, jobText string) (kept []string, removed in
 // into one space and trims both ends: " GPU\n\tclusters " → "GPU clusters".
 func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// computeOverall is the number the jobs are sorted by: the sum of weight ×
+// score over the four categories. The model never sends it. A job the
+// owner cannot take ("not_eligible") is capped at notEligibleMaxOverall:
+//
+//	scores 9, 9, 7, 1 · weights 0.40, 0.25, 0.20, 0.15 → 7.4
+//	the same, location verdict "not_eligible"         → 3
+//
+// Not rounded: the web UI chooses how many digits to show.
+func computeOverall(score JobScore, weights ScoreWeights) float64 {
+	categories := score.Categories
+	// Go never mixes int and float64 by itself: each score is converted.
+	overall := weights.TechFit*float64(categories.TechFit.Score) +
+		weights.RoleFit*float64(categories.RoleFit.Score) +
+		weights.SeniorityFit*float64(categories.SeniorityFit.Score) +
+		weights.LocationFit*float64(categories.LocationFit.Score)
+
+	if score.LocationVerdict == locationNotEligible {
+		overall = min(overall, notEligibleMaxOverall)
+	}
+	return overall
 }
