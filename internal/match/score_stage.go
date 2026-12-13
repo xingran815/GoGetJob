@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -90,7 +91,7 @@ type ScoreConfig struct {
 	MaxPerRun      int           // most scoring calls in one run; 0 = none
 	MaxPerDay      int           // most scores rows made in scoreDay; failed calls do not count
 	RequestTimeout time.Duration // deadline of one call; must be > 0
-	Workers        int           // most calls running at the same time; the loop makes one at a time for now
+	Workers        int           // most calls running at the same time; below 1 means 1
 	Weights        ScoreWeights  // how much each category counts in overall
 }
 
@@ -120,7 +121,7 @@ type checkedAnswer struct {
 	Answer        ScoreAnswer // as the scorer returned it: text, model, prompt version, tokens
 }
 
-// scoreCounts are the numbers of the summary log line that scoreJobs
+// scoreCounts are the numbers of the summary log line that the writer
 // counts (see RunScore). Tokens are those of the saved answers only.
 type scoreCounts struct {
 	scored        int
@@ -131,8 +132,62 @@ type scoreCounts struct {
 	tokensOut     int64
 }
 
-// scoreJobs sends the jobs to the scorer one at a time, in the order given.
-// For one job, the first line that fits wins:
+// scoreOutcome is what a worker sends the writer about one job.
+type scoreOutcome struct {
+	job     detailedJob
+	checked checkedAnswer // the answer; only when err is nil
+	err     error         // the call failed, or the answer failed a check
+}
+
+// scoreJobs scores the jobs with cfg.Workers workers. A worker only calls
+// the scorer and checks the answer (scoreOneJob). One goroutine, the
+// writer, saves every outcome and counts it, so no variable is shared:
+//
+//	work: all jobs ──▶ worker 1 ──┐
+//	              ──▶ worker 2 ──┴──▶ outcomes ──▶ writer (saveOutcome, counts)
+//
+// With one worker the calls go in the order given. After an error that
+// stops the run, the writer saves nothing more but keeps reading, so no
+// worker waits forever to send. The counts are returned in every case:
+// the summary line shows what was done.
+func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+	// Room for every job (at most the cap per run), so filling it never waits.
+	work := make(chan detailedJob, len(jobs))
+	for _, job := range jobs {
+		work <- job
+	}
+	close(work)
+
+	outcomes := make(chan scoreOutcome)
+	var wg sync.WaitGroup
+	for range max(1, cfg.Workers) {
+		wg.Go(func() {
+			for job := range work {
+				checked, err := scoreOneJob(ctx, job, cfg)
+				outcomes <- scoreOutcome{job: job, checked: checked, err: err}
+			}
+		})
+	}
+	// The closer: once every worker is done, the writer's loop ends.
+	go func() {
+		wg.Wait()
+		close(outcomes)
+	}()
+
+	// The writer: only this goroutine writes to the database and counts.
+	var counts scoreCounts
+	var stopErr error
+	for outcome := range outcomes {
+		if stopErr != nil {
+			continue // the run stopped: read on, so every worker can finish
+		}
+		stopErr = saveOutcome(ctx, db, outcome, &counts, changedAt)
+	}
+	return counts, stopErr
+}
+
+// saveOutcome saves what a worker sent about one job, and counts it. The
+// first line that fits wins:
 //
 //	a systemic error (ErrScoreSystemic)  → row unchanged, the run stops
 //	the run was cancelled during the call → row unchanged, the run stops
@@ -141,50 +196,43 @@ type scoreCounts struct {
 //	answer passes the checks → state 'scored', one new scores row
 //	answer passes, but the job is no longer 'detailed' → nothing saved
 //
-// "The run stops" means: no call starts after it, and the error is
-// returned, so the poll shows it. A database error stops the run too. The
-// counts are returned in every case: the summary line shows what was done.
-func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
-	var counts scoreCounts
-	for _, job := range jobs {
-		// Cancelled between two calls (cron kill, Ctrl-C): start no new one.
-		if err := ctx.Err(); err != nil {
-			return counts, fmt.Errorf("score: stopped: %w", err)
-		}
-		checked, err := scoreOneJob(ctx, job, cfg)
+// It returns an error only when the run must stop: then the error says
+// why, and RunScore returns it, so the poll shows it. A database error
+// stops the run too.
+func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *scoreCounts, changedAt string) error {
+	job, err := outcome.job, outcome.err
 
-		// The special error first: errors.Is also sees it inside a wrapped error.
-		switch {
-		case errors.Is(err, ErrScoreSystemic):
-			// Every job would fail the same way: nothing is this job's fault.
-			return counts, fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
-		case err != nil && ctx.Err() != nil:
-			// The run's own context ended, not just the call's deadline:
-			// not the job's fault, so no attempt is counted.
-			return counts, fmt.Errorf("score: stopped: %w", ctx.Err())
-		case err != nil:
-			if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
-				return counts, err
-			}
-			counts.failed++
-			log.Printf("match: score failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxScoreAttempts, err)
-		default:
-			saved, err := saveScore(ctx, db, job.ID, checked, changedAt)
-			if err != nil {
-				return counts, err
-			}
-			if !saved {
-				log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
-				continue
-			}
-			counts.scored++
-			counts.quotesRemoved += checked.QuotesRemoved
-			counts.tokensIn += checked.Answer.InputTokens
-			counts.tokensCached += checked.Answer.CachedTokens
-			counts.tokensOut += checked.Answer.OutputTokens
+	// The special error first: errors.Is also sees it inside a wrapped error.
+	switch {
+	case errors.Is(err, ErrScoreSystemic):
+		// Every job would fail the same way: nothing is this job's fault.
+		return fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
+	case err != nil && ctx.Err() != nil:
+		// The run's own context ended, not just the call's deadline:
+		// not the job's fault, so no attempt is counted.
+		return fmt.Errorf("score: stopped: %w", ctx.Err())
+	case err != nil:
+		if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
+			return err
 		}
+		counts.failed++
+		log.Printf("match: score failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxScoreAttempts, err)
+	default:
+		saved, err := saveScore(ctx, db, job.ID, outcome.checked, changedAt)
+		if err != nil {
+			return err
+		}
+		if !saved {
+			log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+			return nil
+		}
+		counts.scored++
+		counts.quotesRemoved += outcome.checked.QuotesRemoved
+		counts.tokensIn += outcome.checked.Answer.InputTokens
+		counts.tokensCached += outcome.checked.Answer.CachedTokens
+		counts.tokensOut += outcome.checked.Answer.OutputTokens
 	}
-	return counts, nil
+	return nil
 }
 
 // countDetailedJobs counts the listed jobs in state 'detailed', in two
