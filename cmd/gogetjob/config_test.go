@@ -318,6 +318,93 @@ func TestLoadScoreModel_RepoFile(t *testing.T) {
 	}
 }
 
+func TestLoadScoreConfig(t *testing.T) {
+	defaults := match.ScoreConfig{
+		MaxPerRun:      match.DefaultScoreMaxPerRun,
+		MaxPerDay:      match.DefaultScoreMaxPerDay,
+		RequestTimeout: match.DefaultScoreRequestTimeout,
+		Workers:        match.DefaultScoreWorkers,
+		Weights:        match.DefaultScoreWeights,
+	}
+	// defaultsWith is defaults after change has edited a copy of them.
+	defaultsWith := func(change func(cfg *match.ScoreConfig)) match.ScoreConfig {
+		cfg := defaults
+		change(&cfg)
+		return cfg
+	}
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		want    match.ScoreConfig
+		wantErr string // "" means no error
+	}{
+		// --- missing: the defaults ---
+		{name: "missing file", noFile: true, want: defaults},
+		{name: "no score keys", content: "poll:\n  workers_per_ats: 2\n", want: defaults},
+		{name: "only model and effort", content: "score:\n  model: claude-opus-5-5\n  effort: high\n", want: defaults},
+
+		// --- set ---
+		{name: "every key set",
+			content: "score:\n  max_per_run: 5\n  max_per_day: 40\n  request_timeout: 90s\n  workers: 3\n" +
+				"  weights:\n    tech_fit: 0.1\n    role_fit: 0.2\n    seniority_fit: 0.3\n    location_fit: 0.4\n",
+			want: match.ScoreConfig{MaxPerRun: 5, MaxPerDay: 40, RequestTimeout: 90 * time.Second, Workers: 3,
+				Weights: match.ScoreWeights{TechFit: 0.1, RoleFit: 0.2, SeniorityFit: 0.3, LocationFit: 0.4}}},
+		{name: "max_per_run 0 means no calls, not the default", content: "score:\n  max_per_run: 0\n",
+			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.MaxPerRun = 0 })},
+		{name: "max_per_day 0 means no calls, not the default", content: "score:\n  max_per_day: 0\n",
+			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.MaxPerDay = 0 })},
+		{name: "workers 0 means the default", content: "score:\n  workers: 0\n", want: defaults},
+		{name: "one weight 1, the others not set (0)", content: "score:\n  weights:\n    tech_fit: 1\n",
+			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.Weights = match.ScoreWeights{TechFit: 1} })},
+
+		// --- a mistake stops the start, before any call ---
+		{name: "negative max_per_run", content: "score:\n  max_per_run: -1\n", wantErr: "score.max_per_run"},
+		{name: "negative max_per_day", content: "score:\n  max_per_day: -1\n", wantErr: "score.max_per_day"},
+		{name: "negative workers", content: "score:\n  workers: -2\n", wantErr: "score.workers"},
+		{name: "duration without a unit", content: "score:\n  request_timeout: 120\n", wantErr: "score.request_timeout"},
+		{name: "zero timeout", content: "score:\n  request_timeout: 0s\n", wantErr: "score.request_timeout"},
+		{name: "weights add up to 0.9",
+			content: "score:\n  weights:\n    tech_fit: 0.4\n    role_fit: 0.25\n    seniority_fit: 0.25\n", wantErr: "score.weights"},
+		{name: "a negative weight, though the sum is 1",
+			content: "score:\n  weights:\n    tech_fit: 1.2\n    role_fit: -0.2\n", wantErr: "score.weights"},
+		{name: "unknown key in weights (typo)", content: "score:\n  weights:\n    tech: 1\n", wantErr: "field tech not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadScoreConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadScoreConfig: %v", err)
+			}
+			if cfg != tt.want {
+				t.Errorf("config:\n got  %+v\n want %+v", cfg, tt.want)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load, and its defaults
+// must pass the weights check.
+func TestLoadScoreConfig_RepoFile(t *testing.T) {
+	if _, err := loadScoreConfig("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
 func TestLoadJSONLDConfig(t *testing.T) {
 	defaults := source.JSONLDConfig{CacheDir: defaultJSONLDCacheDir} // the other zero fields: the client's defaults
 	tests := []struct {

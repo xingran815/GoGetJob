@@ -73,6 +73,33 @@ score:
   # Another word stops the start. Default: low.
   # effort: low
 
+  # Most scoring calls in one poll run (one call = one job sent to the
+  # model). Jobs over the cap wait for the next run; the newest go first.
+  # Failed calls count too. 0 = no calls.
+  # max_per_run: 25
+
+  # Most scores made in any 24 hours: a guard for your money. Failed calls
+  # do not count here (a job gets at most 3). 0 = no calls.
+  # max_per_day: 150
+
+  # Deadline for one call. The model thinks before it answers, so this is
+  # much longer than a detail request. A call that runs out of time is a
+  # failed attempt for its job. A Go duration: 120s.
+  # request_timeout: 120s
+
+  # Calls running at the same time. 0 = the default.
+  # workers: 2
+
+  # How much each category counts in the overall score (0 to 10) that the
+  # jobs are sorted by. They must add up to 1; set all four. A changed
+  # weight needs no new call: overall is computed in Go. A job in a place
+  # where you cannot work ("not_eligible") gets at most 3.
+  # weights:
+  #   tech_fit: 0.40
+  #   role_fit: 0.25
+  #   seniority_fit: 0.20
+  #   location_fit: 0.15
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

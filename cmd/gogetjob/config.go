@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -45,6 +46,15 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	score:
 //	  model: claude-sonnet-5-5
 //	  effort: low
+//	  max_per_run: 25
+//	  max_per_day: 150
+//	  request_timeout: 120s
+//	  workers: 2
+//	  weights:
+//	    tech_fit: 0.40
+//	    role_fit: 0.25
+//	    seniority_fit: 0.20
+//	    location_fit: 0.15
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -71,8 +81,13 @@ type fileConfig struct {
 		SameCompanyDelay   string `yaml:"same_company_delay"`     // a Go duration: "2s"; "0s" = request_delay only
 	} `yaml:"detail"`
 	Score struct {
-		Model  string `yaml:"model"`  // e.g. "claude-sonnet-5-5"; "" = the scorer's default
-		Effort string `yaml:"effort"` // low, medium, high, xhigh or max; "" = the scorer's default
+		Model          string              `yaml:"model"`           // e.g. "claude-sonnet-5-5"; "" = the scorer's default
+		Effort         string              `yaml:"effort"`          // low, medium, high, xhigh or max; "" = the scorer's default
+		MaxPerRun      *int                `yaml:"max_per_run"`     // a pointer: nil = key not set, 0 = no calls
+		MaxPerDay      *int                `yaml:"max_per_day"`     // a pointer: nil = key not set, 0 = no calls
+		RequestTimeout string              `yaml:"request_timeout"` // a Go duration: "120s"
+		Workers        int                 `yaml:"workers"`         // 0 = the default (2)
+		Weights        *match.ScoreWeights `yaml:"weights"`         // nil = the default weights
 	} `yaml:"score"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -274,6 +289,85 @@ func loadScoreModel(path string) (model string, effort anthropic.OutputConfigEff
 		return "", "", fmt.Errorf("config %s: score.effort: %q is not an effort level, use one of %v", path, effort, scoreEfforts)
 	}
 	return model, effort, nil
+}
+
+// scoreWeightsTolerance is how far the sum of the weights may be from 1:
+// 0.40 + 0.25 + 0.20 + 0.15 is 1.0000000000000002 in float64, not 1.
+const scoreWeightsTolerance = 0.001
+
+// loadScoreConfig reads the scoring stage settings from the YAML file at
+// path. A missing file or a missing key gives the default:
+//
+//	score.max_per_run      match.DefaultScoreMaxPerRun
+//	score.max_per_day      match.DefaultScoreMaxPerDay
+//	score.request_timeout  match.DefaultScoreRequestTimeout
+//	score.workers          match.DefaultScoreWorkers (also for 0)
+//	score.weights          match.DefaultScoreWeights
+//
+// A mistake is an error here, before any call: a negative number, a
+// timeout of 0, or weights that are negative or do not add up to 1 (then
+// overall is no longer on the scale of 0 to 10). The caller fills in
+// cfg.Scorer.
+func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+
+	// 1. The caps. nil = key not set; 0 = no calls, not the default.
+	cfg.MaxPerRun = match.DefaultScoreMaxPerRun
+	if fc.Score.MaxPerRun != nil {
+		cfg.MaxPerRun = *fc.Score.MaxPerRun
+	}
+	if cfg.MaxPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: score.max_per_run: must not be negative, got %d", path, cfg.MaxPerRun)
+	}
+	cfg.MaxPerDay = match.DefaultScoreMaxPerDay
+	if fc.Score.MaxPerDay != nil {
+		cfg.MaxPerDay = *fc.Score.MaxPerDay
+	}
+	if cfg.MaxPerDay < 0 {
+		return cfg, fmt.Errorf("config %s: score.max_per_day: must not be negative, got %d", path, cfg.MaxPerDay)
+	}
+
+	// 2. The deadline of one call. 0 would expire every call at once, and
+	// each job would lose an attempt.
+	cfg.RequestTimeout = match.DefaultScoreRequestTimeout
+	if fc.Score.RequestTimeout != "" {
+		d, err := time.ParseDuration(fc.Score.RequestTimeout)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: score.request_timeout: %w", path, err)
+		}
+		cfg.RequestTimeout = d
+	}
+	if cfg.RequestTimeout <= 0 {
+		return cfg, fmt.Errorf("config %s: score.request_timeout: must be greater than 0, got %s", path, cfg.RequestTimeout)
+	}
+
+	// 3. Workers. 0 = the default.
+	if fc.Score.Workers < 0 {
+		return cfg, fmt.Errorf("config %s: score.workers: must not be negative, got %d", path, fc.Score.Workers)
+	}
+	cfg.Workers = fc.Score.Workers
+	if cfg.Workers == 0 {
+		cfg.Workers = match.DefaultScoreWorkers
+	}
+
+	// 4. Weights: none negative, adding up to 1.
+	cfg.Weights = match.DefaultScoreWeights
+	if fc.Score.Weights != nil {
+		w := *fc.Score.Weights
+		if w.TechFit < 0 || w.RoleFit < 0 || w.SeniorityFit < 0 || w.LocationFit < 0 {
+			return cfg, fmt.Errorf("config %s: score.weights: must not be negative, got tech_fit %g, role_fit %g, seniority_fit %g, location_fit %g",
+				path, w.TechFit, w.RoleFit, w.SeniorityFit, w.LocationFit)
+		}
+		if sum := w.TechFit + w.RoleFit + w.SeniorityFit + w.LocationFit; math.Abs(sum-1) > scoreWeightsTolerance {
+			return cfg, fmt.Errorf("config %s: score.weights: must add up to 1, got %g (tech_fit %g + role_fit %g + seniority_fit %g + location_fit %g)",
+				path, sum, w.TechFit, w.RoleFit, w.SeniorityFit, w.LocationFit)
+		}
+		cfg.Weights = w
+	}
+	return cfg, nil
 }
 
 // loadJSONLDConfig reads the JSON-LD client's settings from the YAML file

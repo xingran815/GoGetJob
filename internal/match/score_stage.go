@@ -20,6 +20,17 @@ import (
 // changes (the upsert then sets attempts back to 0).
 const maxScoreAttempts = 3
 
+// Defaults of the score.* keys in config.yaml, used when the file sets none.
+const (
+	DefaultScoreMaxPerRun      = 25                // scoring calls in one run
+	DefaultScoreMaxPerDay      = 150               // scores rows in scoreDay
+	DefaultScoreRequestTimeout = 120 * time.Second // one call: the model thinks before it answers
+	DefaultScoreWorkers        = 2                 // calls running at the same time
+)
+
+// DefaultScoreWeights are the weights of overall when config.yaml sets none.
+var DefaultScoreWeights = ScoreWeights{TechFit: 0.40, RoleFit: 0.25, SeniorityFit: 0.20, LocationFit: 0.15}
+
 // scoreDay is the window of the cap per day: it counts the scores rows
 // made in the last 24 hours, so no 24 hours ever hold more than the cap,
 // also across midnight.
@@ -87,10 +98,10 @@ type ScoreConfig struct {
 // (config.yaml: score.weights). When the four add up to 1, overall stays
 // in 0 to 10. Changing a weight needs no new call: overall is computed in Go.
 type ScoreWeights struct {
-	TechFit      float64 // weight of tech_fit, e.g. 0.40
-	RoleFit      float64 // weight of role_fit, e.g. 0.25
-	SeniorityFit float64 // weight of seniority_fit, e.g. 0.20
-	LocationFit  float64 // weight of location_fit, e.g. 0.15
+	TechFit      float64 `yaml:"tech_fit"`      // weight of tech_fit, e.g. 0.40
+	RoleFit      float64 `yaml:"role_fit"`      // weight of role_fit, e.g. 0.25
+	SeniorityFit float64 `yaml:"seniority_fit"` // weight of seniority_fit, e.g. 0.20
+	LocationFit  float64 `yaml:"location_fit"`  // weight of location_fit, e.g. 0.15
 }
 
 // detailedJob is one job waiting in state 'detailed', with what the

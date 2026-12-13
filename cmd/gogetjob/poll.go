@@ -16,23 +16,26 @@ import (
 // company. Test for it with errors.Is.
 var errSavesFailed = errors.New("poll finished, but not everything was saved")
 
-// runPoll is one poll run, in four steps:
+// runPoll is one poll run, in five steps:
 //
 //  1. load the pre-filter word lists (a broken or empty file stops the
 //     run here, before any fetch)
 //  2. fetch and save every company
 //  3. pre-filter the jobs in state 'new'
 //  4. detail stage: the jobs in state 'kept' get their description
+//  5. scoring stage: the jobs in state 'detailed' get their scores
 //
-// Steps 3 and 4 also run when an earlier step failed: step 3 when step 2
+// Steps 3 to 5 also run when an earlier step failed: step 3 when step 2
 // could not save some companies (the others are saved and should not
 // wait), step 4 when step 3 failed or was skipped (jobs kept by an earlier
-// run may still be waiting). All errors are returned together. An error
+// run may still be waiting), step 5 when step 4 failed (the same for jobs
+// detailed by an earlier run). All errors are returned together. An error
 // from step 2 wraps errSavesFailed, names the failed saves and says what
 // to decide. A missing word list file skips step 3; that is not an error.
 //
 // detailCfg.Sources are the same clients the poller fetches with.
-func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig) error {
+// scoreCfg.Scorer nil means there is no scorer yet: step 5 logs one line.
+func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig, scoreCfg match.ScoreConfig) error {
 	prefilterCfg, prefilterFound, err := loadPrefilter(prefilterPath)
 	if err != nil {
 		return err
@@ -58,6 +61,7 @@ func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, pref
 	}
 
 	detailErr := match.RunDetail(ctx, db, detailCfg, time.Now())
+	scoreErr := match.RunScore(ctx, db, scoreCfg, time.Now())
 
-	return errors.Join(savesErr, prefilterErr, detailErr) // nil when all three are nil
+	return errors.Join(savesErr, prefilterErr, detailErr, scoreErr) // nil when all four are nil
 }

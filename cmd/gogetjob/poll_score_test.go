@@ -16,7 +16,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
 	"testing"
 
@@ -31,7 +30,8 @@ import (
 // left out: a plain nil. Pass the other arguments on as they are, and
 // return runPoll's error.
 func callRunPollWithoutScorer(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig) error {
-	return errors.New("not implemented: connect callRunPollWithoutScorer in poll_score_test.go")
+	noScorer := match.ScoreConfig{} // Scorer is a plain nil; the other fields are not read without one
+	return runPoll(ctx, db, companyPoller, prefilterPath, detailCfg, noScorer)
 }
 
 func TestRunPoll_WithoutScorerLogsOneLineAndEndsWithoutError(t *testing.T) {
