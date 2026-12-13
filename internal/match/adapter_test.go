@@ -181,10 +181,6 @@ var errScoreStageNotConnected = errors.New("not implemented: connect callScoreSt
 //     RFC 3339).
 //   - Then call your stage and return its error.
 func callScoreStage(ctx context.Context, db *sql.DB, scorer *fakeScorer, cfg testScoreConfig, now time.Time) error {
-	var stageScorer Scorer // stays nil when there is no fake: a plain nil
-	if scorer != nil {
-		stageScorer = fakeScorerAdapter{scorer}
-	}
 	stageCfg := ScoreConfig{
 		MaxPerRun:      cfg.MaxPerRun,
 		MaxPerDay:      cfg.MaxPerDay,
@@ -197,7 +193,10 @@ func callScoreStage(ctx context.Context, db *sql.DB, scorer *fakeScorer, cfg tes
 			LocationFit:  cfg.Weights.LocationFit,
 		},
 	}
-	return RunScore(ctx, db, stageScorer, stageCfg, now)
+	if scorer != nil { // else Scorer stays a plain nil
+		stageCfg.Scorer = fakeScorerAdapter{scorer}
+	}
+	return RunScore(ctx, db, stageCfg, now)
 }
 
 // fakeScorerAdapter makes the fake a Scorer.

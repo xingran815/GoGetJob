@@ -70,10 +70,12 @@ type ScoreAnswer struct {
 	OutputTokens  int64  // tokens the model wrote, thinking included → output_tokens
 }
 
-// ScoreConfig is what the scoring stage needs for one run (config.yaml:
-// score.*). The two caps guard the money: a bug that sends the same jobs
-// again and again still makes only so many calls.
+// ScoreConfig is what the scoring stage needs for one run: the scorer, as
+// DetailConfig holds the sources, and the score.* keys of config.yaml. The
+// two caps guard the money: a bug that sends the same jobs again and again
+// still makes only so many calls.
 type ScoreConfig struct {
+	Scorer         Scorer        // who scores; nil = no scorer yet (part B): the stage logs one line and does nothing
 	MaxPerRun      int           // most scoring calls in one run; 0 = none
 	MaxPerDay      int           // most scores rows made in scoreDay; failed calls do not count
 	RequestTimeout time.Duration // deadline of one call; must be > 0
@@ -131,14 +133,14 @@ type scoreCounts struct {
 // "The run stops" means: no call starts after it, and the error is
 // returned, so the poll shows it. A database error stops the run too. The
 // counts are returned in every case: the summary line shows what was done.
-func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
 	var counts scoreCounts
 	for _, job := range jobs {
 		// Cancelled between two calls (cron kill, Ctrl-C): start no new one.
 		if err := ctx.Err(); err != nil {
 			return counts, fmt.Errorf("score: stopped: %w", err)
 		}
-		checked, err := scoreOneJob(ctx, scorer, job, cfg)
+		checked, err := scoreOneJob(ctx, job, cfg)
 
 		// The special error first: errors.Is also sees it inside a wrapped error.
 		switch {
@@ -254,11 +256,11 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int) ([]detailedJob
 // checks the answer. It touches no database. An answer that fails a check
 // is an error for this job, like a failed call. It is a function of its own
 // so that defer cancel() runs after each call, not at the end of the run.
-func scoreOneJob(ctx context.Context, scorer Scorer, job detailedJob, cfg ScoreConfig) (checkedAnswer, error) {
+func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) (checkedAnswer, error) {
 	callCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 
-	answer, err := scorer.Score(callCtx, job.Input)
+	answer, err := cfg.Scorer.Score(callCtx, job.Input)
 	if err != nil {
 		return checkedAnswer{}, err
 	}

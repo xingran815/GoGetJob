@@ -148,14 +148,14 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 }
 
 // RunScore is the scoring stage: it sends listed jobs in state 'detailed'
-// to scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
+// to cfg.Scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
 // and at most cfg.MaxPerDay scores rows in 24 hours (allowedCalls). A job
 // with maxScoreAttempts failed calls gets no call: it is stuck. See
 // scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
 // stops the run: no call starts after it, and RunScore returns it, so the
 // poll ends with an error you can see.
 //
-// scorer nil means there is no scorer yet (part B of #28): one log line,
+// cfg.Scorer nil means there is no scorer yet (part B of #28): one log line,
 // nothing else, no error. now is the run's clock: it says which scores
 // rows count for the cap per day, and it is written to state_changed_at
 // and scores.created_at (UTC RFC 3339). No transaction is open during a call.
@@ -173,8 +173,8 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 //	tokens          in (cached ones included), cached, out: of the scored answers
 //
 // Jobs left over after a stop are in no counter: the returned error says why.
-func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, now time.Time) error {
-	if scorer == nil {
+func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) error {
+	if cfg.Scorer == nil {
 		log.Print("match: score skipped: no scorer configured")
 		return nil
 	}
@@ -193,7 +193,7 @@ func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, n
 		return err
 	}
 
-	counts, err := scoreJobs(ctx, db, scorer, jobs, cfg, now.UTC().Format(time.RFC3339))
+	counts, err := scoreJobs(ctx, db, jobs, cfg, now.UTC().Format(time.RFC3339))
 	// max: a job can turn 'detailed' between the count and the load.
 	waiting := max(0, ready-len(jobs))
 	log.Printf("match: score checked=%d scored=%d failed=%d waiting=%d stuck=%d quotes_removed=%d tokens in=%d cached=%d out=%d",
