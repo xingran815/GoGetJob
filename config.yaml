@@ -78,8 +78,8 @@ score:
   # Failed calls count too. 0 = no calls.
   # max_per_run: 25
 
-  # Most scores made in any 24 hours: a guard for your money. Failed calls
-  # do not count here (a job gets at most 3). 0 = no calls.
+  # Most scoring calls in any 24 hours: a guard for your money. Failed
+  # calls count too (a job gets at most 3). 0 = no calls.
   # max_per_day: 150
 
   # Deadline for one call. The model thinks before it answers, so this is

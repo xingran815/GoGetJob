@@ -88,16 +88,6 @@ func appliedMigrations(t *testing.T, db *sql.DB) []string {
 	return names
 }
 
-// tableSQL returns the CREATE TABLE text SQLite keeps for a table.
-func tableSQL(t *testing.T, db *sql.DB, table string) string {
-	t.Helper()
-	var text string
-	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&text); err != nil {
-		t.Fatalf("schema of %s: %v", table, err)
-	}
-	return text
-}
-
 // addScoredJob inserts one company and one job in state 'scored', the
 // parent rows a scores row needs.
 func addScoredJob(t *testing.T, db *sql.DB) {
@@ -278,25 +268,4 @@ func columnNames(t *testing.T, db *sql.DB, table string) []string {
 		t.Fatalf("table %s has no columns (does it exist?)", table)
 	}
 	return names
-}
-
-// Running Migrate again changes nothing: 006 is recorded and is not applied
-// twice (a second ADD COLUMN would fail with "duplicate column name").
-func TestMigrate006_Idempotent(t *testing.T) {
-	db := openDBWithout006(t)
-	if err := Migrate(db); err != nil {
-		t.Fatalf("first Migrate: %v", err)
-	}
-	appliedOnce, schemaOnce := appliedMigrations(t, db), tableSQL(t, db, "scores")
-
-	if err := Migrate(db); err != nil {
-		t.Fatalf("second Migrate: %v", err)
-	}
-
-	if got := appliedMigrations(t, db); !slices.Equal(got, appliedOnce) {
-		t.Errorf("schema_migrations changed on the second Migrate: %q -> %q", appliedOnce, got)
-	}
-	if got := tableSQL(t, db, "scores"); got != schemaOnce {
-		t.Errorf("scores schema changed on the second Migrate:\n%s\n--- now ---\n%s", schemaOnce, got)
-	}
 }

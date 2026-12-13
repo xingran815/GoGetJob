@@ -30,7 +30,7 @@ package match
 //     verdict "not_eligible" caps it at 3.
 //   - Systemic error → that job's row is unchanged and no call starts
 //     after it. A call that was running at that moment costs its job no
-//     attempt.
+//     attempt. A failed database write stops the run the same way.
 //   - A delisted job, or a job in another state, gets no call. A hidden
 //     job (is_listed = 0) is scored like any other.
 //   - Every call has its own deadline. At most cfg.Workers calls run at the
@@ -758,9 +758,9 @@ func TestScore_QuoteNotInJobText(t *testing.T) {
 	db := newTestDB(t)
 	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
 	result := goodScoreResult()
-	result.Categories.TechFit.Evidence = []string{quoteTech, quoteInvented}      // one honest, one invented
-	result.Categories.SeniorityFit.Evidence = []string{quoteInventedOther}       // only an invented one
-	result.Categories.LocationFit.Evidence = []string{quoteLocation, "5+ years"} // a short quote is still a quote
+	result.Categories.TechFit.Evidence = []string{quoteTech, quoteInvented}                     // one honest, one invented
+	result.Categories.SeniorityFit.Evidence = []string{quoteInventedOther}                      // only an invented one
+	result.Categories.LocationFit.Evidence = []string{quoteLocation, "5+ years", quoteInvented} // a short quote is still a quote
 	scorer := newFakeScorer()
 	scorer.answerWith(1, result)
 	logOutput := captureLog(t)
@@ -768,7 +768,7 @@ func TestScore_QuoteNotInJobText(t *testing.T) {
 	runScoreStage(t, db, scorer, defaultScoreConfig(), scoreNow)
 
 	t.Run("the job is still scored", func(t *testing.T) {
-		wantScoreState(t, "job with two invented quotes", getScoreStateRow(t, db, id), scoredRow(scoreNow))
+		wantScoreState(t, "job with three invented quotes", getScoreStateRow(t, db, id), scoredRow(scoreNow))
 	})
 
 	t.Run("the invented quotes are not stored, the others are", func(t *testing.T) {
@@ -787,9 +787,33 @@ func TestScore_QuoteNotInJobText(t *testing.T) {
 	})
 
 	t.Run("the summary line counts them", func(t *testing.T) {
-		wantScoreSummary(t, logOutput, scoreSummary{checked: 1, scored: 1, quotesRemoved: 2,
+		wantScoreSummary(t, logOutput, scoreSummary{checked: 1, scored: 1, quotesRemoved: 3,
 			tokensIn: defaultInputTokens, tokensCached: defaultCachedTokens, tokensOut: defaultOutputTokens})
 	})
+}
+
+// A red flag stands on its one quote: an invented or empty quote drops the
+// flag and counts as one removed quote. Red flags have no column of their
+// own (they are in result_json, as the model sent them), so this checks
+// the checked answer directly.
+func TestCheckAnswer_DropsRedFlagsWithInventedQuotes(t *testing.T) {
+	result := goodScoreResult()
+	result.RedFlags = []testRedFlag{
+		{Flag: "on call at night", Evidence: quoteRole},        // in the job text: kept
+		{Flag: "manages people", Evidence: quoteInventedOther}, // invented: dropped
+		{Flag: "no quote", Evidence: ""},                       // backs nothing: dropped
+	}
+
+	checked, err := checkAnswer(ScoreAnswer{Text: answerJSON(result)}, scoreJobText, DefaultScoreWeights)
+	if err != nil {
+		t.Fatalf("checkAnswer: %v", err)
+	}
+	if checked.QuotesRemoved != 2 {
+		t.Errorf("QuotesRemoved = %d, want 2 (two red flags dropped)", checked.QuotesRemoved)
+	}
+	if flags := checked.Score.RedFlags; len(flags) != 1 || flags[0].Flag != "on call at night" {
+		t.Errorf("red flags kept = %+v, want only \"on call at night\"", flags)
+	}
 }
 
 // Lesson deck, slide 6: the job text has a line break where the quote has
@@ -1003,6 +1027,60 @@ func TestScore_CapPerDayHoldsOverSeveralRuns(t *testing.T) {
 	}
 }
 
+// The cap per day looks back 24 hours: a run 23 hours later still sees
+// the calls, a run 25 hours later no longer does.
+func TestScore_CapPerDayLooksBack24Hours(t *testing.T) {
+	db := newTestDB(t)
+	addScoreJobs(t, db, addScoreCompany(t, db), 1, 6, scoreJob{})
+	scorer := newFakeScorer()
+	cfg := defaultScoreConfig()
+	cfg.MaxPerRun, cfg.MaxPerDay = 2, 2
+	captureLog(t)
+
+	for _, run := range []struct {
+		after          time.Duration
+		wantCallsSoFar int
+	}{
+		{0, 2},              // the cap per day
+		{23 * time.Hour, 2}, // the 2 calls are still in the last 24 h: no call
+		{25 * time.Hour, 4}, // they are not any more: 2 new calls
+	} {
+		runScoreStage(t, db, scorer, cfg, scoreNow.Add(run.after))
+		if n := scorer.callCount(); n != run.wantCallsSoFar {
+			t.Errorf("after the run %v later: %d calls so far, want %d", run.after, n, run.wantCallsSoFar)
+		}
+	}
+}
+
+// Failed calls count toward the cap per day too: an answer that fails a
+// check was paid for. Three jobs fail every call; the cap per day is 4.
+func TestScore_CapPerDayCountsFailedCalls(t *testing.T) {
+	db := newTestDB(t)
+	addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+	scorer := newFakeScorer()
+	for n := 1; n <= 3; n++ {
+		scorer.failWith(n, errors.New("fake scorer: the answer was cut off (a made-up job error)"))
+	}
+	cfg := defaultScoreConfig()
+	cfg.MaxPerDay = 4
+	captureLog(t)
+
+	for _, run := range []struct {
+		after          time.Duration
+		wantCallsSoFar int
+	}{
+		{0, 3},                // 3 failed calls
+		{10 * time.Minute, 4}, // 4 − 3 failed today = 1 call
+		{20 * time.Minute, 4}, // 4 − 4 = no call
+		{25 * time.Hour, 7},   // the failures are older than 24 h: 3 calls (the jobs with attempts left)
+	} {
+		runScoreStage(t, db, scorer, cfg, scoreNow.Add(run.after))
+		if n := scorer.callCount(); n != run.wantCallsSoFar {
+			t.Errorf("after the run %v later: %d calls so far, want %d", run.after, n, run.wantCallsSoFar)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 7. A systemic error stops the run
 // ---------------------------------------------------------------------------
@@ -1015,7 +1093,13 @@ func TestScore_SystemicErrorStopsTheRun(t *testing.T) {
 	captureLog(t)
 	before := getScoreStateRows(t, db, ids)
 
-	runScoreStageMayFail(t, context.Background(), db, scorer, oneWorkerConfig(), scoreNow)
+	err := callScoreStage(context.Background(), db, scorer, oneWorkerConfig(), scoreNow)
+
+	t.Run("the stage returns it, so the poll fails", func(t *testing.T) {
+		if !errors.Is(err, ErrScoreSystemic) {
+			t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
+		}
+	})
 
 	t.Run("no call starts after it", func(t *testing.T) {
 		wantCallsInOrder(t, scorer, 3, 2)
@@ -1119,6 +1203,120 @@ func TestScore_CancelledRunBlamesNoJob(t *testing.T) {
 	}
 	for i, id := range ids {
 		wantScoreState(t, fmt.Sprintf("job %d", id), getScoreStateRow(t, db, id), before[i])
+	}
+}
+
+// A failed write stops the run like a systemic error: no call starts after
+// it. One worker, newest first; saving job 4 fails. The call for job 3 may
+// already run by then (the worker starts it while the writer saves), but
+// jobs 2 and 1 get none. Not in #28's list: it guards the money.
+func TestScore_DatabaseErrorStopsTheRun(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
+	if _, err := db.Exec(`
+		CREATE TRIGGER refuse_score BEFORE INSERT ON scores
+		BEGIN SELECT RAISE(ABORT, 'test: insert refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	scorer := newFakeScorer()
+	captureLog(t)
+	before := getScoreStateRows(t, db, ids)
+
+	runScoreStageMayFail(t, context.Background(), db, scorer, oneWorkerConfig(), scoreNow)
+
+	for _, title := range scorer.titlesCalled() {
+		if title != scoreTitleOf(4) && title != scoreTitleOf(3) {
+			t.Errorf("call for %q after the failed write, want calls for jobs 4 and 3 only", title)
+		}
+	}
+	for i, id := range ids {
+		wantScoreState(t, fmt.Sprintf("job %d", id), getScoreStateRow(t, db, id), before[i])
+	}
+}
+
+// An answer that came back is saved even when a systemic error reached the
+// writer first: it is paid for, and the next run would pay for it again.
+// Which outcome reaches the writer first is up to the goroutines, so this
+// test feeds writeOutcomes directly.
+func TestWriteOutcomes_SavesAnswersThatCameBackAfterASystemicError(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+	before := getScoreStateRows(t, db, ids)
+	outcomes := make(chan scoreOutcome, 2)
+	outcomes <- scoreOutcome{job: detailedJob{ID: ids[1]}, err: fmt.Errorf("%w: test: 429", ErrScoreSystemic)}
+	outcomes <- scoreOutcome{job: detailedJob{ID: ids[0]}, checked: checkedGoodAnswer(t)}
+	close(outcomes)
+	isStopped := false
+
+	counts, err := writeOutcomes(context.Background(), db, outcomes, func() { isStopped = true }, scoreNowText)
+
+	if !errors.Is(err, ErrScoreSystemic) {
+		t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
+	}
+	if !isStopped {
+		t.Error("stop was not called")
+	}
+	wantScoreState(t, "job 2 (systemic error)", getScoreStateRow(t, db, ids[1]), before[1])
+	wantScoreState(t, "job 1 (its answer came back)", getScoreStateRow(t, db, ids[0]), scoredRow(scoreNow))
+	if counts.scored != 1 {
+		t.Errorf("counts.scored = %d, want 1", counts.scored)
+	}
+}
+
+// After a database error the writer saves nothing more: the database may
+// be broken. Only job 2's insert is refused; job 1's answer comes after.
+func TestWriteOutcomes_SavesNothingAfterADatabaseError(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+	if _, err := db.Exec(fmt.Sprintf(`
+		CREATE TRIGGER refuse_score BEFORE INSERT ON scores WHEN NEW.job_id = %d
+		BEGIN SELECT RAISE(ABORT, 'test: insert refused'); END`, ids[1])); err != nil {
+		t.Fatal(err)
+	}
+	before := getScoreStateRows(t, db, ids)
+	outcomes := make(chan scoreOutcome, 2)
+	outcomes <- scoreOutcome{job: detailedJob{ID: ids[1]}, checked: checkedGoodAnswer(t)}
+	outcomes <- scoreOutcome{job: detailedJob{ID: ids[0]}, checked: checkedGoodAnswer(t)}
+	close(outcomes)
+
+	_, err := writeOutcomes(context.Background(), db, outcomes, func() {}, scoreNowText)
+
+	if err == nil {
+		t.Error("err = nil, want the database error")
+	}
+	for i, id := range ids {
+		wantScoreState(t, fmt.Sprintf("job %d", i+1), getScoreStateRow(t, db, id), before[i])
+	}
+}
+
+// checkedGoodAnswer is goodScoreResult as checkAnswer returns it.
+func checkedGoodAnswer(t *testing.T) checkedAnswer {
+	t.Helper()
+	answer := ScoreAnswer{Text: answerJSON(goodScoreResult()), Model: testScoreModel, PromptVersion: testScorePromptVersion}
+	checked, err := checkAnswer(answer, scoreJobText, DefaultScoreWeights)
+	if err != nil {
+		t.Fatalf("test setup: checkAnswer: %v", err)
+	}
+	return checked
+}
+
+// A call cut off by the stop (another job's systemic error, or a cancelled
+// run) is not its job's fault: the writer saves nothing and counts nothing.
+// Whether such an outcome reaches the writer before the systemic one is up
+// to the goroutines, so this test calls saveOutcome directly.
+func TestSaveOutcome_CutOffCallBlamesNoJob(t *testing.T) {
+	db := newTestDB(t)
+	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+	before := getScoreStateRow(t, db, id)
+	var counts scoreCounts
+	outcome := scoreOutcome{job: detailedJob{ID: id}, err: context.Canceled, cutOff: true}
+
+	if err := saveOutcome(context.Background(), db, outcome, &counts, scoreNowText); err != nil {
+		t.Errorf("err = %v, want nil: a cut-off call does not stop the run by itself", err)
+	}
+	wantScoreState(t, "job with a cut-off call", getScoreStateRow(t, db, id), before)
+	if counts != (scoreCounts{}) {
+		t.Errorf("counts = %+v, want all 0", counts)
 	}
 }
 
@@ -1785,40 +1983,6 @@ func TestKeepFoundQuotes(t *testing.T) {
 			// reflect.DeepEqual tells nil from an empty list: stored as "[]", never "null".
 			if !reflect.DeepEqual(kept, tt.wantKept) || removed != tt.wantRemoved {
 				t.Errorf("kept %#v, removed %d; want %#v, %d", kept, removed, tt.wantKept, tt.wantRemoved)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// 20. Part A, step 4: overall = the sum of weight × score; "not_eligible"
-//     caps it at 3. TestScore_Overall checks the same through the stage.
-// ---------------------------------------------------------------------------
-
-func TestComputeOverall(t *testing.T) {
-	weights := ScoreWeights{TechFit: 0.40, RoleFit: 0.25, SeniorityFit: 0.20, LocationFit: 0.15}
-	tests := []struct {
-		name                            string
-		tech, role, seniority, location int
-		verdict                         string
-		wantOverall                     float64
-	}{
-		{"0.40×10 + 0.25×8 + 0.20×6 + 0.15×4", 10, 8, 6, 4, verdictEligible, 7.8},
-		{"unclear: no cap", 10, 8, 6, 4, verdictUnclear, 7.8},
-		{"not eligible: 7.8 is capped at 3", 10, 8, 6, 4, verdictNotEligible, 3},
-		{"not eligible: 1.7 is below the cap and stays", 2, 2, 2, 0, verdictNotEligible, 1.7},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var score JobScore
-			score.Categories.TechFit.Score = tt.tech
-			score.Categories.RoleFit.Score = tt.role
-			score.Categories.SeniorityFit.Score = tt.seniority
-			score.Categories.LocationFit.Score = tt.location
-			score.LocationVerdict = tt.verdict
-
-			if got := computeOverall(score, weights); math.Abs(got-tt.wantOverall) > 0.001 {
-				t.Errorf("overall = %v, want %v", got, tt.wantOverall)
 			}
 		})
 	}

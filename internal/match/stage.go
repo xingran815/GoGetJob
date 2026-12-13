@@ -1,12 +1,14 @@
-// Package match decides which jobs are worth scoring, in stages. Each
-// stage reads the jobs waiting in one state and moves them to the next:
+// Package match decides which jobs are worth scoring and scores them, in
+// stages. Each stage reads the jobs waiting in one state and moves them to
+// the next:
 //
-//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──(scoring, later)
+//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored
 //	          │
 //	          └──▶ filtered_out
 //
 // This file holds the states and the stage functions. The work of each
-// stage is in its own file: prefilter.go and detail.go.
+// stage is in its own file: prefilter.go, detail.go and score_stage.go
+// (score.go is the real scorer, #39).
 package match
 
 import (
@@ -149,16 +151,18 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 
 // RunScore is the scoring stage: it sends listed jobs in state 'detailed'
 // to cfg.Scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
-// and at most cfg.MaxPerDay scores rows in 24 hours (allowedCalls). A job
+// and at most cfg.MaxPerDay calls in 24 hours, failed ones included
+// (allowedCalls). A job
 // with maxScoreAttempts failed calls gets no call: it is stuck. See
 // scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
-// stops the run: no call starts after it, and RunScore returns it, so the
-// poll ends with an error you can see.
+// stops the run: no call starts after it (scoreJobs says what "after"
+// means), and RunScore returns it, so the poll ends with an error you can
+// see.
 //
 // cfg.Scorer nil means there is no scorer yet (part B of #28): one log line,
-// nothing else, no error. now is the run's clock: it says which scores
-// rows count for the cap per day, and it is written to state_changed_at
-// and scores.created_at (UTC RFC 3339). No transaction is open during a call.
+// nothing else, no error. now is the run's clock: it says which calls
+// count for the cap per day, and it is written to state_changed_at,
+// last_failed_at and scores.created_at (UTC RFC 3339). No transaction is open during a call.
 //
 // It logs one summary line, also after a stop:
 //

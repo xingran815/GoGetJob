@@ -24,7 +24,7 @@ const maxScoreAttempts = 3
 // Defaults of the score.* keys in config.yaml, used when the file sets none.
 const (
 	DefaultScoreMaxPerRun      = 25                // scoring calls in one run
-	DefaultScoreMaxPerDay      = 150               // scores rows in scoreDay
+	DefaultScoreMaxPerDay      = 150               // scoring calls in scoreDay, failed ones included
 	DefaultScoreRequestTimeout = 120 * time.Second // one call: the model thinks before it answers
 	DefaultScoreWorkers        = 2                 // calls running at the same time
 )
@@ -32,9 +32,8 @@ const (
 // DefaultScoreWeights are the weights of overall when config.yaml sets none.
 var DefaultScoreWeights = ScoreWeights{TechFit: 0.40, RoleFit: 0.25, SeniorityFit: 0.20, LocationFit: 0.15}
 
-// scoreDay is the window of the cap per day: it counts the scores rows
-// made in the last 24 hours, so no 24 hours ever hold more than the cap,
-// also across midnight.
+// scoreDay is the window of the cap per day: it counts the calls of the
+// last 24 hours (see allowedCalls), not the calls since midnight.
 const scoreDay = 24 * time.Hour
 
 // A category score must be in this range. The schema cannot say so
@@ -89,7 +88,7 @@ type ScoreAnswer struct {
 type ScoreConfig struct {
 	Scorer         Scorer        // who scores; nil = no scorer yet (part B): the stage logs one line and does nothing
 	MaxPerRun      int           // most scoring calls in one run; 0 = none
-	MaxPerDay      int           // most scores rows made in scoreDay; failed calls do not count
+	MaxPerDay      int           // most scoring calls in scoreDay, failed ones included
 	RequestTimeout time.Duration // deadline of one call; must be > 0
 	Workers        int           // most calls running at the same time; below 1 means 1
 	Weights        ScoreWeights  // how much each category counts in overall
@@ -115,8 +114,8 @@ type detailedJob struct {
 
 // checkedAnswer is a scorer's answer that passed every check, ready to save.
 type checkedAnswer struct {
-	Score         JobScore    // decoded; the quotes that are not in the job text are removed
-	QuotesRemoved int         // how many quotes were removed
+	Score         JobScore    // decoded; quotes and red flags not backed by the job text are removed
+	QuotesRemoved int         // how many quotes were removed, a dropped red flag counts as one
 	Overall       float64     // computed in Go (computeOverall)
 	Answer        ScoreAnswer // as the scorer returned it: text, model, prompt version, tokens
 }
@@ -153,9 +152,15 @@ type scoreOutcome struct {
 // a database error (pulled by the writer) or the end of ctx cancels
 // stopCtx. Then no call starts: the workers take the jobs left without
 // calling. A call still running is cut off, because its deadline is made
-// from stopCtx; that costs its job no attempt. The writer saves nothing
-// more but keeps reading, so no worker waits forever to send. The counts
-// are returned in every case: the summary line shows what was done.
+// from stopCtx; that costs its job no attempt. What the writer still saves
+// is in writeOutcomes. The counts are returned in every case: the summary
+// line shows what was done.
+//
+// "No call starts after a systemic error" means: after the worker that got
+// it calls stop(). Between the scorer returning that error and stop(),
+// another worker may pass its check and start a call. No lock can close
+// that gap, as the stage learns of the error only when Score returns; it
+// is far shorter than a call.
 func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
 	stopCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -190,15 +195,37 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 		close(outcomes)
 	}()
 
-	// The writer: only this goroutine writes to the database and counts.
+	return writeOutcomes(ctx, db, outcomes, stop, changedAt)
+}
+
+// writeOutcomes is the writer: the only goroutine that writes to the
+// database and counts. It reads every outcome until the channel closes, so
+// no worker waits forever to send. After an error that stops the run it
+// calls stop, and then:
+//
+//	a systemic error → goes on saving: an answer that already came back is
+//	                   paid for, and the next run would pay for it again
+//	a database error → saves nothing more
+//
+// It returns the first error that stopped the run.
+func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome, stop context.CancelFunc, changedAt string) (scoreCounts, error) {
 	var counts scoreCounts
 	var stopErr error
+	hasWriteFailed := false
 	for outcome := range outcomes {
-		if stopErr != nil {
-			continue // the run stopped: read on, so every worker can finish
+		if hasWriteFailed {
+			continue // read on, so every worker can finish
 		}
-		if stopErr = saveOutcome(ctx, db, outcome, &counts, changedAt); stopErr != nil {
-			stop() // e.g. a database error: no new call either
+		err := saveOutcome(ctx, db, outcome, &counts, changedAt)
+		if err == nil {
+			continue
+		}
+		stop() // no new call (a systemic error has pulled it already)
+		if stopErr == nil {
+			stopErr = err // the first reason is the one the poll shows
+		}
+		if !errors.Is(err, ErrScoreSystemic) {
+			hasWriteFailed = true
 		}
 	}
 	if stopErr == nil && ctx.Err() != nil {
@@ -220,7 +247,8 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 //
 // It returns an error only when the run must stop: then the error says
 // why, and RunScore returns it, so the poll shows it. A database error
-// stops the run too.
+// stops the run too. A systemic error from another job does not keep an
+// answer that came back from being saved (see writeOutcomes).
 func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *scoreCounts, changedAt string) error {
 	job, err := outcome.job, outcome.err
 
@@ -235,7 +263,7 @@ func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *
 		// job's fault, so no attempt is counted.
 		return nil
 	case err != nil:
-		if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
+		if err := saveScoreFailure(ctx, db, job.ID, err, changedAt); err != nil {
 			return err
 		}
 		counts.failed++
@@ -279,21 +307,34 @@ func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err e
 // allowedCalls is how many scoring calls this run may make: the smaller of
 // the cap per run and what is left of the cap per day, never below 0.
 //
-//	140 rows in the last 24 h · caps 25 and 150 → min(25, 150 − 140) = 10
-//	140 rows · the cap per day lowered to 100   → min(25, −40) → 0
+//	140 calls in the last 24 h · caps 25 and 150 → min(25, 150 − 140) = 10
+//	140 calls · the cap per day lowered to 100   → min(25, −40) → 0
 //
+// The calls of the last 24 h are counted from what they left behind:
+//
+//	a saved answer → one scores row (created_at)
+//	a failed call  → attempts + 1 on a 'detailed' job (last_failed_at)
+//
+// A job that failed in the window counts all its attempts, also older ones:
+// a few too many, the safe side for a cap that guards the money. A call
+// that left nothing (systemic error, cut off by the stop) is not counted.
 // Never below 0: SQLite reads a negative LIMIT as "no limit".
 func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) (int, error) {
-	// Both times are UTC RFC 3339 text, so they compare correctly as strings.
+	// All times are UTC RFC 3339 text, so they compare correctly as strings.
 	since := now.Add(-scoreDay).UTC().Format(time.RFC3339)
-	var madeToday int
+	var callsToday int
 	if err := db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM scores
-		WHERE created_at > ?`, since).Scan(&madeToday); err != nil {
-		return 0, fmt.Errorf("score: count the scores of the last 24 h: %w", err)
+		SELECT (SELECT COUNT(*)
+		        FROM scores
+		        WHERE created_at > ?)
+		     + (SELECT COALESCE(SUM(attempts), 0)
+		        FROM applications
+		        WHERE state = ?
+		          AND last_failed_at > ?)`,
+		since, stateDetailed, since).Scan(&callsToday); err != nil {
+		return 0, fmt.Errorf("score: count the calls of the last 24 h: %w", err)
 	}
-	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-madeToday)), nil
+	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-callsToday)), nil
 }
 
 // loadDetailedJobs returns at most limit listed jobs in state 'detailed'
@@ -350,8 +391,9 @@ func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) (checked
 }
 
 // checkAnswer decodes the scorer's answer (decodeJobScore), removes the
-// quotes that are not in the job text (keepFoundQuotes) and computes
-// overall. A decode error is an error for this job; a removed quote is not.
+// quotes that are not in the job text (keepFoundQuotes, keepFoundRedFlags)
+// and computes overall. A decode error is an error for this job; a removed
+// quote is not.
 func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (checkedAnswer, error) {
 	score, err := decodeJobScore(answer.Text)
 	if err != nil {
@@ -366,6 +408,9 @@ func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (chec
 		category.Evidence, removed = keepFoundQuotes(category.Evidence, jobText)
 		quotesRemoved += removed
 	}
+	var flagsRemoved int
+	score.RedFlags, flagsRemoved = keepFoundRedFlags(score.RedFlags, jobText)
+	quotesRemoved += flagsRemoved
 
 	return checkedAnswer{
 		Score:         score,
@@ -434,6 +479,21 @@ func keepFoundQuotes(quotes []string, jobText string) (kept []string, removed in
 			continue
 		}
 		kept = append(kept, quote)
+	}
+	return kept, removed
+}
+
+// keepFoundRedFlags keeps the red flags whose quote stands in jobText, by
+// the rule of keepFoundQuotes, and counts the others. A red flag stands on
+// its one quote, so an invented quote drops the whole flag.
+func keepFoundRedFlags(flags []RedFlag, jobText string) (kept []RedFlag, removed int) {
+	kept = make([]RedFlag, 0, len(flags)) // "[]" in JSON, not "null", when none is kept
+	for _, flag := range flags {
+		if _, invented := keepFoundQuotes([]string{flag.Evidence}, jobText); invented > 0 {
+			removed++
+			continue
+		}
+		kept = append(kept, flag)
 	}
 	return kept, removed
 }
@@ -522,15 +582,16 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 }
 
 // saveScoreFailure records one failed call, or an answer that failed a
-// check, on the job's row: attempts + 1, error saved. The job stays
+// check, on the job's row: attempts + 1, error saved, last_failed_at =
+// failedAt (the cap per day counts it, see allowedCalls). The job stays
 // 'detailed' and state_changed_at stays: nothing about its state changed.
 // At maxScoreAttempts the job is no longer loaded: it is stuck.
-func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error) error {
+func saveScoreFailure(ctx context.Context, db *sql.DB, jobID int64, jobErr error, failedAt string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications
-		SET attempts = attempts + 1, error = ?
+		SET attempts = attempts + 1, error = ?, last_failed_at = ?
 		WHERE job_id = ? AND state = ?`,
-		jobErr.Error(), jobID, stateDetailed)
+		jobErr.Error(), failedAt, jobID, stateDetailed)
 	if err != nil {
 		return fmt.Errorf("score: save failure of job %d: %w", jobID, err)
 	}

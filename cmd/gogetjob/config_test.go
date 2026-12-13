@@ -370,6 +370,8 @@ func TestLoadScoreConfig(t *testing.T) {
 		{name: "a negative weight, though the sum is 1",
 			content: "score:\n  weights:\n    tech_fit: 1.2\n    role_fit: -0.2\n", wantErr: "score.weights"},
 		{name: "unknown key in weights (typo)", content: "score:\n  weights:\n    tech: 1\n", wantErr: "field tech not found"},
+		{name: "a weight that is not a number (NaN)",
+			content: "score:\n  weights:\n    tech_fit: .nan\n    role_fit: 0.25\n    seniority_fit: 0.20\n    location_fit: 0.15\n", wantErr: "score.weights"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -397,8 +399,7 @@ func TestLoadScoreConfig(t *testing.T) {
 	}
 }
 
-// The config.yaml checked into the repo must always load, and its defaults
-// must pass the weights check.
+// The config.yaml checked into the repo must always load.
 func TestLoadScoreConfig_RepoFile(t *testing.T) {
 	if _, err := loadScoreConfig("../../config.yaml"); err != nil {
 		t.Fatalf("repo config.yaml: %v", err)

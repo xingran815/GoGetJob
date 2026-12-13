@@ -1,11 +1,13 @@
 package main
 
-// Failing test for issue #28, part A: one poll run without a scorer.
+// Tests for issue #28, part A: the scoring stage in one poll run.
 //
-// Until part B there is no scorer. Rule this test checks:
+// Until #39 there is no scorer. Rules these tests check:
 //   - runPoll calls the scoring stage after the detail stage. Without a
 //     scorer the stage logs one line and does nothing: runPoll returns no
 //     error, the job stays 'detailed', no scores row is written.
+//   - A systemic error of the scorer (e.g. a wrong API key) makes runPoll
+//     return an error, so cron sees the run fail.
 //
 // The stage itself is tested in internal/match/score_test.go. You connect
 // this test in callRunPollWithoutScorer below; until then it fails with
@@ -16,8 +18,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
@@ -69,4 +74,34 @@ func TestRunPoll_WithoutScorerLogsOneLineAndEndsWithoutError(t *testing.T) {
 			t.Errorf("%d log lines with %q, want 1 (the stage says that there is no scorer)\nlog:\n%s", n, stagePrefix, out)
 		}
 	})
+}
+
+// systemicScorer fails every call with a systemic error, like a wrong API key.
+type systemicScorer struct{}
+
+func (systemicScorer) Score(context.Context, match.JobToScore) (match.ScoreAnswer, error) {
+	return match.ScoreAnswer{}, fmt.Errorf("%w: test: the API key is wrong (made up)", match.ErrScoreSystemic)
+}
+
+// The job becomes 'detailed' in the same run, so the scorer is called only
+// if scoring comes after the detail stage.
+func TestRunPoll_SystemicScoringErrorFailsThePoll(t *testing.T) {
+	db := newTestDB(t)
+	exampleCo := addCompany(t, db, "exampleco")
+	fake := newFakeSource()
+	fake.setJobs("exampleco", keptJob)
+	captureLog(t)
+	scoreCfg := match.ScoreConfig{
+		Scorer: systemicScorer{}, MaxPerRun: 1, MaxPerDay: 1,
+		RequestTimeout: time.Second, Workers: 1, Weights: match.DefaultScoreWeights,
+	}
+
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake), scoreCfg)
+
+	if !errors.Is(err, match.ErrScoreSystemic) {
+		t.Errorf("runPoll: err = %v, want one that wraps match.ErrScoreSystemic", err)
+	}
+	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateDetailed {
+		t.Errorf("state = %q, want %q: a systemic error changes no row", row.State, stateDetailed)
+	}
 }

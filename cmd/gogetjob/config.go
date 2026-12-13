@@ -361,7 +361,9 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 			return cfg, fmt.Errorf("config %s: score.weights: must not be negative, got tech_fit %g, role_fit %g, seniority_fit %g, location_fit %g",
 				path, w.TechFit, w.RoleFit, w.SeniorityFit, w.LocationFit)
 		}
-		if sum := w.TechFit + w.RoleFit + w.SeniorityFit + w.LocationFit; math.Abs(sum-1) > scoreWeightsTolerance {
+		// IsNaN: ".nan" in YAML is a float64 that every comparison calls false,
+		// so it would pass the checks above and below.
+		if sum := w.TechFit + w.RoleFit + w.SeniorityFit + w.LocationFit; math.IsNaN(sum) || math.Abs(sum-1) > scoreWeightsTolerance {
 			return cfg, fmt.Errorf("config %s: score.weights: must add up to 1, got %g (tech_fit %g + role_fit %g + seniority_fit %g + location_fit %g)",
 				path, sum, w.TechFit, w.RoleFit, w.SeniorityFit, w.LocationFit)
 		}

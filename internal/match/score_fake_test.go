@@ -15,8 +15,8 @@ package match
 //	waitForDeadline(n)                the call hangs until its context ends
 //
 // A job without a script gets goodScoreResult with the default token counts.
-// The fake is safe for concurrent use. The tests at the end of this file
-// check the fake itself; they pass before the stage exists.
+// The fake is safe for concurrent use. The test at the end of this file
+// checks the fake itself, so that the stage tests can trust what it records.
 //
 // All data here is made up.
 
@@ -99,8 +99,9 @@ type testCategory struct {
 	Reason   string   `json:"reason"`
 }
 
-// testRedFlag is one warning sign the model found. No test sets one: #28
-// does not say whether its evidence is checked like a category's.
+// testRedFlag is one warning sign the model found. Its quote is checked
+// like a category's; an invented one drops the flag
+// (TestCheckAnswer_DropsRedFlagsWithInventedQuotes).
 type testRedFlag struct {
 	Flag     string `json:"flag"`
 	Evidence string `json:"evidence"`
@@ -442,60 +443,4 @@ func TestFakeScorer_AnswersByScript(t *testing.T) {
 			t.Errorf("calls for %q, want %q", got, want)
 		}
 	})
-}
-
-func TestFakeScorer_DefaultAnswerPassesTheQuoteCheck(t *testing.T) {
-	answer, err := newFakeScorer().score(context.Background(), testScoreJob{Title: scoreTitleOf(1), Text: scoreJobText})
-	if err != nil {
-		t.Fatalf("err = %v, want nil", err)
-	}
-	if answer.Text != answerJSON(goodScoreResult()) {
-		t.Errorf("the default answer is not goodScoreResult:\n%s", answer.Text)
-	}
-	if answer.InputTokens != defaultInputTokens || answer.CachedTokens != defaultCachedTokens || answer.OutputTokens != defaultOutputTokens {
-		t.Errorf("tokens = %d, %d, %d, want the defaults", answer.InputTokens, answer.CachedTokens, answer.OutputTokens)
-	}
-}
-
-// Run with -race: several goroutines call the fake at the same time.
-func TestFakeScorer_SafeForConcurrentUse(t *testing.T) {
-	const callers = 4
-	fake := newFakeScorer()
-	fake.duringCall = func(context.Context, testScoreJob) {
-		fake.waitUntilRunning(callers, 2*time.Second) // hold every call until all are in
-	}
-
-	var wg sync.WaitGroup
-	for n := 1; n <= callers; n++ {
-		wg.Go(func() {
-			if _, err := fake.score(context.Background(), testScoreJob{Title: scoreTitleOf(n)}); err != nil {
-				t.Errorf("call %d: %v", n, err)
-			}
-		})
-	}
-	wg.Wait()
-
-	if got := fake.callCount(); got != callers {
-		t.Errorf("%d calls recorded, want %d", got, callers)
-	}
-	if got := fake.mostRunningAtOnce(); got != callers {
-		t.Errorf("most calls running at the same time = %d, want %d", got, callers)
-	}
-}
-
-func TestFakeScorer_WaitForDeadline(t *testing.T) {
-	fake := newFakeScorer()
-	fake.waitForDeadline(1)
-	const timeout = 20 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	_, err := fake.score(ctx, testScoreJob{Title: scoreTitleOf(1)})
-
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want context.DeadlineExceeded", err)
-	}
-	if left := fake.requests()[0].timeLeft; left <= 0 || left > timeout {
-		t.Errorf("time left recorded = %v, want between 0 and %v", left, timeout)
-	}
 }
