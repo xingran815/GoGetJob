@@ -151,7 +151,9 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // to scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
 // and at most cfg.MaxPerDay scores rows in 24 hours (allowedCalls). A job
 // with maxScoreAttempts failed calls gets no call: it is stuck. See
-// scoreJobs for what each answer does.
+// scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
+// stops the run: no call starts after it, and RunScore returns it, so the
+// poll ends with an error you can see.
 //
 // scorer nil means there is no scorer yet (part B of #28): one log line,
 // nothing else, no error. now is the run's clock: it says which scores

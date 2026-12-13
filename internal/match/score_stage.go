@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -109,18 +110,28 @@ type checkedAnswer struct {
 // scoreJobs sends the jobs to the scorer one at a time, in the order given.
 // For one job, the first line that fits wins:
 //
+//	a systemic error (ErrScoreSystemic)  → row unchanged, the run stops
 //	the run was cancelled during the call → row unchanged, the run stops
 //	the call failed, or the answer failed a check → stays 'detailed',
 //	                                        attempts + 1, error saved
 //	answer passes the checks → state 'scored', one new scores row
 //	answer passes, but the job is no longer 'detailed' → nothing saved
 //
-// A database error, or a cancelled run, stops the run and is returned.
+// "The run stops" means: no call starts after it, and the error is
+// returned, so the poll shows it. A database error stops the run too.
 func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) error {
 	for _, job := range jobs {
+		// Cancelled between two calls (cron kill, Ctrl-C): start no new one.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("score: stopped: %w", err)
+		}
 		checked, err := scoreOneJob(ctx, scorer, job, cfg)
 
+		// The special error first: errors.Is also sees it inside a wrapped error.
 		switch {
+		case errors.Is(err, ErrScoreSystemic):
+			// Every job would fail the same way: nothing is this job's fault.
+			return fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
 		case err != nil && ctx.Err() != nil:
 			// The run's own context ended, not just the call's deadline:
 			// not the job's fault, so no attempt is counted.
