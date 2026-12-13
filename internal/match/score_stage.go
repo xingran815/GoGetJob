@@ -137,6 +137,7 @@ type scoreOutcome struct {
 	job     detailedJob
 	checked checkedAnswer // the answer; only when err is nil
 	err     error         // the call failed, or the answer failed a check
+	cutOff  bool          // err came from the stop, not from the job
 }
 
 // scoreJobs scores the jobs with cfg.Workers workers. A worker only calls
@@ -146,11 +147,19 @@ type scoreOutcome struct {
 //	work: all jobs ──▶ worker 1 ──┐
 //	              ──▶ worker 2 ──┴──▶ outcomes ──▶ writer (saveOutcome, counts)
 //
-// With one worker the calls go in the order given. After an error that
-// stops the run, the writer saves nothing more but keeps reading, so no
-// worker waits forever to send. The counts are returned in every case:
-// the summary line shows what was done.
+// With one worker the calls go in the order given.
+//
+// The stop: a systemic error (pulled by the worker that sees it, at once),
+// a database error (pulled by the writer) or the end of ctx cancels
+// stopCtx. Then no call starts: the workers take the jobs left without
+// calling. A call still running is cut off, because its deadline is made
+// from stopCtx; that costs its job no attempt. The writer saves nothing
+// more but keeps reading, so no worker waits forever to send. The counts
+// are returned in every case: the summary line shows what was done.
 func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+	stopCtx, stop := context.WithCancel(ctx)
+	defer stop()
+
 	// Room for every job (at most the cap per run), so filling it never waits.
 	work := make(chan detailedJob, len(jobs))
 	for _, job := range jobs {
@@ -163,8 +172,15 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 	for range max(1, cfg.Workers) {
 		wg.Go(func() {
 			for job := range work {
-				checked, err := scoreOneJob(ctx, job, cfg)
-				outcomes <- scoreOutcome{job: job, checked: checked, err: err}
+				if stopCtx.Err() != nil {
+					continue // stopped: take the job, call nothing (return would leave jobs in work)
+				}
+				checked, err := scoreOneJob(stopCtx, job, cfg)
+				cutOff := err != nil && stopCtx.Err() != nil // asked before this worker's own stop below
+				if errors.Is(err, ErrScoreSystemic) {
+					stop() // at once: before any worker starts another call
+				}
+				outcomes <- scoreOutcome{job: job, checked: checked, err: err, cutOff: cutOff}
 			}
 		})
 	}
@@ -181,7 +197,13 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 		if stopErr != nil {
 			continue // the run stopped: read on, so every worker can finish
 		}
-		stopErr = saveOutcome(ctx, db, outcome, &counts, changedAt)
+		if stopErr = saveOutcome(ctx, db, outcome, &counts, changedAt); stopErr != nil {
+			stop() // e.g. a database error: no new call either
+		}
+	}
+	if stopErr == nil && ctx.Err() != nil {
+		// The run was cancelled (cron kill, Ctrl-C); its cut-off calls blamed no job.
+		stopErr = fmt.Errorf("score: stopped: %w", ctx.Err())
 	}
 	return counts, stopErr
 }
@@ -190,7 +212,7 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 // first line that fits wins:
 //
 //	a systemic error (ErrScoreSystemic)  → row unchanged, the run stops
-//	the run was cancelled during the call → row unchanged, the run stops
+//	the call was cut off by the stop      → row unchanged
 //	the call failed, or the answer failed a check → stays 'detailed',
 //	                                        attempts + 1, error saved
 //	answer passes the checks → state 'scored', one new scores row
@@ -207,10 +229,11 @@ func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *
 	case errors.Is(err, ErrScoreSystemic):
 		// Every job would fail the same way: nothing is this job's fault.
 		return fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
-	case err != nil && ctx.Err() != nil:
-		// The run's own context ended, not just the call's deadline:
-		// not the job's fault, so no attempt is counted.
-		return fmt.Errorf("score: stopped: %w", ctx.Err())
+	case outcome.cutOff:
+		// The run stopped during the call (another job's systemic error, or
+		// the run was cancelled), not just the call's own deadline: not this
+		// job's fault, so no attempt is counted.
+		return nil
 	case err != nil:
 		if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
 			return err
