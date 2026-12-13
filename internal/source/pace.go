@@ -66,7 +66,7 @@ func WithRequestPacer(ctx context.Context, pacer *RequestPacer) context.Context 
 }
 
 // requestPacerFrom returns the pacer in ctx, or nil when there is none (the
-// detail stage, `company add`, most tests): nil never pauses.
+// detail stage, most tests): nil never pauses.
 func requestPacerFrom(ctx context.Context) *RequestPacer {
 	pacer, _ := ctx.Value(requestPacerKey{}).(*RequestPacer)
 	return pacer

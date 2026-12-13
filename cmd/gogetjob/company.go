@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -27,8 +27,9 @@ const companyUsage = `usage:
 // companies (Phase 3). args are the words after "company". sources are the
 // ATS clients: `add` asks the company's client whether the slug is well
 // formed, before anything is stored. Then it reads the list of a JSON-LD
-// board once and prints what the list holds (describeList).
-func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string) error {
+// board once and prints what the list holds (describeList). What it prints
+// goes to out (main: os.Stdout).
+func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(companyUsage)
 	}
@@ -46,9 +47,9 @@ func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Sourc
 		if err != nil {
 			return err
 		}
-		fmt.Printf("added company %d: %s (%s/%s)\n", id, name, ats, slug)
-		if line := describeList(ctx, sources, ats, slug); line != "" {
-			fmt.Println(line)
+		fmt.Fprintf(out, "added company %d: %s (%s/%s)\n", id, name, ats, slug)
+		if line := describeList(ctx, sources, ats, slug, id); line != "" {
+			fmt.Fprintln(out, line)
 		}
 		return nil
 	case "list":
@@ -56,7 +57,7 @@ func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Sourc
 		if err != nil {
 			return err
 		}
-		printCompanies(companies)
+		printCompanies(out, companies)
 		return nil
 	default:
 		return fmt.Errorf("unknown company command %q\n%s", args[0], companyUsage)
@@ -77,34 +78,35 @@ func checkSlug(sources map[string]source.Source, ats, slug string) error {
 	return nil
 }
 
-// jobURLLister is the extra of an ATS client that can read the list of a
-// board's job page URLs without reading a job page (JSON-LD). It is
-// declared here, where it is used.
+// jobURLLister is an optional extra of a Source: a client that can read
+// the list of a board's job page URLs without reading a job page (JSON-LD).
+// It is declared here, where it is used.
 type jobURLLister interface {
 	ListJobURLs(ctx context.Context, slug string) ([]string, error)
 }
+
+var _ jobURLLister = (*source.JSONLD)(nil)
 
 // listCheckTimeout is how long describeList may take. A sitemap index
 // needs one request per child sitemap, a second apart.
 const listCheckTimeout = time.Minute
 
-// emptyListWarning is the line for a list without job URLs: the case a
-// poll cannot tell from a board without jobs (#31, point 7).
-const emptyListWarning = "warning: the list has 0 job URLs. If the company has open jobs, the slug is the wrong page: " +
-	"use the sitemap or the careers page whose ItemList names the job pages. " +
-	"As it is, the poll fails this board for a day and then takes it as a board without jobs."
+// useAListOfJobPages is the advice in every warning about a wrong list page.
+const useAListOfJobPages = "use the sitemap or the careers page whose ItemList names the job pages"
 
-// describeList reads the list of the board just added and returns the
-// line `company add` prints about it. The company stays stored whatever
-// the line says: a board may have no job today, and a site may be down
-// for a minute.
+// describeList reads the list of the board just added (company companyID)
+// and returns the line `company add` prints about it. The company stays
+// stored whatever the line says: a board may have no job today, and a site
+// may be down for a minute. The first line fits a good list; the other
+// three are warnings and end with howToCorrectSlug:
 //
 //	job URLs in the list: 37 (first: https://jobs.example.com/job/1)
+//	warning: the list cannot be read: jsonld https://...: list ...: status 404: ...
 //	warning: the list has 0 job URLs. ...
-//	warning: the list was not checked: jsonld https://...: list ...: status 404: ...
+//	warning: the list names only its own page, not job pages. ...
 //
 // An ATS whose client cannot list job URLs gets "" and no request.
-func describeList(ctx context.Context, sources map[string]source.Source, ats, slug string) string {
+func describeList(ctx context.Context, sources map[string]source.Source, ats, slug string, companyID int64) string {
 	lister, ok := sources[ats].(jobURLLister)
 	if !ok {
 		return ""
@@ -117,15 +119,41 @@ func describeList(ctx context.Context, sources map[string]source.Source, ats, sl
 	jobURLs, err := lister.ListJobURLs(ctx, slug)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("warning: the list was not checked: %v", err)
+		return fmt.Sprintf("warning: the list cannot be read: %v. Unless the site is only down for a moment, the slug is wrong, "+
+			"and every poll fails this board. %s", err, howToCorrectSlug(companyID))
 	case len(jobURLs) == 0:
-		return emptyListWarning
+		// The case a poll cannot tell from a board without jobs (#31, point 7).
+		return "warning: the list has 0 job URLs. If the company has open jobs, the slug is the wrong page: " + useAListOfJobPages + ". " +
+			"As it is, the poll fails this board for a day and then takes it as a board without jobs. " + howToCorrectSlug(companyID)
+	case namesOnlyItsOwnPage(slug, jobURLs):
+		return "warning: the list names only its own page, not job pages. The slug is the wrong page: " + useAListOfJobPages + ". " +
+			"As it is, every poll finds no job there and takes this as a board without jobs. " + howToCorrectSlug(companyID)
 	}
 	return fmt.Sprintf("job URLs in the list: %d (first: %s)", len(jobURLs), jobURLs[0])
 }
 
-func printCompanies(companies []store.Company) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+// namesOnlyItsOwnPage reports whether every job URL is the list page
+// itself (the slug without its "#filter"): a home page whose ItemList
+// lists only that home page.
+func namesOnlyItsOwnPage(slug string, jobURLs []string) bool {
+	listURL, _, _ := strings.Cut(slug, "#")
+	for _, jobURL := range jobURLs {
+		if strings.TrimSuffix(jobURL, "/") != strings.TrimSuffix(listURL, "/") {
+			return false
+		}
+	}
+	return true
+}
+
+// howToCorrectSlug says what to do after a warning: there is no `company
+// remove` yet, and adding the board again under the right slug would keep
+// the wrong one, failing on every poll.
+func howToCorrectSlug(companyID int64) string {
+	return fmt.Sprintf("To correct it, change ats_slug of company %d in the database; adding the board again makes a second one.", companyID)
+}
+
+func printCompanies(out io.Writer, companies []store.Company) {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tNAME\tATS\tSLUG\tACTIVE\tFAILS\tLAST SUCCESS")
 	for _, c := range companies {
 		lastSuccess := "-"

@@ -83,7 +83,7 @@ func main() {
 		// The clients check the slug here. Only `add` of a JSON-LD board
 		// sends requests: it reads the board's list once (describeList).
 		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
-		if err := runCompany(context.Background(), db, sources, flag.Args()[1:]); err != nil {
+		if err := runCompany(context.Background(), db, sources, flag.Args()[1:], os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "serve":

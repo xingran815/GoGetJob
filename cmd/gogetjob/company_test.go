@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -65,7 +70,7 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 			ctx := context.Background()
 			offline := &offlineClient{}
 
-			err := runCompany(ctx, db, initSources(offline.httpClient(), 0, nil, source.JSONLDConfig{}), []string{"add", tt.ats, tt.slug, "Acme"})
+			err := runCompany(ctx, db, initSources(offline.httpClient(), 0, nil, source.JSONLDConfig{}), []string{"add", tt.ats, tt.slug, "Acme"}, io.Discard)
 
 			if requests := offline.requests.Load(); requests != 0 {
 				t.Errorf("%d requests sent, want 0", requests)
@@ -118,7 +123,7 @@ func TestRunCompany_AddChecksTheJSONLDSlug(t *testing.T) {
 			ctx := context.Background()
 			offline := &offlineClient{}
 
-			err := runCompany(ctx, db, initSources(offline.httpClient(), 0, nil, source.JSONLDConfig{}), []string{"add", "jsonld", tt.slug, "Example", "Compute"})
+			err := runCompany(ctx, db, initSources(offline.httpClient(), 0, nil, source.JSONLDConfig{}), []string{"add", "jsonld", tt.slug, "Example", "Compute"}, io.Discard)
 
 			companies, listErr := store.ListCompanies(ctx, db)
 			if listErr != nil {
@@ -151,37 +156,42 @@ func TestRunCompany_AddChecksTheJSONLDSlug(t *testing.T) {
 }
 
 // After a JSON-LD board is stored, `company add` prints one line about its
-// list (describeList). A list without job URLs is the case to warn about:
-// a poll cannot tell a wrong list page from a board without jobs.
+// list (describeList), right under the "added company" line. A list without
+// job pages is the case to warn about: a poll cannot tell a wrong list page
+// from a board without jobs. Every warning names the company's id and says
+// how to correct the slug.
 func TestRunCompany_AddSaysWhatTheListOfAJSONLDBoardHolds(t *testing.T) {
 	tests := []struct {
 		name          string
-		jobPaths      []string // paths in the sitemap
+		listedPaths   []string // paths in the sitemap
 		listIsMissing bool     // the sitemap answers 404
 		wantLine      string   // a part of the line; %s is the site's URL
 		isWarning     bool
 	}{
 		// --- a list with job URLs: the count and the first URL ---
-		{name: "two job URLs", jobPaths: []string{"/job/7", "/job/3"},
+		{name: "two job URLs", listedPaths: []string{"/job/7", "/job/3"},
 			wantLine: "job URLs in the list: 2 (first: %s/job/7)"},
-		{name: "one job URL", jobPaths: []string{"/job/7"},
+		{name: "one job URL", listedPaths: []string{"/job/7"},
 			wantLine: "job URLs in the list: 1 (first: %s/job/7)"},
 		// --- nothing to poll: a warning that says what to do ---
-		{name: "list without job URLs", jobPaths: nil,
+		{name: "list without job URLs", listedPaths: nil,
 			wantLine: "the list has 0 job URLs", isWarning: true},
+		{name: "list that names only its own page", listedPaths: []string{"/sitemap.xml"},
+			wantLine: "the list names only its own page", isWarning: true},
 		{name: "list that answers 404", listIsMissing: true,
-			wantLine: "the list was not checked: jsonld %s/sitemap.xml: ", isWarning: true},
+			wantLine: "the list cannot be read: jsonld %s/sitemap.xml: ", isWarning: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			site := newSitemapSite(t, tt.listIsMissing, tt.jobPaths)
+			site := newSitemapSite(t, tt.listIsMissing, tt.listedPaths)
 			slug := site.URL + "/sitemap.xml"
 			sources := initSources(site.Client(), 0, nil, source.JSONLDConfig{})
 			db := newTestDB(t)
 			ctx := context.Background()
+			var printed bytes.Buffer
 
 			// The company is stored in every case.
-			if err := runCompany(ctx, db, sources, []string{"add", "jsonld", slug, "Example", "Compute"}); err != nil {
+			if err := runCompany(ctx, db, sources, []string{"add", "jsonld", slug, "Example", "Compute"}, &printed); err != nil {
 				t.Fatalf("company add: %v, want nil", err)
 			}
 			companies, err := store.ListCompanies(ctx, db)
@@ -192,8 +202,11 @@ func TestRunCompany_AddSaysWhatTheListOfAJSONLDBoardHolds(t *testing.T) {
 				t.Fatalf("%d companies stored, want 1", len(companies))
 			}
 
-			line := describeList(ctx, sources, "jsonld", slug)
-
+			lines := strings.Split(strings.TrimSuffix(printed.String(), "\n"), "\n")
+			if len(lines) != 2 || !strings.HasPrefix(lines[0], "added company ") {
+				t.Fatalf("printed %q, want the \"added company\" line and one line about the list", printed.String())
+			}
+			line := lines[1]
 			wantLine := tt.wantLine
 			if strings.Contains(wantLine, "%s") {
 				wantLine = fmt.Sprintf(wantLine, site.URL)
@@ -204,10 +217,105 @@ func TestRunCompany_AddSaysWhatTheListOfAJSONLDBoardHolds(t *testing.T) {
 			if isWarning := strings.HasPrefix(line, "warning: "); isWarning != tt.isWarning {
 				t.Errorf("line = %q, starts with \"warning: \" = %t, want %t", line, isWarning, tt.isWarning)
 			}
-			if strings.Contains(line, "\n") {
-				t.Errorf("line = %q, want one line", line)
+			wantHowToCorrect := fmt.Sprintf("change ats_slug of company %d in the database", companies[0].ID)
+			if hasHowToCorrect := strings.Contains(line, wantHowToCorrect); hasHowToCorrect != tt.isWarning {
+				t.Errorf("line = %q, contains %q = %t, want %t", line, wantHowToCorrect, hasHowToCorrect, tt.isWarning)
 			}
 		})
+	}
+}
+
+// A slug with a "#filter" and a trailing slash still count as the list's
+// own page.
+func TestNamesOnlyItsOwnPage(t *testing.T) {
+	tests := []struct {
+		name    string
+		slug    string
+		jobURLs []string
+		want    bool
+	}{
+		{"the home page lists itself", "https://www.example.com/", []string{"https://www.example.com/"}, true},
+		{"the same page without the last slash", "https://www.example.com/careers/", []string{"https://www.example.com/careers"}, true},
+		{"the slug's filter is not part of the page", "https://www.example.com/careers#/careers", []string{"https://www.example.com/careers"}, true},
+		{"a job page", "https://www.example.com/careers", []string{"https://www.example.com/careers/job/1"}, false},
+		{"its own page and a job page", "https://www.example.com/careers", []string{"https://www.example.com/careers", "https://www.example.com/careers/job/1"}, false},
+	}
+	for _, tt := range tests {
+		if got := namesOnlyItsOwnPage(tt.slug, tt.jobURLs); got != tt.want {
+			t.Errorf("%s: namesOnlyItsOwnPage(%q, %q) = %t, want %t", tt.name, tt.slug, tt.jobURLs, got, tt.want)
+		}
+	}
+}
+
+// The list check is as polite as a poll: two requests to one site (a
+// sitemap index, then its child sitemap) are a poll's request delay apart.
+// This test waits that delay once (1 s).
+func TestRunCompany_AddSpacesTheRequestsOfTheListCheck(t *testing.T) {
+	var mu sync.Mutex
+	var requestTimes []time.Time
+	var site *httptest.Server
+	site = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requestTimes = append(requestTimes, time.Now())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/xml")
+		switch r.URL.Path {
+		case "/sitemap.xml":
+			fmt.Fprintf(w, `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>%s/jobs.xml</loc></sitemap></sitemapindex>`, site.URL)
+		case "/jobs.xml":
+			fmt.Fprintf(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>%s/job/7</loc></url></urlset>`, site.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(site.Close)
+	sources := initSources(site.Client(), 0, nil, source.JSONLDConfig{})
+	var printed bytes.Buffer
+
+	if err := runCompany(context.Background(), newTestDB(t), sources, []string{"add", "jsonld", site.URL + "/sitemap.xml", "Example"}, &printed); err != nil {
+		t.Fatalf("company add: %v, want nil", err)
+	}
+
+	if !strings.Contains(printed.String(), "job URLs in the list: 1 ") {
+		t.Errorf("printed %q, want 1 job URL in the list", printed.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requestTimes) != 2 {
+		t.Fatalf("%d requests, want 2: the sitemap index and its child sitemap", len(requestTimes))
+	}
+	if gap := requestTimes[1].Sub(requestTimes[0]); gap < poller.DefaultRequestDelay {
+		t.Errorf("the two requests are %v apart, want at least %v", gap, poller.DefaultRequestDelay)
+	}
+}
+
+// deadlineRecorder is a fake ATS client that can list job URLs. It sends
+// no request: it only records how long the caller lets the list read take.
+type deadlineRecorder struct {
+	timeAllowed time.Duration // 0 = the ctx had no deadline
+}
+
+func (*deadlineRecorder) Name() string { return "jsonld" }
+
+func (*deadlineRecorder) Fetch(context.Context, string) ([]source.Job, error) { return nil, nil }
+
+func (recorder *deadlineRecorder) ListJobURLs(ctx context.Context, _ string) ([]string, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		recorder.timeAllowed = time.Until(deadline)
+	}
+	return []string{"https://jobs.example.com/job/1"}, nil // made up
+}
+
+// A list that never answers must not hold `company add` for ever: the
+// list read gets listCheckTimeout (1 minute) and no more.
+func TestDescribeList_GivesTheListReadOneMinute(t *testing.T) {
+	recorder := &deadlineRecorder{}
+	sources := map[string]source.Source{"jsonld": recorder}
+
+	describeList(context.Background(), sources, "jsonld", "https://jobs.example.com/sitemap.xml", 1) // made up
+
+	if recorder.timeAllowed <= listCheckTimeout-5*time.Second || recorder.timeAllowed > listCheckTimeout {
+		t.Errorf("the list read was allowed %v, want about %v", recorder.timeAllowed, listCheckTimeout)
 	}
 }
 
@@ -217,7 +325,7 @@ func TestDescribeList_OtherATSsGetNoLine(t *testing.T) {
 	sources := initSources(offline.httpClient(), 0, nil, source.JSONLDConfig{})
 
 	for _, ats := range []string{"greenhouse", "lever", "ashby", "personio", "smartrecruiters", "workday", "no-such-ats"} {
-		if line := describeList(context.Background(), sources, ats, "example-co"); line != "" { // made up
+		if line := describeList(context.Background(), sources, ats, "example-co", 1); line != "" { // made up
 			t.Errorf("%s: line = %q, want none", ats, line)
 		}
 	}
@@ -227,9 +335,9 @@ func TestDescribeList_OtherATSsGetNoLine(t *testing.T) {
 }
 
 // newSitemapSite starts a fake career site (https, on this machine) whose
-// /sitemap.xml lists jobPaths as full URLs, or answers 404 when
+// /sitemap.xml lists listedPaths as full URLs, or answers 404 when
 // listIsMissing. Every other path answers 404. The test stops it.
-func newSitemapSite(t *testing.T, listIsMissing bool, jobPaths []string) *httptest.Server {
+func newSitemapSite(t *testing.T, listIsMissing bool, listedPaths []string) *httptest.Server {
 	t.Helper()
 	var site *httptest.Server
 	site = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +348,7 @@ func newSitemapSite(t *testing.T, listIsMissing bool, jobPaths []string) *httpte
 		w.Header().Set("Content-Type", "application/xml")
 		fmt.Fprintln(w, `<?xml version="1.0" encoding="UTF-8"?>`)
 		fmt.Fprintln(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
-		for _, jobPath := range jobPaths {
+		for _, jobPath := range listedPaths {
 			fmt.Fprintf(w, "  <url><loc>%s%s</loc></url>\n", site.URL, jobPath)
 		}
 		fmt.Fprintln(w, `</urlset>`)

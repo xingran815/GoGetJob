@@ -3843,10 +3843,26 @@ func TestJSONLDListJobURLs(t *testing.T) {
 			for i, path := range tc.wantURLs {
 				want[i] = s.url(path)
 			}
-			if !slices.Equal(jobURLs, want) {
-				t.Errorf("job URLs = %q, want %q", jobURLs, want)
+			if jobURLs == nil || !slices.Equal(jobURLs, want) {
+				t.Errorf("job URLs = %#v, want %q (never nil without an error)", jobURLs, want)
 			}
 		})
+	}
+}
+
+// Like Fetch, ListJobURLs never follows the list to another host.
+func TestJSONLDListJobURLs_RedirectToAnotherHostIsRefused(t *testing.T) {
+	s, other := newJLSite(t), newJLSite(t)
+	s.handle("/sitemap.xml", jlRedirect(other.url("/sitemap.xml")))
+	other.handle("/sitemap.xml", jlXML(jlURLSet(other.url("/job/1"))))
+
+	jobURLs, err := newJL(s, 0, JSONLDConfig{}, &jlClock{t: jlStart}).ListJobURLs(context.Background(), s.url("/sitemap.xml"))
+
+	if err == nil || !strings.Contains(err.Error(), "leaves the board's host") || jobURLs != nil {
+		t.Errorf("job URLs = %q, err = %v, want nil and an error that says the redirect leaves the board's host", jobURLs, err)
+	}
+	if other.hits() != 0 {
+		t.Errorf("%d requests to the other host, want 0", other.hits())
 	}
 }
 
