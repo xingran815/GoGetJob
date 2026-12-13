@@ -97,8 +97,9 @@ git config core.hooksPath .githooks
 - Detail requests (#30): one at a time, a 250 ms pause between two (2 s when
   the request before went to the same company, #35), at most 500 per run;
   companies and ATSs take turns. A 429 stops only its host for
-  the run (`source.HostPerBoard`). A job with 3 failed requests gets 3 new
-  tries 24 h after its last failure.
+  the run (`source.HostPerBoard`); so do 5 failed requests in a row (#32).
+  No new request starts 10 min after the run's first (#32). A job with 3
+  failed requests gets 3 new tries 24 h after its last failure.
 - LLM: plain API calls (Anthropic Go SDK,
   `github.com/anthropics/anthropic-sdk-go`), no LangChain/LangGraph. Scoring =
   per-category scores with quoted JD evidence, structured JSON output,
