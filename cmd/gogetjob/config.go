@@ -35,6 +35,8 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  max_body_mb: 20
 //	detail:
 //	  max_per_run: 500
+//	  host_failures_in_a_row: 5
+//	  time_budget: 10m
 //	  request_timeout: 8s
 //	  request_delay: 250ms
 //	  same_company_delay: 2s
@@ -56,10 +58,12 @@ type fileConfig struct {
 		MaxBodyMB     int64     `yaml:"max_body_mb"`     // 1 MB = 1<<20 bytes
 	} `yaml:"poll"`
 	Detail struct {
-		MaxPerRun        *int   `yaml:"max_per_run"`        // a pointer: nil = key not set, 0 = no requests
-		RequestTimeout   string `yaml:"request_timeout"`    // a Go duration: "8s"
-		RequestDelay     string `yaml:"request_delay"`      // a Go duration: "250ms"; "0s" = no pause
-		SameCompanyDelay string `yaml:"same_company_delay"` // a Go duration: "2s"; "0s" = request_delay only
+		MaxPerRun          *int   `yaml:"max_per_run"`            // a pointer: nil = key not set, 0 = no requests
+		HostFailuresInARow *int   `yaml:"host_failures_in_a_row"` // a pointer: nil = key not set; 0 or less is an error
+		TimeBudget         string `yaml:"time_budget"`            // a Go duration: "10m"; 0s or less is an error
+		RequestTimeout     string `yaml:"request_timeout"`        // a Go duration: "8s"
+		RequestDelay       string `yaml:"request_delay"`          // a Go duration: "250ms"; "0s" = no pause
+		SameCompanyDelay   string `yaml:"same_company_delay"`     // a Go duration: "2s"; "0s" = request_delay only
 	} `yaml:"detail"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -146,6 +150,8 @@ func loadPollConfig(path string) (cfg poller.Config, maxBodyBytes int64, err err
 // path. A missing file or a missing key gives the default:
 //
 //	detail.max_per_run      match.DefaultDetailMaxPerRun
+//	detail.host_failures_in_a_row  match.DefaultDetailHostFailuresInARow
+//	detail.time_budget             match.DefaultDetailTimeBudget
 //	detail.request_timeout  poll.fetch_timeout, or poller.DefaultFetchTimeout
 //	                        when that is not set either
 //	detail.request_delay       match.DefaultDetailRequestDelay
@@ -164,6 +170,27 @@ func loadDetailConfig(path string) (cfg match.DetailConfig, err error) {
 	}
 	if cfg.MaxPerRun < 0 {
 		return cfg, fmt.Errorf("config %s: detail.max_per_run: must not be negative, got %d", path, cfg.MaxPerRun)
+	}
+
+	// Issue #32: the stop per host and the time budget cannot be turned off.
+	cfg.HostFailuresInARow = match.DefaultDetailHostFailuresInARow
+	if fc.Detail.HostFailuresInARow != nil {
+		cfg.HostFailuresInARow = *fc.Detail.HostFailuresInARow
+	}
+	if cfg.HostFailuresInARow <= 0 {
+		return cfg, fmt.Errorf("config %s: detail.host_failures_in_a_row: must be greater than 0, got %d", path, cfg.HostFailuresInARow)
+	}
+
+	cfg.TimeBudget = match.DefaultDetailTimeBudget
+	if fc.Detail.TimeBudget != "" {
+		d, err := time.ParseDuration(fc.Detail.TimeBudget)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: detail.time_budget: %w", path, err)
+		}
+		if d <= 0 {
+			return cfg, fmt.Errorf("config %s: detail.time_budget: must be greater than 0, got %s", path, d)
+		}
+		cfg.TimeBudget = d
 	}
 
 	// One detail request is one HTTP call, like one company's fetch, so it

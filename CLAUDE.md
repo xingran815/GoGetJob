@@ -15,7 +15,7 @@ git-ignored file `CLAUDE.local.md`, imported here:
   Core = `Source` interface + Greenhouse client, poller + worker pool,
   dedup / delisting, application state machine, matching orchestration.
   For core code: explain, review, hint — **don't write it unless he asks**.
-- **Claude writes the rest**: Lever/Ashby clients (following his Greenhouse
+- **Claude writes the rest**: new ATS clients (following his Greenhouse
   pattern), SQL migrations, web templates, Telegram, prompt drafts, test
   scaffolding, CI. Useful pattern: Claude writes failing tests, he makes them
   pass. For core code, Claude writes the tests only, not the interface or
@@ -38,9 +38,11 @@ Public repo: `github.com/xingran815/GoGetJob`.
 3. **Merge** only when CI is green. `main` is protected: PR required, check
    "build and test" must pass, no force-push.
 
-- CI (`.github/workflows/ci.yml`): fresh `go build ./...` + `go test ./...`
-  on every PR and push to `main`. Grows one issue at a time (gofmt, vet,
-  staticcheck, `-race`).
+- CI (`.github/workflows/ci.yml`), one job "build and test" on every PR and
+  push to `main`: `go build ./...`, `gofmt -l`, `go vet`, `staticcheck`
+  (2026.2.2), `go test -race ./...` (includes the binary smoke test
+  `cmd/gogetjob/smoke_test.go`), and the Workday tests through the Python
+  worker.
 - Deploy to the VM after merge, from `main` (`docs/deploy.md`).
 - **No personal data** (anything from `CLAUDE.local.md`) in issues, PRs,
   commits or committed files.
@@ -53,9 +55,11 @@ gofmt -l .                       # layout: lists files that need gofmt -w
 go vet ./...                     # likely bugs
 staticcheck ./...                # bugs + style; all checks via staticcheck.conf
 go test ./...                    # all tests
+go test -race ./...              # all tests with the race detector, as CI runs them
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
-go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday
+go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
+                                                        # jsonld slug: the https list URL, a sitemap or a careers page
 go run ./cmd/gogetjob company list
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
@@ -64,10 +68,12 @@ Requires Go ≥ 1.26 (set by `modernc.org/sqlite`).
 
 Pre-commit hook (`.githooks/pre-commit`): runs `gofmt -l`, `go vet` and
 `staticcheck` before every commit that touches Go files and cancels the
-commit if one fails. One-time setup per clone:
+commit if one fails. It needs staticcheck 2026.2.2, the version CI uses
+(the version is set in the hook, `ci.yml` and `REVIEW.md`). One-time setup
+per clone:
 
 ```bash
-go install honnef.co/go/tools/cmd/staticcheck@latest
+go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 git config core.hooksPath .githooks
 ```
 
@@ -86,7 +92,9 @@ git config core.hooksPath .githooks
   busy_timeout** so poll and serve can share the file.
 - Company list is managed **in the web UI** and lives in the DB. All personal
   data (`data/`, `profile/`, `*.db`, `.env`) is git-ignored.
-- Job sources: ATS public APIs (Greenhouse, Lever, Ashby), not LinkedIn scraping.
+- Job sources: public ATS APIs (Greenhouse, Lever, Ashby, Personio,
+  SmartRecruiters, Workday) and career sites with schema.org JobPosting
+  JSON-LD; not LinkedIn scraping.
 - Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
   A failed fetch never delists anything. So `Source.Fetch` must return
   `(nil, err)` on any failure and `(empty, nil)` for an empty board.
@@ -97,8 +105,9 @@ git config core.hooksPath .githooks
 - Detail requests (#30): one at a time, a 250 ms pause between two (2 s when
   the request before went to the same company, #35), at most 500 per run;
   companies and ATSs take turns. A 429 stops only its host for
-  the run (`source.HostPerBoard`). A job with 3 failed requests gets 3 new
-  tries 24 h after its last failure.
+  the run (`source.HostPerBoard`); so do 5 failed requests in a row (#32).
+  No new request starts 10 min after the run's first (#32). A job with 3
+  failed requests gets 3 new tries 24 h after its last failure.
 - LLM: plain API calls (Anthropic Go SDK,
   `github.com/anthropics/anthropic-sdk-go`), no LangChain/LangGraph. Scoring =
   per-category scores with quoted JD evidence, structured JSON output,
@@ -109,19 +118,22 @@ git config core.hooksPath .githooks
 
 ```
 cmd/gogetjob/             entry point, subcommands
-internal/source/          Source interface + Job, sentinel errors, one client per ATS
+internal/source/          Source interface + Job, sentinel errors, one client per ATS,
+                          Workday's Python worker (workday_worker.py)
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded), companies
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
-internal/match/           (Phase 2) pre-filter + LLM scoring
-docs/                     design.md, phase2-plan.html, deploy.md, todo.md
+internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
+internal/util/            small helpers that import nothing from this module
+docs/                     design.md, phase2-plan.html, deploy.md, todo.md, queries/
+requirements.txt          Python packages of the Workday worker (curl_cffi)
 ```
 
 Tests live next to the code (Go convention); fixtures in `testdata/`.
 
 ## Status
 
-- Phase 0 (design) and Phase 1 (fetcher: Greenhouse, Ashby, Lever, poller,
-  VM cron) — **done**.
+- Phase 0 (design) and Phase 1 (fetcher: ATS clients, poller, VM cron) —
+  **done**.
 - **Phase 2 Matching — in progress**: plan in `docs/phase2-plan.html`, work
   in the `phase-2` GitHub issues.
 - Later: Phase 3 alerts + web UI · 4 tailored CV/cover letter · 5 apply

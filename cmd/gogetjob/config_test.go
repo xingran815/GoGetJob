@@ -145,6 +145,55 @@ func TestLoadDetailConfig_CapAndDelay(t *testing.T) {
 	}
 }
 
+// Issue #32: by default 5 failures in a row stop a host, and the time
+// budget is 10 min. The config file overrides both; 0 or less is an error.
+func TestLoadDetailConfig_HostFailuresAndTimeBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string // "" = no config file
+
+		wantHostFailures int
+		wantTimeBudget   time.Duration
+		wantErr          string // "" means no error
+	}{
+		{name: "missing file: 5 failures in a row, 10 min", wantHostFailures: 5, wantTimeBudget: 10 * time.Minute},
+		{name: "the file's values win", content: "detail:\n  host_failures_in_a_row: 3\n  time_budget: 5m\n",
+			wantHostFailures: 3, wantTimeBudget: 5 * time.Minute},
+
+		// --- 0 or less is a config error ---
+		{name: "host failures 0", content: "detail:\n  host_failures_in_a_row: 0\n", wantErr: "detail.host_failures_in_a_row"},
+		{name: "negative host failures", content: "detail:\n  host_failures_in_a_row: -1\n", wantErr: "detail.host_failures_in_a_row"},
+		{name: "time budget 0s", content: "detail:\n  time_budget: 0s\n", wantErr: "detail.time_budget"},
+		{name: "negative time budget", content: "detail:\n  time_budget: -1m\n", wantErr: "detail.time_budget"},
+		{name: "time budget without a unit", content: "detail:\n  time_budget: 10\n", wantErr: "detail.time_budget"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if tt.content != "" {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadDetailConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadDetailConfig: %v", err)
+			}
+			if cfg.HostFailuresInARow != tt.wantHostFailures || cfg.TimeBudget != tt.wantTimeBudget {
+				t.Errorf("HostFailuresInARow = %d, TimeBudget = %v; want %d, %v",
+					cfg.HostFailuresInARow, cfg.TimeBudget, tt.wantHostFailures, tt.wantTimeBudget)
+			}
+		})
+	}
+}
+
 func TestLoadDetailConfig(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -13,7 +13,8 @@ package match
 //   D. A 429 stops the host of that request for the rest of the run: one
 //      Workday company (each tenant has its own host), or every
 //      SmartRecruiters company (one host). The 429 job's row stays as it
-//      is, and it is in no counter.
+//      is, and it is in no counter. (Issue #32 also stops a host after 5
+//      failures in a row: detail_stop_test.go.)
 //   E. A stuck job (3 failed attempts) waits 24 hours after its last
 //      failure (applications.last_failed_at), then gets 3 new tries. A job
 //      stuck before migration 007 (no last_failed_at) is tried at once.
