@@ -9,7 +9,7 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
 ~/gogetjob/
   bin/gogetjob        the binary (bin/gogetjob.prev = the one before)
   config.yaml         settings
-  .env                API key (private, chmod 600, not in git)
+  .env                API key, Telegram token and chat ID (private, chmod 600, not in git)
   profile/prefilter.yaml   pre-filter word lists (private, not in git)
   profile/score-profile.md the profile jobs are scored against (private)
   data/gogetjob.db    SQLite DB (WAL)
@@ -87,7 +87,7 @@ scp .env <vm>:gogetjob/.env
 ssh <vm> 'chmod 600 gogetjob/.env gogetjob/profile/score-profile.md'
 ```
 
-`.env` holds one line, `ANTHROPIC_API_KEY=...` (see `.env.example`). Cron
+`.env` holds `ANTHROPIC_API_KEY=...` (see `.env.example`). Cron
 reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
 
 ```sh
@@ -105,3 +105,62 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
   score.
 - `score.model` and `score.effort` in `config.yaml` are optional; left
   out, the defaults in `internal/match/score.go` apply.
+
+## Telegram alerts (#43)
+
+Alerts go to the owner's phone through a Telegram bot. The sender reads two
+environment variables, never `config.yaml`: `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_CHAT_ID`. The owner does these steps once; Claude never handles
+the token.
+
+1. **Create the bot.** In Telegram, open `@BotFather`, send `/newbot`, give
+   a name and a username that ends in `bot`. BotFather answers with the
+   token (`123456789:AA...`). It is the bot's password: put it only in
+   `.env`.
+2. **Start a chat with the bot.** Open the new bot and press Start (or
+   send it any message). A bot cannot write to someone who has not written
+   to it first.
+3. **Find the chat ID.** Add the token line to `.env` first, then read the
+   bot's updates. The parentheses run it in a subshell: the token stays out
+   of the shell history and is gone from the terminal afterwards.
+
+   ```bash
+   ( set -a; . ./.env; set +a; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" )
+   ```
+
+   The answer has `"chat":{"id":123456789,...}`: that number is the chat
+   ID. An empty `"result":[]` means step 2 is missing, or was more than
+   24 hours ago (Telegram keeps updates for 24 hours): send the bot a new
+   message and run it again.
+4. **Set the variables.** `.env` on the VM (`chmod 600`) gets two more
+   lines; `poll.sh` already loads `.env` (see the scoring section above):
+
+   ```sh
+   TELEGRAM_BOT_TOKEN=123456789:AA...
+   TELEGRAM_CHAT_ID=123456789
+   ```
+
+   Edit it on the VM, or in the Mac's `.env` and `scp` it as above.
+5. **Check.** From the Mac, one made-up alert to the real chat:
+
+   ```bash
+   ( set -a; . ./.env; set +a; TELEGRAM_LIVE=1 go test ./internal/telegram -run TestSend_Live -count=1 -v )
+   ```
+
+   On the VM, the first good job sends the first real alert; a wrong value
+   shows up in `logs/poll.log` as below.
+
+- Neither variable set: no bot yet, no alerts.
+- Only one set: `poll` stops at the start, before fetching anything, with
+  an error that names the missing one.
+- Every failure that is not one alert's fault stops the alerts of that
+  poll and counts no try; the next poll tries again. The token is never in
+  a log line.
+  - bad token (401) or malformed token (404): check `TELEGRAM_BOT_TOKEN`
+  - "chat not found", or any other 400 about the chat (e.g. the group became
+    a supergroup): check `TELEGRAM_CHAT_ID`
+  - bot blocked (403): unblock the bot in Telegram
+  - rate limit (429): nothing to do; the error says how long to wait, when Telegram says
+  - network or Telegram down (timeout, 5xx): nothing to do
+- Telegram rejects one alert's text (400 "message is too long" or an empty
+  text): only that job fails; the next polls try it again, 3 tries in all.
