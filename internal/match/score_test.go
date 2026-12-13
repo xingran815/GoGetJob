@@ -1519,8 +1519,9 @@ func TestSendMessage_RecordedAnswerBecomesScoresAndTokens(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 15. Part B, bad answers: a refusal, a cut-off answer, a score outside 0–10
-//     or text that is not JSON is an error for this job, never a systemic one
+// 15. Part B, bad answers: a refusal, a cut-off answer, a score outside 0–10,
+//     a missing score or text that is not JSON is an error for this job,
+//     never a systemic one
 // ---------------------------------------------------------------------------
 
 func TestParseJobScore_BadAnswerIsAnErrorForThisJob(t *testing.T) {
@@ -1537,6 +1538,11 @@ func TestParseJobScore_BadAnswerIsAnErrorForThisJob(t *testing.T) {
 		{name: "location_fit score -1", wantErr: true,
 			body: fakeAnswerBody(t, "end_turn", textBlock(answerTextWith(t, func(s *JobScore) { s.Categories.LocationFit.Score = -1 })))},
 		{name: "text that is not JSON", body: fakeAnswerBody(t, "end_turn", textBlock("Score: 8 out of 10")), wantErr: true},
+		{name: "an empty object: no score at all", body: fakeAnswerBody(t, "end_turn", textBlock("{}")), wantErr: true},
+		{name: "role_fit without a score", wantErr: true,
+			body: fakeAnswerBody(t, "end_turn", textBlock(changedAnswerJSON(t, func(answer map[string]any) {
+				delete(categoriesOf(answer)["role_fit"].(map[string]any), "score")
+			})))},
 		{name: "no text block", body: fakeAnswerBody(t, "end_turn"), wantErr: true},
 		{name: "unknown stop reason", body: fakeAnswerBody(t, "pause_turn", textBlock(answerTextWith(t, func(*JobScore) {}))), wantErr: true},
 
@@ -1739,6 +1745,48 @@ func TestSendMessage_RequestCachesPromptAndAsksForSchema(t *testing.T) {
 	}
 	if !reflect.DeepEqual(request.OutputConfig.Format.Schema, wantSchema) {
 		t.Errorf("format.schema =\n  %v\nwant scoreSchema\n  %v", request.OutputConfig.Format.Schema, wantSchema)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 19. Part A, step 3: a quote is kept only if its words stand in the job
+//     text; white space does not count, letters and case do
+// ---------------------------------------------------------------------------
+
+func TestKeepFoundQuotes(t *testing.T) {
+	tests := []struct {
+		name        string
+		quotes      []string
+		wantKept    []string
+		wantRemoved int
+	}{
+		// --- kept ---
+		{"a quote inside one line", []string{quoteTech}, []string{quoteTech}, 0},
+		{"a line break in the text where the quote has a space",
+			[]string{quoteAcrossLineBreak}, []string{quoteAcrossLineBreak}, 0},
+		{"extra spaces and a tab in the quote",
+			[]string{"large  GPU\tclusters "}, []string{"large  GPU\tclusters "}, 0},
+		{"a short quote is still a quote", []string{"5+ years"}, []string{"5+ years"}, 0},
+
+		// --- removed and counted ---
+		{"an invented quote", []string{quoteInvented}, []string{}, 1},
+		{"one honest, two invented", []string{quoteInvented, quoteRole, quoteInventedOther}, []string{quoteRole}, 2},
+		{"the same words in another case", []string{"LARGE GPU CLUSTERS"}, []string{}, 1},
+		{"an empty quote", []string{""}, []string{}, 1},
+		{"a quote of only white space", []string{" \n "}, []string{}, 1},
+
+		// --- nothing to check ---
+		{"no quotes", nil, []string{}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kept, removed := keepFoundQuotes(tt.quotes, scoreJobText)
+
+			// reflect.DeepEqual tells nil from an empty list: stored as "[]", never "null".
+			if !reflect.DeepEqual(kept, tt.wantKept) || removed != tt.wantRemoved {
+				t.Errorf("kept %#v, removed %d; want %#v, %d", kept, removed, tt.wantKept, tt.wantRemoved)
+			}
+		})
 	}
 }
 

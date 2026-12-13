@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	_ "embed" // for //go:embed below
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -214,7 +213,6 @@ func sortAPIError(err error) error {
 }
 
 func parseJobScore(message *anthropic.Message) (JobScore, error) {
-	var score JobScore
 	switch message.StopReason {
 	case anthropic.StopReasonMaxTokens:
 		return JobScore{}, fmt.Errorf("response was cut off at token limit")
@@ -223,25 +221,7 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 	case anthropic.StopReasonEndTurn:
 		for _, block := range message.Content {
 			if textBlock, ok := block.AsAny().(anthropic.TextBlock); ok {
-				if err := json.Unmarshal([]byte(textBlock.Text), &score); err != nil {
-					return JobScore{}, fmt.Errorf("extract LLM scoring results: %w", err)
-				}
-				// Validate the score values are within the expected range (0-10)
-				criteria := []struct {
-					name  string
-					score int
-				}{
-					{"tech_fit", score.Categories.TechFit.Score},
-					{"role_fit", score.Categories.RoleFit.Score},
-					{"seniority_fit", score.Categories.SeniorityFit.Score},
-					{"location_fit", score.Categories.LocationFit.Score},
-				}
-				for _, criterion := range criteria {
-					if criterion.score < 0 || criterion.score > 10 {
-						return JobScore{}, fmt.Errorf("%s score out of range: %d", criterion.name, criterion.score)
-					}
-				}
-				return score, nil
+				return decodeJobScore(textBlock.Text)
 			}
 		}
 		return JobScore{}, fmt.Errorf("no text block found in message content")
@@ -251,7 +231,7 @@ func parseJobScore(message *anthropic.Message) (JobScore, error) {
 }
 
 // criterionSchema is one category in scoreSchema (CriterionScore).
-// minimum/maximum are not supported here, so parseJobScore checks 0 to 10.
+// minimum/maximum are not supported here, so decodeJobScore checks 0 to 10.
 var criterionSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
