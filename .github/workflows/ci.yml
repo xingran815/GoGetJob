@@ -1,6 +1,14 @@
-# CI: a fresh build and the unit tests on every pull request and every
-# push to main. More checks get added step by step (gofmt, vet,
-# staticcheck, -race), each in its own issue.
+# CI on every pull request and every push to main. One job, so all of it
+# is the check "build and test" that main's branch protection requires:
+#
+#   build    go build ./...
+#   lint     gofmt -l, go vet, staticcheck (the pre-commit hook's checks)
+#   test     go test -race ./...; includes the smoke test of the built
+#            binary (cmd/gogetjob/smoke_test.go)
+#   worker   the Workday fixture tests again, through the Python worker
+#
+# The review bot (REVIEW.md) runs the same build, tests and lint, but
+# without -race and without the worker step.
 name: CI
 
 on:
@@ -34,13 +42,35 @@ jobs:
       - name: Build
         run: go build ./...
 
+      # gofmt only lists files; an empty list means all are formatted.
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "not formatted (fix: gofmt -w <file>):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      # The same version as .githooks/pre-commit and REVIEW.md's test_setup.
+      # Reads staticcheck.conf.
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          "$(go env GOPATH)/bin/staticcheck" ./...
+
+      # -race: the poller runs one worker pool per ATS at the same time.
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
 
       # The worker's own tests, and the Workday fixture tests again through
       # the Python worker. Only these: the whole Workday suite takes minutes
-      # (one Python per request). GOGETJOB_TEST_WORKDAY_PYTHON makes a
-      # missing curl_cffi fail here instead of skip.
+      # (one Python per request). No -race: it is slow through Python.
+      # GOGETJOB_TEST_WORKDAY_PYTHON makes a missing curl_cffi fail here
+      # instead of skip.
       - name: Test Workday fixtures through the Python worker
         run: >-
           GOGETJOB_TEST_WORKDAY_PYTHON=python3 go test -count=1 ./internal/source
