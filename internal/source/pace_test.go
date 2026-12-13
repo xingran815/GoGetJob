@@ -4,8 +4,7 @@ package source
 //   - The poller's pause between two boards counts as the pause before the
 //     next board's first request: that request does not wait again.
 //   - A cancelled ctx ends a pause at once.
-//   - Without a pacer in ctx (the detail stage, `company add`) no client
-//     pauses.
+//   - Without a pacer in ctx (the detail stage) no client pauses.
 //   - Every client waits before each request of a board: Workday and
 //     SmartRecruiters list pages, Lever's and Personio's second host,
 //     Personio's English feed, the SmartRecruiters careers check, JSON-LD's

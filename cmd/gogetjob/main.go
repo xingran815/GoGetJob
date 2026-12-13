@@ -80,9 +80,10 @@ func main() {
 			log.Fatal(err)
 		}
 	case "company":
-		// The clients only check the slug here; they send no request.
+		// The clients check the slug here. Only `add` of a JSON-LD board
+		// sends requests: it reads the board's list once (describeList).
 		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
-		if err := runCompany(context.Background(), db, sources, flag.Args()[1:]); err != nil {
+		if err := runCompany(context.Background(), db, sources, flag.Args()[1:], os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
@@ -124,7 +125,7 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 // location.keep words: the Workday client fetches only jobs in a country
 // named by one of them (empty = whole boards). jsonLDCfg holds the page
 // cache settings of the JSON-LD client; `company` passes the zero value,
-// because it only checks slugs.
+// because it reads no job page.
 func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKeep []string, jsonLDCfg source.JSONLDConfig) map[string]source.Source {
 	gh := source.NewGreenhouse(httpClient, maxBodyBytes)
 	ab := source.NewAshby(httpClient, maxBodyBytes)

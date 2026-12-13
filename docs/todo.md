@@ -184,6 +184,14 @@ Which companies need which client is in the private
      are then delisted). The same for a new board with an empty list,
      after a lost cache file, and for a `#filter` that matches nothing
      while jobs are stored.
+   - A wrong list page: `company add` reads the list once and warns
+     when it cannot be read, has 0 job URLs, or names only its own page
+     (#31, point 7). Not caught: a list whose URLs are other pages that
+     are not job pages (the sitemap of a whole website), and a list page
+     that redirects (`/` to `/de/`) and names only the page it lands on;
+     the line's `first:` URL is the only hint. Boards added before are
+     not checked (that is for `company check`). There is no `company
+     remove`: a wrong slug is corrected in the database (`ats_slug`).
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 6 polls = 3
@@ -199,7 +207,9 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
   slug. When the web UI does, refuse hosts that resolve to loopback,
   private, link-local or CGNAT addresses: a `net.Dialer.Control` check
   after DNS (it also catches a DNS answer that changes later). Add CSRF
-  protection to that form.
+  protection to that form. The check must cover the list read of
+  `company add` too (#31, point 7): it shows the count and the first URL
+  of whatever the slug's page answers.
 - **Job text is hostile**: the site writes it. Phase 3 shows it with
   `html/template` only (never `template.HTML`); Telegram alerts send plain
   text, or escape it for `parse_mode`; LLM prompts put it between
@@ -261,8 +271,11 @@ so a German title passes the title lists unseen.
 
 - **`company check`**: a new command that asks each added company's board
   whether its slug is correct (one request per company; "not found" = wrong
-  slug). `company add` stays as it is: it checks only the form of the slug
-  and sends no request.
+  slug). `company add` checks only the form of the slug and sends no
+  request, except for a JSON-LD board: it reads that board's list once
+  (1 request, plus 1 per child sitemap, 1 s apart, at most 1 minute) and
+  warns when the list cannot be read, has 0 job URLs or names only its
+  own page (#31, point 7).
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
   (404) tells which one it is not.
 - **Nightly DB backup** on the VM.

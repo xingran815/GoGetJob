@@ -3764,3 +3764,117 @@ func TestJSONLDFetch_PlaceholderIsEmpty(t *testing.T) {
 		})
 	}
 }
+
+// ---------------------------------------------------------------------------
+// The list alone, for `company add` (#31, point 7)
+// ---------------------------------------------------------------------------
+//
+// ListJobURLs reads the list and nothing else: no job page, no robots.txt,
+// no page cache. It returns the job page URLs Fetch would read.
+
+func TestJSONLDListJobURLs(t *testing.T) {
+	cases := []struct {
+		name     string
+		list     http.HandlerFunc
+		filter   string   // the slug's "#filter"; "" = none
+		wantURLs []string // paths on the fake site
+		wantErr  string   // a part of the error; "" = no error
+	}{
+		// --- a list with job URLs ---
+		{
+			name:     "sitemap: every listed URL, in list order",
+			list:     nil, // set below: it needs the site's URL
+			wantURLs: []string{"/job/2", "/job/1"},
+		},
+		// --- a list without job URLs is no error: the caller warns ---
+		{
+			name:     "empty sitemap: no URL and no error",
+			list:     jlXML(jlURLSet()),
+			wantURLs: []string{},
+		},
+		// --- a list that cannot be read is an error ---
+		{
+			name:    "the list answers 404",
+			list:    jlStatus(http.StatusNotFound),
+			wantErr: "status 404",
+		},
+		{
+			name:    "a filter that drops every listed URL",
+			list:    nil,
+			filter:  "/vacancy/",
+			wantErr: "filter matches 0 of 2 urls",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newJLSite(t)
+			if tc.list == nil {
+				tc.list = jlXML(jlURLSet(s.url("/job/2"), s.url("/job/1")))
+			}
+			s.handle("/sitemap.xml", tc.list)
+			slug := s.url("/sitemap.xml")
+			if tc.filter != "" {
+				slug += "#" + tc.filter
+			}
+
+			// No cache folder: the list alone must not need one.
+			jobURLs, err := newJL(s, 0, JSONLDConfig{}, &jlClock{t: jlStart}).ListJobURLs(context.Background(), slug)
+
+			jlWantRequests(t, s, "/sitemap.xml")
+			if got := s.robotsRequests(); got != 0 {
+				t.Errorf("%d requests for /robots.txt, want 0", got)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+				}
+				if !strings.HasPrefix(err.Error(), "jsonld "+slug+": ") {
+					t.Errorf("err = %q, want it to start with the source and the slug", err)
+				}
+				if jobURLs != nil {
+					t.Errorf("job URLs = %q with an error, want nil", jobURLs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			want := make([]string, len(tc.wantURLs))
+			for i, path := range tc.wantURLs {
+				want[i] = s.url(path)
+			}
+			if jobURLs == nil || !slices.Equal(jobURLs, want) {
+				t.Errorf("job URLs = %#v, want %q (never nil without an error)", jobURLs, want)
+			}
+		})
+	}
+}
+
+// Like Fetch, ListJobURLs never follows the list to another host.
+func TestJSONLDListJobURLs_RedirectToAnotherHostIsRefused(t *testing.T) {
+	s, other := newJLSite(t), newJLSite(t)
+	s.handle("/sitemap.xml", jlRedirect(other.url("/sitemap.xml")))
+	other.handle("/sitemap.xml", jlXML(jlURLSet(other.url("/job/1"))))
+
+	jobURLs, err := newJL(s, 0, JSONLDConfig{}, &jlClock{t: jlStart}).ListJobURLs(context.Background(), s.url("/sitemap.xml"))
+
+	if err == nil || !strings.Contains(err.Error(), "leaves the board's host") || jobURLs != nil {
+		t.Errorf("job URLs = %q, err = %v, want nil and an error that says the redirect leaves the board's host", jobURLs, err)
+	}
+	if other.hits() != 0 {
+		t.Errorf("%d requests to the other host, want 0", other.hits())
+	}
+}
+
+func TestJSONLDListJobURLs_SlugThatIsNoListURLSendsNoRequest(t *testing.T) {
+	s := newJLSite(t)
+
+	jobURLs, err := newJL(s, 0, JSONLDConfig{}, &jlClock{t: jlStart}).ListJobURLs(context.Background(), "http://jobs.example.com/sitemap.xml") // made up
+
+	if err == nil || jobURLs != nil {
+		t.Fatalf("job URLs = %q, err = %v, want nil and an error", jobURLs, err)
+	}
+	if s.hits() != 0 {
+		t.Errorf("%d requests, want 0", s.hits())
+	}
+}
