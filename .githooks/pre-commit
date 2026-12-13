@@ -4,7 +4,8 @@
 #
 #   1. layout       gofmt -l          files whose formatting differs
 #   2. likely bugs  go vet            suspicious code
-#   3. style + bugs staticcheck       all checks (see staticcheck.conf)
+#   3. style + bugs staticcheck       all checks (see staticcheck.conf),
+#                                     the same version as CI
 #
 # Enable once per clone:   git config core.hooksPath .githooks
 # Skip once (emergency):   git commit --no-verify
@@ -29,14 +30,28 @@ fi
 echo "pre-commit: go vet"
 go vet ./... || failed=1
 
+# Keep in step with .github/workflows/ci.yml and REVIEW.md's test_setup:
+# another version can find other things than CI does.
+staticcheck_version=2026.2.2
+install_staticcheck="go install honnef.co/go/tools/cmd/staticcheck@$staticcheck_version"
+
 echo "pre-commit: staticcheck"
 sc=$(command -v staticcheck || echo "$(go env GOPATH)/bin/staticcheck")
 if [ ! -x "$sc" ]; then
 	echo "  staticcheck not installed:"
-	echo "    go install honnef.co/go/tools/cmd/staticcheck@latest"
+	echo "    $install_staticcheck"
 	failed=1
 else
-	"$sc" ./... || failed=1
+	# "staticcheck 2026.2.2 (0.8.2)" -> 2026.2.2
+	installed=$("$sc" -version)
+	installed_version=$(echo "$installed" | awk '{print $2}')
+	if [ "$installed_version" != "$staticcheck_version" ]; then
+		echo "  installed: $installed; CI uses staticcheck $staticcheck_version:"
+		echo "    $install_staticcheck"
+		failed=1
+	else
+		"$sc" ./... || failed=1
+	fi
 fi
 
 if [ "$failed" -ne 0 ]; then
