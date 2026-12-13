@@ -6,10 +6,22 @@ package match
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
+
+// maxScoreAttempts is how many failed calls a job gets. After that the
+// stage leaves it 'detailed' and counts it as stuck, until its content
+// changes (the upsert then sets attempts back to 0).
+const maxScoreAttempts = 3
+
+// scoreDay is the window of the cap per day: it counts the scores rows
+// made in the last 24 hours, so no 24 hours ever hold more than the cap,
+// also across midnight.
+const scoreDay = 24 * time.Hour
 
 // A category score must be in this range. The schema cannot say so
 // (structured outputs ignore minimum and maximum), so decodeJobScore checks.
@@ -56,6 +68,17 @@ type ScoreAnswer struct {
 	OutputTokens  int64  // tokens the model wrote, thinking included → output_tokens
 }
 
+// ScoreConfig is what the scoring stage needs for one run (config.yaml:
+// score.*). The two caps guard the money: a bug that sends the same jobs
+// again and again still makes only so many calls.
+type ScoreConfig struct {
+	MaxPerRun      int           // most scoring calls in one run; 0 = none
+	MaxPerDay      int           // most scores rows made in scoreDay; failed calls do not count
+	RequestTimeout time.Duration // deadline of one call; must be > 0
+	Workers        int           // most calls running at the same time; the loop makes one at a time for now
+	Weights        ScoreWeights  // how much each category counts in overall
+}
+
 // ScoreWeights says how much each category counts in overall
 // (config.yaml: score.weights). When the four add up to 1, overall stays
 // in 0 to 10. Changing a weight needs no new call: overall is computed in Go.
@@ -64,6 +87,89 @@ type ScoreWeights struct {
 	RoleFit      float64 // weight of role_fit, e.g. 0.25
 	SeniorityFit float64 // weight of seniority_fit, e.g. 0.20
 	LocationFit  float64 // weight of location_fit, e.g. 0.15
+}
+
+// detailedJob is one job waiting in state 'detailed', with what the
+// scorer reads about it.
+type detailedJob struct {
+	ID       int64      // jobs.id
+	Attempts int        // failed calls so far; always < maxScoreAttempts
+	Input    JobToScore // what the scorer is given
+}
+
+// scoreJobs sends the jobs to the scorer one at a time, in the order given.
+func scoreJobs(ctx context.Context, scorer Scorer, jobs []detailedJob, cfg ScoreConfig) error {
+	for _, job := range jobs {
+		// Not saved yet: the next steps save the answer or the error.
+		_, _ = callScorer(ctx, scorer, job.Input, cfg.RequestTimeout)
+	}
+	return nil
+}
+
+// allowedCalls is how many scoring calls this run may make: the smaller of
+// the cap per run and what is left of the cap per day, never below 0.
+//
+//	140 rows in the last 24 h · caps 25 and 150 → min(25, 150 − 140) = 10
+//	140 rows · the cap per day lowered to 100   → min(25, −40) → 0
+//
+// Never below 0: SQLite reads a negative LIMIT as "no limit".
+func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) (int, error) {
+	// Both times are UTC RFC 3339 text, so they compare correctly as strings.
+	since := now.Add(-scoreDay).UTC().Format(time.RFC3339)
+	var madeToday int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM scores
+		WHERE created_at > ?`, since).Scan(&madeToday); err != nil {
+		return 0, fmt.Errorf("score: count the scores of the last 24 h: %w", err)
+	}
+	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-madeToday)), nil
+}
+
+// loadDetailedJobs returns at most limit listed jobs in state 'detailed'
+// that are not stuck, newest first (the job seen first comes last). A
+// delisted job is left alone: nobody can apply to it. A hidden job
+// (is_listed = 0) is loaded like any other.
+func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int) ([]detailedJob, error) {
+	// COALESCE: a NULL location, employment type or description is
+	// missing data, read as "".
+	rows, err := db.QueryContext(ctx, `
+		SELECT j.id, a.attempts, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
+		       j.is_listed = 0, COALESCE(j.description, '')
+		FROM applications a
+		JOIN jobs j      ON j.id = a.job_id
+		JOIN companies c ON c.id = j.company_id
+		WHERE a.state = ?
+		  AND j.delisted_at IS NULL
+		  AND a.attempts < ?
+		ORDER BY j.first_seen_at DESC, j.id DESC
+		LIMIT ?`, stateDetailed, maxScoreAttempts, limit)
+	if err != nil {
+		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
+	}
+	defer rows.Close()
+
+	var jobs []detailedJob
+	for rows.Next() {
+		var job detailedJob
+		if err := rows.Scan(&job.ID, &job.Attempts, &job.Input.Company, &job.Input.Title, &job.Input.Location,
+			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text); err != nil {
+			return nil, fmt.Errorf("score: load detailed jobs: scan: %w", err)
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
+	}
+	return jobs, nil
+}
+
+// callScorer makes one call with its own deadline. It is a function of its
+// own so that defer cancel() runs after each call, not at the end of the run.
+func callScorer(ctx context.Context, scorer Scorer, job JobToScore, timeout time.Duration) (ScoreAnswer, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return scorer.Score(callCtx, job)
 }
 
 // decodeJobScore turns the model's answer text into a JobScore. An answer

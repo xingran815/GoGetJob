@@ -145,3 +145,29 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 		len(jobs), counts.fetched, counts.dropped, counts.failed, counts.waiting, counts.stuck)
 	return err
 }
+
+// RunScore is the scoring stage: it sends listed jobs in state 'detailed'
+// to scorer, newest first, one call per job. At most cfg.MaxPerRun calls,
+// and at most cfg.MaxPerDay scores rows in 24 hours (allowedCalls). A job
+// with maxScoreAttempts failed calls gets no call: it is stuck.
+//
+// scorer nil means there is no scorer yet (part B of #28): one log line,
+// nothing else, no error. now is the run's clock: it says which scores
+// rows count for the cap per day.
+func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, now time.Time) error {
+	if scorer == nil {
+		log.Print("match: score skipped: no scorer configured")
+		return nil
+	}
+
+	allowed, err := allowedCalls(ctx, db, cfg, now)
+	if err != nil {
+		return err
+	}
+	// Load first, call after: the rows are closed before the first call.
+	jobs, err := loadDetailedJobs(ctx, db, allowed)
+	if err != nil {
+		return err
+	}
+	return scoreJobs(ctx, scorer, jobs, cfg)
+}

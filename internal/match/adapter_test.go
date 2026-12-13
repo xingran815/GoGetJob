@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"gogetjob/internal/source"
@@ -180,5 +181,47 @@ var errScoreStageNotConnected = errors.New("not implemented: connect callScoreSt
 //     RFC 3339).
 //   - Then call your stage and return its error.
 func callScoreStage(ctx context.Context, db *sql.DB, scorer *fakeScorer, cfg testScoreConfig, now time.Time) error {
-	return errScoreStageNotConnected
+	var stageScorer Scorer // stays nil when there is no fake: a plain nil
+	if scorer != nil {
+		stageScorer = fakeScorerAdapter{scorer}
+	}
+	stageCfg := ScoreConfig{
+		MaxPerRun:      cfg.MaxPerRun,
+		MaxPerDay:      cfg.MaxPerDay,
+		RequestTimeout: cfg.RequestTimeout,
+		Workers:        cfg.Workers,
+		Weights: ScoreWeights{
+			TechFit:      cfg.Weights.TechFit,
+			RoleFit:      cfg.Weights.RoleFit,
+			SeniorityFit: cfg.Weights.SeniorityFit,
+			LocationFit:  cfg.Weights.LocationFit,
+		},
+	}
+	return RunScore(ctx, db, stageScorer, stageCfg, now)
+}
+
+// fakeScorerAdapter makes the fake a Scorer.
+type fakeScorerAdapter struct {
+	fake *fakeScorer
+}
+
+// Score passes the job to the fake and turns its answer into a ScoreAnswer.
+// The answer text goes on as it is: the stage decodes it.
+func (a fakeScorerAdapter) Score(ctx context.Context, job JobToScore) (ScoreAnswer, error) {
+	// testScoreJob has the same fields as JobToScore, so Go converts it directly.
+	answer, err := a.fake.score(ctx, testScoreJob(job))
+	if errors.Is(err, errFakeSystemic) {
+		return ScoreAnswer{}, fmt.Errorf("%w: %w", ErrScoreSystemic, err)
+	}
+	if err != nil {
+		return ScoreAnswer{}, err
+	}
+	return ScoreAnswer{
+		Text:          answer.Text,
+		Model:         testScoreModel,
+		PromptVersion: testScorePromptVersion,
+		InputTokens:   int64(answer.InputTokens),
+		CachedTokens:  int64(answer.CachedTokens),
+		OutputTokens:  int64(answer.OutputTokens),
+	}, nil
 }
