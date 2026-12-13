@@ -159,12 +159,30 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // nothing else, no error. now is the run's clock: it says which scores
 // rows count for the cap per day, and it is written to state_changed_at
 // and scores.created_at (UTC RFC 3339). No transaction is open during a call.
+//
+// It logs one summary line, also after a stop:
+//
+//	match: score checked=N scored=N failed=N waiting=N stuck=N quotes_removed=N tokens in=N cached=N out=N
+//
+//	checked         listed jobs in state 'detailed': ready ones and stuck ones
+//	scored          answers that passed the checks; the job is now 'scored'
+//	failed          failed calls and answers that failed a check; attempts + 1
+//	waiting         ready jobs the caps kept out of this run
+//	stuck           no call: attempts reached maxScoreAttempts
+//	quotes_removed  quotes of the scored answers that are not in the job text
+//	tokens          in (cached ones included), cached, out: of the scored answers
+//
+// Jobs left over after a stop are in no counter: the returned error says why.
 func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, now time.Time) error {
 	if scorer == nil {
 		log.Print("match: score skipped: no scorer configured")
 		return nil
 	}
 
+	ready, stuck, err := countDetailedJobs(ctx, db)
+	if err != nil {
+		return err
+	}
 	allowed, err := allowedCalls(ctx, db, cfg, now)
 	if err != nil {
 		return err
@@ -174,5 +192,12 @@ func RunScore(ctx context.Context, db *sql.DB, scorer Scorer, cfg ScoreConfig, n
 	if err != nil {
 		return err
 	}
-	return scoreJobs(ctx, db, scorer, jobs, cfg, now.UTC().Format(time.RFC3339))
+
+	counts, err := scoreJobs(ctx, db, scorer, jobs, cfg, now.UTC().Format(time.RFC3339))
+	// max: a job can turn 'detailed' between the count and the load.
+	waiting := max(0, ready-len(jobs))
+	log.Printf("match: score checked=%d scored=%d failed=%d waiting=%d stuck=%d quotes_removed=%d tokens in=%d cached=%d out=%d",
+		ready+stuck, counts.scored, counts.failed, waiting, stuck, counts.quotesRemoved,
+		counts.tokensIn, counts.tokensCached, counts.tokensOut)
+	return err
 }

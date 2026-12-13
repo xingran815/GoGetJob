@@ -107,6 +107,17 @@ type checkedAnswer struct {
 	Answer        ScoreAnswer // as the scorer returned it: text, model, prompt version, tokens
 }
 
+// scoreCounts are the numbers of the summary log line that scoreJobs
+// counts (see RunScore). Tokens are those of the saved answers only.
+type scoreCounts struct {
+	scored        int
+	failed        int
+	quotesRemoved int // of the saved answers
+	tokensIn      int64
+	tokensCached  int64
+	tokensOut     int64
+}
+
 // scoreJobs sends the jobs to the scorer one at a time, in the order given.
 // For one job, the first line that fits wins:
 //
@@ -118,12 +129,14 @@ type checkedAnswer struct {
 //	answer passes, but the job is no longer 'detailed' → nothing saved
 //
 // "The run stops" means: no call starts after it, and the error is
-// returned, so the poll shows it. A database error stops the run too.
-func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) error {
+// returned, so the poll shows it. A database error stops the run too. The
+// counts are returned in every case: the summary line shows what was done.
+func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+	var counts scoreCounts
 	for _, job := range jobs {
 		// Cancelled between two calls (cron kill, Ctrl-C): start no new one.
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("score: stopped: %w", err)
+			return counts, fmt.Errorf("score: stopped: %w", err)
 		}
 		checked, err := scoreOneJob(ctx, scorer, job, cfg)
 
@@ -131,27 +144,52 @@ func scoreJobs(ctx context.Context, db *sql.DB, scorer Scorer, jobs []detailedJo
 		switch {
 		case errors.Is(err, ErrScoreSystemic):
 			// Every job would fail the same way: nothing is this job's fault.
-			return fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
+			return counts, fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
 		case err != nil && ctx.Err() != nil:
 			// The run's own context ended, not just the call's deadline:
 			// not the job's fault, so no attempt is counted.
-			return fmt.Errorf("score: stopped: %w", ctx.Err())
+			return counts, fmt.Errorf("score: stopped: %w", ctx.Err())
 		case err != nil:
 			if err := saveScoreFailure(ctx, db, job.ID, err); err != nil {
-				return err
+				return counts, err
 			}
+			counts.failed++
 			log.Printf("match: score failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxScoreAttempts, err)
 		default:
 			saved, err := saveScore(ctx, db, job.ID, checked, changedAt)
 			if err != nil {
-				return err
+				return counts, err
 			}
 			if !saved {
 				log.Printf("match: score skip job=%d: its state changed since the load, nothing saved", job.ID)
+				continue
 			}
+			counts.scored++
+			counts.quotesRemoved += checked.QuotesRemoved
+			counts.tokensIn += checked.Answer.InputTokens
+			counts.tokensCached += checked.Answer.CachedTokens
+			counts.tokensOut += checked.Answer.OutputTokens
 		}
 	}
-	return nil
+	return counts, nil
+}
+
+// countDetailedJobs counts the listed jobs in state 'detailed', in two
+// groups: ready for a call (attempts < maxScoreAttempts) and stuck. The
+// stuck ones are never loaded, so they need a count of their own.
+func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err error) {
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE a.attempts < ?),
+		       COUNT(*) FILTER (WHERE a.attempts >= ?)
+		FROM applications a
+		JOIN jobs j ON j.id = a.job_id
+		WHERE a.state = ?
+		  AND j.delisted_at IS NULL`,
+		maxScoreAttempts, maxScoreAttempts, stateDetailed).Scan(&ready, &stuck)
+	if err != nil {
+		return 0, 0, fmt.Errorf("score: count detailed jobs: %w", err)
+	}
+	return ready, stuck, nil
 }
 
 // allowedCalls is how many scoring calls this run may make: the smaller of
