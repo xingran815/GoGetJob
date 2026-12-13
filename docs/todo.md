@@ -212,6 +212,17 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
     it is not cached.
   - The first job page after the `robots.txt` request waits only the
     worker's pause, not the `Crawl-delay`.
+  - One job per `@id`: a listed page that holds a job and has job pages
+    under it (`/careers`, `/careers/a`, `/careers/b`), all with one `@id`,
+    hides the jobs under it. Not seen yet. Stricter rule for then: the
+    `@id` without its fragment must name the base's URL.
+  - One job per `@id`: when the base (`/job/2`) leaves the list or closes,
+    the job goes on under its version's URL (`/job/2/fr`). The poller
+    delists one and stores one: one false new-job alert.
+- **A lost cache file while a site blocks its job pages delists the
+  board** (since #23, found in the check of #31): every page fails 3 polls
+  and is then stored as "no job here", so the 4th poll succeeds with 0
+  jobs and the poller delists every stored job. Needs its own issue.
 - **A manual poll next to cron**: a cache save first removes the board's
   old temp files. A manual `gogetjob poll` (cron holds `flock`, a manual
   run may not) can remove the other process's temp file; that save fails
