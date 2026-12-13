@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
+	"gogetjob/internal/telegram"
 )
 
 // defaultWorkdayPython is the Python that sends the Workday requests when
@@ -461,6 +463,27 @@ func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
 		return cfg, fmt.Errorf("config %s: notify.base_url: want an address like http://gogetjob.example.test:8080, got %q", path, cfg.BaseURL)
 	}
 	return cfg, nil
+}
+
+// buildSender builds the Telegram sender for poll from TELEGRAM_BOT_TOKEN
+// and TELEGRAM_CHAT_ID (rules: cmd/gogetjob/sender_test.go). A nil
+// httpClient means one with the sender's default timeout.
+//
+//	neither set  → no sender (a plain nil), no error: the notify stage logs one line
+//	only one set → error that names the missing one: poll stops at the start
+//	both set     → the sender
+//
+// A plain nil, never a nil *telegram.Sender inside the interface: the
+// stage's "Sender == nil" check would not see that one.
+func buildSender(httpClient *http.Client) (match.Sender, error) {
+	sender, err := telegram.NewSenderFromEnv(httpClient)
+	if errors.Is(err, telegram.ErrNotConfigured) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sender, nil
 }
 
 // loadJSONLDConfig reads the JSON-LD client's settings from the YAML file

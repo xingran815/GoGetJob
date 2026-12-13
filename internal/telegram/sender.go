@@ -1,0 +1,238 @@
+package telegram
+
+// The sender: one Bot API request per alert. Rules and their tests are at
+// the top of sender_test.go.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"gogetjob/internal/match"
+)
+
+// The two environment variables the sender reads. They are never in
+// config.yaml: config.yaml is copied around, the token is a password.
+const (
+	TokenEnv  = "TELEGRAM_BOT_TOKEN" // from BotFather, e.g. "123456:ABC-..."
+	ChatIDEnv = "TELEGRAM_CHAT_ID"   // the owner's chat with the bot, e.g. "123456789"
+)
+
+// apiBaseURL is the Telegram Bot API; the tests use an httptest server.
+const apiBaseURL = "https://api.telegram.org"
+
+// defaultTimeout is the deadline of one request when the caller gives no
+// http.Client. A sendMessage answer takes well under a second.
+const defaultTimeout = 10 * time.Second
+
+// maxAnswerBytes caps how much of Telegram's answer is read. A sendMessage
+// answer repeats the message, so it is a few KB.
+const maxAnswerBytes = 1 << 20 // 1 MiB
+
+// ErrNotConfigured means neither TokenEnv nor ChatIDEnv is set: the owner
+// has no bot yet, so there is nothing to send to.
+var ErrNotConfigured = errors.New("telegram: " + TokenEnv + " and " + ChatIDEnv + " are not set")
+
+// Sender sends alerts to one Telegram chat through a bot. It is the
+// notify stage's match.Sender.
+type Sender struct {
+	httpClient *http.Client
+	baseURL    string // apiBaseURL; a test server in tests
+	token      string // the bot token: part of every request URL, so never in an error or a log line
+	chatID     string // where the alerts go
+}
+
+// sendMessageRequest is the body of a sendMessage request. There is no
+// parse_mode: the text is plain, so "<b>" or "*" from a job arrive as
+// they are and cannot hide a link behind other text. (Telegram still turns
+// a bare URL into a link.)
+type sendMessageRequest struct {
+	ChatID      string             `json:"chat_id"` // a number as text is fine, e.g. "123456789"
+	Text        string             `json:"text"`
+	LinkPreview linkPreviewOptions `json:"link_preview_options"`
+}
+
+// linkPreviewOptions turns off the card Telegram adds for the first URL:
+// it repeats the first line, and Telegram's servers would fetch the URL.
+type linkPreviewOptions struct {
+	IsDisabled bool `json:"is_disabled"` // always true
+}
+
+// apiAnswer is Telegram's answer to any request:
+//
+//	{"ok":true,"result":{...}}
+//	{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 35","parameters":{"retry_after":35}}
+type apiAnswer struct {
+	OK          bool   `json:"ok"`
+	Description string `json:"description"` // why it failed, e.g. "Bad Request: chat not found"
+	Parameters  struct {
+		RetryAfter int `json:"retry_after"` // seconds to wait after a 429
+	} `json:"parameters"`
+}
+
+// compile-time interface check: Sender is a match.Sender.
+var _ match.Sender = (*Sender)(nil)
+
+// NewSender returns a sender that posts to chatID with the bot token.
+// Neither may be empty (NewSenderFromEnv checks that). A nil httpClient
+// means one with defaultTimeout.
+func NewSender(httpClient *http.Client, token, chatID string) *Sender {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultTimeout}
+	}
+	return &Sender{
+		httpClient: httpClient,
+		baseURL:    apiBaseURL,
+		token:      token,
+		chatID:     chatID,
+	}
+}
+
+// NewSenderFromEnv returns a sender set up by TokenEnv and ChatIDEnv.
+//
+//	both set     → the sender
+//	neither set  → ErrNotConfigured: no bot yet, no alerts
+//	only one set → an error that names the missing one (never the value)
+func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
+	token := strings.TrimSpace(os.Getenv(TokenEnv))
+	chatID := strings.TrimSpace(os.Getenv(ChatIDEnv))
+	switch {
+	case token == "" && chatID == "":
+		return nil, ErrNotConfigured
+	case token == "":
+		return nil, fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", TokenEnv, ChatIDEnv)
+	case chatID == "":
+		return nil, fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", ChatIDEnv, TokenEnv)
+	}
+	return NewSender(httpClient, token, chatID), nil
+}
+
+// Send sends one alert as one sendMessage request, within the HTTP
+// client's timeout. Only a rejected text is this alert's error; every other
+// failure wraps match.ErrNotifySystemic (see sortAnswer), so an outage
+// never uses up the tries of the best jobs. When ctx ends during the
+// request, the error wraps it too: the stage checks ctx.Err() itself.
+func (s *Sender) Send(ctx context.Context, alert match.Alert) error {
+	body, err := json.Marshal(sendMessageRequest{
+		ChatID:      s.chatID,
+		Text:        formatAlert(alert),
+		LinkPreview: linkPreviewOptions{IsDisabled: true},
+	})
+	if err != nil {
+		return fmt.Errorf("telegram: job %d: encode request: %w", alert.JobID, err)
+	}
+	requestURL := s.baseURL + "/bot" + s.token + "/sendMessage"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
+	if err != nil {
+		// A bad character in the token: url.Parse's error holds the URL.
+		return fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", alert.JobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		// No answer: the network, DNS or Telegram is down, or the timeout.
+		return fmt.Errorf("telegram: job %d: send: %w: %w", alert.JobID, match.ErrNotifySystemic, withoutURL(err))
+	}
+	defer resp.Body.Close()
+
+	if err := sortAnswer(resp); err != nil {
+		return fmt.Errorf("telegram: job %d: %w", alert.JobID, err)
+	}
+	return nil
+}
+
+// withoutURL drops the request URL, and with it the token, from an error of
+// http.Client.Do: a *url.Error prints as `Post "https://.../bot<token>/...":
+// <reason>`. Only the reason is kept, so errors.Is still finds a timeout
+// (context.DeadlineExceeded) underneath.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+// textRejections are the parts of a 400's description that say the text
+// itself is wrong: "Bad Request: message is too long". Only these are one
+// alert's fault. Every other 400 is about the chat ("chat not found",
+// "group chat was upgraded to a supergroup chat", "not enough rights ..."):
+// it would hit every alert, so it must not use up the jobs' tries.
+var textRejections = []string{
+	"message is too long",
+	"message text is empty",
+	"text must be non-empty",
+}
+
+// sortAnswer reads Telegram's answer and puts a failure on one of two piles
+// (the rule of the notify stage's Sender, #41):
+//
+//	400 with a textRejections description → this alert only: Telegram
+//	                                        rejected its text
+//	anything else                         → systemic (wraps match.ErrNotifySystemic):
+//	                                        any other 400, 401, 403, 404, 429,
+//	                                        5xx, an answer that is not JSON
+func sortAnswer(resp *http.Response) error {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return fmt.Errorf("status %d: read answer: %w: %w", resp.StatusCode, match.ErrNotifySystemic, err)
+	}
+	var answer apiAnswer
+	decodeErr := json.Unmarshal(data, &answer)
+	if answer.Description == "" {
+		answer.Description = "no description"
+	}
+
+	switch status := resp.StatusCode; {
+	case status == http.StatusOK && decodeErr == nil && answer.OK:
+		return nil
+	case status == http.StatusBadRequest && strings.Contains(answer.Description, "chat not found"):
+		return fmt.Errorf("chat not found (400), check %s: %w", ChatIDEnv, match.ErrNotifySystemic)
+	case status == http.StatusBadRequest && isTextRejected(answer.Description):
+		return fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
+	case status == http.StatusBadRequest:
+		return fmt.Errorf("bad request (400: %s), check %s, or this job's text if every poll stops at this job: %w",
+			answer.Description, ChatIDEnv, match.ErrNotifySystemic)
+	case status == http.StatusTooManyRequests:
+		return fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
+	case status == http.StatusUnauthorized:
+		return fmt.Errorf("bad bot token (401), check %s: %w", TokenEnv, match.ErrNotifySystemic)
+	case status == http.StatusForbidden:
+		return fmt.Errorf("bot may not write to the chat (403: %s): %w", answer.Description, match.ErrNotifySystemic)
+	case status == http.StatusNotFound:
+		return fmt.Errorf("bot API not found (404), check %s: %w", TokenEnv, match.ErrNotifySystemic)
+	case decodeErr != nil:
+		return fmt.Errorf("status %d: answer is not JSON: %w: %w", status, match.ErrNotifySystemic, decodeErr)
+	default:
+		return fmt.Errorf("status %d: %s: %w", status, answer.Description, match.ErrNotifySystemic)
+	}
+}
+
+// isTextRejected reports whether a 400's description is one of
+// textRejections.
+func isTextRejected(description string) bool {
+	for _, rejection := range textRejections {
+		if strings.Contains(description, rejection) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryAfterText says how long Telegram asks to wait after a 429:
+// ", retry after 35 s", or "" when the answer does not say.
+func retryAfterText(answer apiAnswer) string {
+	if answer.Parameters.RetryAfter <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(", retry after %d s", answer.Parameters.RetryAfter)
+}

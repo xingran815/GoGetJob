@@ -66,9 +66,13 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		// notifyCfg.Sender stays nil until #43 builds the Telegram client:
-		// the notify stage then logs one line and sends nothing.
 		notifyCfg, err := loadNotifyConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		// Without the Telegram variables, notifyCfg.Sender stays nil: the
+		// notify stage then logs one line and sends nothing.
+		notifyCfg.Sender, err = buildSender(nil)
 		if err != nil {
 			log.Fatal(err)
 		}
