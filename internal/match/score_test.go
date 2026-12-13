@@ -5,8 +5,9 @@ package match
 // (callScoreStage). The fake scorer is in score_fake_test.go.
 //
 // The stage looks at every job in state 'detailed' that is still listed
-// (delisted_at IS NULL) and has attempts < 3, newest first. Rules these
-// tests check, from #28 unless a line names another source:
+// (delisted_at IS NULL) and has attempts < 3, best rank first, then newest
+// first (#40, rank_test.go). Rules these tests check, from #28 unless a line
+// names another source:
 //
 //   - allowed calls = the smaller of the cap per run and (the cap per day −
 //     the scores rows made today), never below 0. Failed calls use the cap
@@ -1366,15 +1367,24 @@ func TestScore_HiddenJobIsScoredLikeAnyOther(t *testing.T) {
 	getOnlyScore(t, db, id)
 }
 
-func TestScore_NewestFirst(t *testing.T) {
+// Highest rank first, and the newest only among equal ranks (#40; this was
+// TestScore_NewestFirst). The other order rules are in rank_test.go.
+func TestScore_BestRankThenNewest(t *testing.T) {
 	db := newTestDB(t)
-	addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
+	company := addScoreCompany(t, db)
+	addRankJob(t, db, company, 1, rank2Title(1), nil, scoreJob{})
+	addRankJob(t, db, company, 2, rank0Title(2), nil, scoreJob{})
+	addRankJob(t, db, company, 3, rank1Title(3), nil, scoreJob{})
+	addRankJob(t, db, company, 4, rank0Title(4), nil, scoreJob{})
 	scorer := newFakeScorer()
-	captureLog(t)
+	logOutput := captureLog(t)
 
-	runScoreStage(t, db, scorer, oneWorkerConfig(), scoreNow)
+	runRankedStage(t, db, scorer, testBoostWords, 25, scoreNow)
 
-	wantCallsInOrder(t, scorer, 4, 3, 2, 1)
+	wantTitlesCalled(t, scorer, rank2Title(1), rank1Title(3), rank0Title(4), rank0Title(2))
+	if lines := boostLogLines(logOutput); len(lines) != 0 {
+		t.Errorf("with boost words, log lines about them = %q, want none", lines)
+	}
 }
 
 // The scorer is given everything the model reads (#28, part B: company,

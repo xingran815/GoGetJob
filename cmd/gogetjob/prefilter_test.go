@@ -25,6 +25,7 @@ department_drop: [finance]
 title_drop:
   - recruiter
   - head of
+boost: [zorb, flux capacitor]
 location:
   keep: [remote]
   drop: [united states]
@@ -36,6 +37,9 @@ location:
 		}
 		if !slices.Equal(cfg.TitleDrop, []string{"recruiter", "head of"}) {
 			t.Errorf("TitleDrop = %q", cfg.TitleDrop)
+		}
+		if !slices.Equal(cfg.Boost, []string{"zorb", "flux capacitor"}) {
+			t.Errorf("Boost = %q", cfg.Boost)
 		}
 		for name, got := range map[string][]string{
 			"EmploymentTypeDrop": cfg.EmploymentTypeDrop, "DepartmentDrop": cfg.DepartmentDrop,
@@ -61,6 +65,7 @@ location:
 		"empty file":     "",
 		"only comments":  "# nothing yet\n",
 		"keys, no words": "title_drop: []\nlocation:\n  keep: []\n",
+		"boost only":     "boost: [zorb]\n", // boost words drop nothing
 	} {
 		t.Run(name+" is an error", func(t *testing.T) {
 			_, ok, err := loadPrefilter(write(t, content))

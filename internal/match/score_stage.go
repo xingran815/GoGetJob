@@ -5,15 +5,19 @@ package match
 // rules and their tests are at the top of score_test.go.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"gogetjob/internal/util"
 )
 
 // maxScoreAttempts is how many failed calls a job gets. After that the
@@ -92,6 +96,7 @@ type ScoreConfig struct {
 	RequestTimeout time.Duration // deadline of one call; must be > 0
 	Workers        int           // most calls running at the same time; below 1 means 1
 	Weights        ScoreWeights  // how much each category counts in overall
+	BoostWords     []string      // words that move a job up the queue (#40); none = newest first
 }
 
 // ScoreWeights says how much each category counts in overall
@@ -109,6 +114,7 @@ type ScoreWeights struct {
 type detailedJob struct {
 	ID       int64      // jobs.id
 	Attempts int        // failed calls so far; always < maxScoreAttempts
+	Rank     int        // rankJob: a higher rank is scored first
 	Input    JobToScore // what the scorer is given
 }
 
@@ -318,7 +324,7 @@ func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err e
 // A job that failed in the window counts all its attempts, also older ones:
 // a few too many, the safe side for a cap that guards the money. A call
 // that left nothing (systemic error, cut off by the stop) is not counted.
-// Never below 0: SQLite reads a negative LIMIT as "no limit".
+// Never below 0: loadDetailedJobs cuts its list to this number.
 func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) (int, error) {
 	// All times are UTC RFC 3339 text, so they compare correctly as strings.
 	since := now.Add(-scoreDay).UTC().Format(time.RFC3339)
@@ -338,23 +344,28 @@ func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Tim
 }
 
 // loadDetailedJobs returns at most limit listed jobs in state 'detailed'
-// that are not stuck, newest first (the job seen first comes last). A
+// that are not stuck: highest rank first (rankJob), then newest first. A
 // delisted job is left alone: nobody can apply to it. A hidden job
 // (is_listed = 0) is loaded like any other.
-func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int) ([]detailedJob, error) {
+//
+// Every waiting job is read and ranked before the cut to limit: a LIMIT in
+// SQL would rank only the newest ones.
+func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []string) ([]detailedJob, error) {
+	if limit == 0 {
+		return nil, nil // no call is allowed (a cap is used up): read nothing
+	}
 	// COALESCE: a NULL location, employment type or description is
 	// missing data, read as "".
 	rows, err := db.QueryContext(ctx, `
 		SELECT j.id, a.attempts, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
-		       j.is_listed = 0, COALESCE(j.description, '')
+		       j.is_listed = 0, COALESCE(j.description, ''), COALESCE(j.departments, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
 		JOIN companies c ON c.id = j.company_id
 		WHERE a.state = ?
 		  AND j.delisted_at IS NULL
 		  AND a.attempts < ?
-		ORDER BY j.first_seen_at DESC, j.id DESC
-		LIMIT ?`, stateDetailed, maxScoreAttempts, limit)
+		ORDER BY j.first_seen_at DESC, j.id DESC`, stateDetailed, maxScoreAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
 	}
@@ -363,16 +374,24 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int) ([]detailedJob
 	var jobs []detailedJob
 	for rows.Next() {
 		var job detailedJob
+		var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
 		if err := rows.Scan(&job.ID, &job.Attempts, &job.Input.Company, &job.Input.Title, &job.Input.Location,
-			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text); err != nil {
+			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
 			return nil, fmt.Errorf("score: load detailed jobs: scan: %w", err)
 		}
+		// Unreadable departments are missing data: nil. No log line here, it
+		// would come on every poll; loadNewJobs has logged it once.
+		departments, _ := util.DecodeList(departmentsJSON)
+		job.Rank = rankJob(job.Input.Title, departments, boostWords)
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
 	}
-	return jobs, nil
+
+	// Stable: equal ranks keep the order of the query, newest first.
+	slices.SortStableFunc(jobs, func(a, b detailedJob) int { return cmp.Compare(b.Rank, a.Rank) })
+	return jobs[:min(limit, len(jobs))], nil
 }
 
 // scoreOneJob calls the scorer for one job, with a deadline of its own, and

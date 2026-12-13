@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -392,7 +393,7 @@ func TestLoadScoreConfig(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadScoreConfig: %v", err)
 			}
-			if cfg != tt.want {
+			if !reflect.DeepEqual(cfg, tt.want) { // a slice field: no ==
 				t.Errorf("config:\n got  %+v\n want %+v", cfg, tt.want)
 			}
 		})
