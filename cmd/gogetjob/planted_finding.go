@@ -1,5 +1,7 @@
 package main
 
-func plantedFinding() int {
-return 1
+import "fmt"
+
+func plantedFinding() {
+	fmt.Printf("%d\n", "not a number")
 }
