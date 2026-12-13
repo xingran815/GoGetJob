@@ -314,8 +314,8 @@ func TestDescribeList_GivesTheListReadOneMinute(t *testing.T) {
 
 	describeList(context.Background(), sources, "jsonld", "https://jobs.example.com/sitemap.xml", 1) // made up
 
-	if recorder.timeAllowed <= listCheckTimeout-5*time.Second || recorder.timeAllowed > listCheckTimeout {
-		t.Errorf("the list read was allowed %v, want about %v", recorder.timeAllowed, listCheckTimeout)
+	if recorder.timeAllowed <= 55*time.Second || recorder.timeAllowed > time.Minute {
+		t.Errorf("the list read was allowed %v, want about 1 minute", recorder.timeAllowed)
 	}
 }
 

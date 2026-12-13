@@ -119,8 +119,8 @@ func describeList(ctx context.Context, sources map[string]source.Source, ats, sl
 	jobURLs, err := lister.ListJobURLs(ctx, slug)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("warning: the list cannot be read: %v. Unless the site is only down for a moment, the slug is wrong, "+
-			"and every poll fails this board. %s", err, howToCorrectSlug(companyID))
+		return fmt.Sprintf("warning: the list cannot be read: %v. Unless the site is only slow, down or limiting requests for a moment, "+
+			"the slug is wrong, and every poll fails this board. %s", err, howToCorrectSlug(companyID))
 	case len(jobURLs) == 0:
 		// The case a poll cannot tell from a board without jobs (#31, point 7).
 		return "warning: the list has 0 job URLs. If the company has open jobs, the slug is the wrong page: " + useAListOfJobPages + ". " +
@@ -147,7 +147,7 @@ func namesOnlyItsOwnPage(slug string, jobURLs []string) bool {
 
 // howToCorrectSlug says what to do after a warning: there is no `company
 // remove` yet, and adding the board again under the right slug would keep
-// the wrong one, failing on every poll.
+// the wrong one, which every poll still asks for.
 func howToCorrectSlug(companyID int64) string {
 	return fmt.Sprintf("To correct it, change ats_slug of company %d in the database; adding the board again makes a second one.", companyID)
 }

@@ -187,10 +187,11 @@ Which companies need which client is in the private
    - A wrong list page: `company add` reads the list once and warns
      when it cannot be read, has 0 job URLs, or names only its own page
      (#31, point 7). Not caught: a list whose URLs are other pages that
-     are not job pages (the sitemap of a whole website); the line's
-     `first:` URL is the only hint. Boards added before are not checked
-     (that is for `company check`). There is no `company remove`: a
-     wrong slug is corrected in the database (`ats_slug`).
+     are not job pages (the sitemap of a whole website), and a list page
+     that redirects (`/` to `/de/`) and names only the page it lands on;
+     the line's `first:` URL is the only hint. Boards added before are
+     not checked (that is for `company check`). There is no `company
+     remove`: a wrong slug is corrected in the database (`ats_slug`).
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 6 polls = 3
