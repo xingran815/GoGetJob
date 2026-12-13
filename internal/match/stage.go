@@ -1,14 +1,14 @@
-// Package match decides which jobs are worth scoring and scores them, in
-// stages. Each stage reads the jobs waiting in one state and moves them to
-// the next:
+// Package match decides which jobs are worth scoring, scores them and
+// alerts the good ones, in stages. Each stage reads the jobs waiting in one
+// state and moves them to the next:
 //
-//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored
+//	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored ──RunNotify──▶ notified
 //	          │
 //	          └──▶ filtered_out
 //
 // This file holds the states and the stage functions. The work of each
-// stage is in its own file: prefilter.go, detail.go and score_stage.go
-// (score.go is the real scorer, #39).
+// stage is in its own file: prefilter.go, detail.go, score_stage.go and
+// notify.go (score.go is the real scorer, #39).
 package match
 
 import (
@@ -27,6 +27,7 @@ const (
 	stateDetailed    = "detailed"     // description is there: ready for scoring
 	stateFilteredOut = "filtered_out" // dropped, with a reason
 	stateScored      = "scored"       // has a scores row: ready for an alert
+	stateNotified    = "notified"     // its alert went out
 )
 
 // RunPrefilter is the pre-filter stage: it runs decide on every job whose
@@ -206,5 +207,59 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 	log.Printf("match: score checked=%d scored=%d failed=%d waiting=%d stuck=%d quotes_removed=%d tokens in=%d cached=%d out=%d",
 		ready+stuck, counts.scored, counts.failed, waiting, stuck, counts.quotesRemoved,
 		counts.tokensIn, counts.tokensCached, counts.tokensOut)
+	return err
+}
+
+// RunNotify is the notify stage: it hands each listed job in state
+// 'scored' whose newest scores row has overall >= cfg.MinOverall to
+// cfg.Sender, highest overall first, at most cfg.MaxPerRun sends. A job
+// with maxNotifyAttempts failed sends gets none: it is stuck. See
+// sendAlerts for what each send does.
+//
+// At least once: a job is saved as 'notified' only after its send worked.
+// A crash between the two sends it again next run; the other order could
+// lose an alert. A systemic error (ErrNotifySystemic) or a cancelled run
+// stops the run, and RunNotify returns it, so the poll ends with an error
+// you can see.
+//
+// cfg.Sender nil means there is no sender yet (#43): one log line, nothing
+// else, no error. now is the run's clock, written to state_changed_at
+// (UTC RFC 3339). No transaction is open during a send.
+//
+// It logs one summary line, also after a stop:
+//
+//	match: notify checked=N sent=N failed=N below=N waiting=N stuck=N
+//
+//	checked  listed jobs in state 'scored'
+//	sent     sends that worked; the job is now 'notified' (unless its state
+//	         changed during the send: then a log line says so)
+//	failed   sends that failed for this job; attempts + 1
+//	below    overall below cfg.MinOverall: no send, the job waits in 'scored'
+//	waiting  good jobs the cap kept out of this run
+//	stuck    good jobs with maxNotifyAttempts failed sends: no send
+//
+// Jobs left over after a stop are in no counter: the returned error says why.
+func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time) error {
+	if cfg.Sender == nil {
+		log.Print("match: notify skipped: no sender configured")
+		return nil
+	}
+
+	scoredCounts, err := countScoredJobs(ctx, db, cfg.MinOverall)
+	if err != nil {
+		return err
+	}
+	// Load first, send after: the rows are closed before the first send.
+	jobs, err := loadScoredJobs(ctx, db, cfg)
+	if err != nil {
+		return err
+	}
+
+	sendCounts, err := sendAlerts(ctx, db, jobs, cfg.Sender, now.UTC().Format(time.RFC3339))
+	// max: a job can turn 'scored' between the count and the load.
+	waiting := max(0, scoredCounts.ready-len(jobs))
+	log.Printf("match: notify checked=%d sent=%d failed=%d below=%d waiting=%d stuck=%d",
+		scoredCounts.below+scoredCounts.ready+scoredCounts.stuck, sendCounts.sent, sendCounts.failed,
+		scoredCounts.below, waiting, scoredCounts.stuck)
 	return err
 }

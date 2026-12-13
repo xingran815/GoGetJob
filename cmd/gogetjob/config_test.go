@@ -407,6 +407,79 @@ func TestLoadScoreConfig_RepoFile(t *testing.T) {
 	}
 }
 
+func TestLoadNotifyConfig(t *testing.T) {
+	defaults := match.NotifyConfig{
+		MinOverall: 6.0, // #41: the owner's placeholder
+		MaxPerRun:  10,  // #41: the default cap
+	}
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		want    match.NotifyConfig
+		wantErr string // "" means no error
+	}{
+		// --- missing: the defaults ---
+		{name: "missing file", noFile: true, want: defaults},
+		{name: "no notify keys", content: "score:\n  workers: 2\n", want: defaults},
+
+		// --- set ---
+		{name: "every key set",
+			content: "notify:\n  min_overall: 7.5\n  max_per_run: 3\n  base_url: http://gogetjob.example.test:8080\n", // made up
+			want:    match.NotifyConfig{MinOverall: 7.5, MaxPerRun: 3, BaseURL: "http://gogetjob.example.test:8080"}},
+		{name: "min_overall 0 means every scored job", content: "notify:\n  min_overall: 0\n",
+			want: match.NotifyConfig{MinOverall: 0, MaxPerRun: match.DefaultNotifyMaxPerRun}},
+		{name: "min_overall 10 is allowed", content: "notify:\n  min_overall: 10\n",
+			want: match.NotifyConfig{MinOverall: 10, MaxPerRun: match.DefaultNotifyMaxPerRun}},
+		{name: "max_per_run 0 means no sends, not the default", content: "notify:\n  max_per_run: 0\n",
+			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, MaxPerRun: 0}},
+		{name: "https base_url with a path", content: "notify:\n  base_url: https://gogetjob.example.test/gogetjob\n",
+			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, MaxPerRun: match.DefaultNotifyMaxPerRun,
+				BaseURL: "https://gogetjob.example.test/gogetjob"}},
+
+		// --- a mistake stops the start, before any send ---
+		{name: "min_overall above 10", content: "notify:\n  min_overall: 60\n", wantErr: "notify.min_overall"},
+		{name: "negative min_overall", content: "notify:\n  min_overall: -1\n", wantErr: "notify.min_overall"},
+		{name: "min_overall that is not a number (NaN)", content: "notify:\n  min_overall: .nan\n", wantErr: "notify.min_overall"},
+		{name: "negative max_per_run", content: "notify:\n  max_per_run: -1\n", wantErr: "notify.max_per_run"},
+		{name: "base_url without a scheme", content: "notify:\n  base_url: gogetjob.example.test:8080\n", wantErr: "notify.base_url"},
+		{name: "base_url without a host", content: "notify:\n  base_url: http://\n", wantErr: "notify.base_url"},
+		{name: "unknown key (typo)", content: "notify:\n  min_score: 7\n", wantErr: "field min_score not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := loadNotifyConfig(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadNotifyConfig: %v", err)
+			}
+			if cfg != tt.want {
+				t.Errorf("config:\n got  %+v\n want %+v", cfg, tt.want)
+			}
+		})
+	}
+}
+
+// The config.yaml checked into the repo must always load.
+func TestLoadNotifyConfig_RepoFile(t *testing.T) {
+	if _, err := loadNotifyConfig("../../config.yaml"); err != nil {
+		t.Fatalf("repo config.yaml: %v", err)
+	}
+}
+
 func TestLoadJSONLDConfig(t *testing.T) {
 	defaults := source.JSONLDConfig{CacheDir: defaultJSONLDCacheDir} // the other zero fields: the client's defaults
 	tests := []struct {

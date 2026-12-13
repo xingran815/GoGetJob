@@ -100,6 +100,24 @@ score:
   #   seniority_fit: 0.20
   #   location_fit: 0.15
 
+notify:
+  # A job whose overall score reaches min_overall gets one alert (Telegram).
+  # Until a sender is set up, the stage logs one line and sends nothing.
+
+  # Lowest overall (0 to 10) that gets an alert. A placeholder: set it
+  # after a week of real scores. Lowering it later also alerts the jobs
+  # scored before, once each. Default: 6.0.
+  # min_overall: 6.0
+
+  # Most alerts in one poll run, highest overall first; the others wait
+  # for the next run. Failed sends count too (a job gets at most 3).
+  # 0 = no alerts.
+  # max_per_run: 10
+
+  # The web UI as your phone reaches it (Tailscale): each alert links to
+  # <base_url>/jobs/<id>. Not set: alerts carry no link.
+  # base_url: http://gogetjob.example.test:8080
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

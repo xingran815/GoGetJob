@@ -38,7 +38,7 @@ import (
 // return runPoll's error.
 func callRunPollWithoutScorer(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig) error {
 	noScorer := match.ScoreConfig{} // Scorer is a plain nil; the other fields are not read without one
-	return runPoll(ctx, db, companyPoller, prefilterPath, detailCfg, noScorer)
+	return runPoll(ctx, db, companyPoller, prefilterPath, detailCfg, noScorer, match.NotifyConfig{})
 }
 
 func TestRunPoll_WithoutScorerLogsOneLineAndEndsWithoutError(t *testing.T) {
@@ -98,7 +98,7 @@ func TestRunPoll_SystemicScoringErrorFailsThePoll(t *testing.T) {
 		RequestTimeout: time.Second, Workers: 1, Weights: match.DefaultScoreWeights,
 	}
 
-	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake), scoreCfg)
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake), scoreCfg, match.NotifyConfig{})
 
 	if !errors.Is(err, match.ErrScoreSystemic) {
 		t.Errorf("runPoll: err = %v, want one that wraps match.ErrScoreSystemic", err)
@@ -132,7 +132,7 @@ func TestRunPoll_BoostWordsSetTheScoringOrder(t *testing.T) {
 	path := writeWordLists(t, wordLists+"boost: [zorb]\n")
 	poll := func(scoreCfg match.ScoreConfig) {
 		t.Helper()
-		if err := runPoll(context.Background(), db, newTestPoller(db, fake), path, testDetailConfig(fake), scoreCfg); err != nil {
+		if err := runPoll(context.Background(), db, newTestPoller(db, fake), path, testDetailConfig(fake), scoreCfg, match.NotifyConfig{}); err != nil {
 			t.Fatalf("runPoll: %v", err)
 		}
 	}
