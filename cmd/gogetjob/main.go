@@ -23,8 +23,9 @@ func main() {
 	dbPath := flag.String("db", "data/gogetjob.db", "path to the SQLite database")
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
+	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] <migrate|poll|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|company|serve>")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -54,9 +55,14 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		// scoreCfg.Scorer stays nil until part B builds the Anthropic client:
-		// the scoring stage then logs one line and does nothing.
 		scoreCfg, err := loadScoreConfig(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		// Without an API key Scorer stays nil: the scoring stage then logs
+		// one line and does nothing. A missing profile stops here, before
+		// any fetch.
+		scoreCfg.Scorer, err = buildScorer(*configPath, *scoreProfilePath)
 		if err != nil {
 			log.Fatal(err)
 		}

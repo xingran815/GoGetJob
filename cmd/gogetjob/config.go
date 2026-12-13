@@ -301,6 +301,33 @@ func loadScoreModel(path string) (model string, effort anthropic.OutputConfigEff
 	return model, effort, nil
 }
 
+// apiKeyVariable is the environment variable that holds the Anthropic API
+// key. On the VM it comes from .env (docs/deploy.md), never from a file
+// in the repo.
+const apiKeyVariable = "ANTHROPIC_API_KEY"
+
+// buildScorer builds the real scorer for poll, from score.model and
+// score.effort in the config file at configPath and the profile at
+// profilePath (rules: cmd/gogetjob/scorer_test.go):
+//
+//	no API key                → no scorer (nil), no error: poll only fetches
+//	API key, profile missing  → error: you meant to score, so poll stops
+//	API key and profile       → the scorer
+func buildScorer(configPath, profilePath string) (match.Scorer, error) {
+	if os.Getenv(apiKeyVariable) == "" {
+		return nil, nil
+	}
+	model, effort, err := loadScoreModel(configPath)
+	if err != nil {
+		return nil, err
+	}
+	scorer, err := match.NewAnthropicScorer(model, effort, profilePath)
+	if err != nil {
+		return nil, fmt.Errorf("%s is set, so poll scores jobs, but: %w", apiKeyVariable, err)
+	}
+	return scorer, nil
+}
+
 // scoreWeightsTolerance is how far the sum of the weights may be from 1:
 // 0.40 + 0.25 + 0.20 + 0.15 is 1.0000000000000002 in float64, not 1.
 const scoreWeightsTolerance = 0.001

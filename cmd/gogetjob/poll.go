@@ -36,7 +36,7 @@ var errSavesFailed = errors.New("poll finished, but not everything was saved")
 // to decide. A missing word list file skips step 3; that is not an error.
 //
 // detailCfg.Sources are the same clients the poller fetches with.
-// scoreCfg.Scorer nil means there is no scorer yet: step 5 logs one line.
+// scoreCfg.Scorer nil means ANTHROPIC_API_KEY is not set: step 5 logs one line.
 // notifyCfg.Sender nil means there is no sender yet: step 6 logs one line.
 func runPoll(ctx context.Context, db *sql.DB, companyPoller *poller.Poller, prefilterPath string, detailCfg match.DetailConfig, scoreCfg match.ScoreConfig, notifyCfg match.NotifyConfig) error {
 	prefilterCfg, prefilterFound, err := loadPrefilter(prefilterPath)
