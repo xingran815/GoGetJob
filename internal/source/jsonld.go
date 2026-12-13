@@ -169,6 +169,28 @@ func (j *JSONLD) CheckSlug(slug string) error {
 	return err
 }
 
+// ListJobURLs reads only the list of the board named slug and returns its
+// job page URLs, the ones Fetch would read (readJobURLs). It requests no
+// job page and needs no page cache. `company add` calls it to say what the
+// list of a new board holds: a list with no job URL is more often a wrong
+// list page than a board without jobs (#31, point 7).
+//
+//	https://jobs.example.com/sitemap.xml  →  [https://jobs.example.com/job/1 https://jobs.example.com/job/2]
+//
+// Any failure returns a nil slice and an error; so does a "#filter" that
+// drops every listed URL. A list without URLs returns an empty slice and nil.
+func (j *JSONLD) ListJobURLs(ctx context.Context, slug string) ([]string, error) {
+	board, err := parseJSONLDSlug(slug)
+	if err != nil {
+		return nil, fmt.Errorf("jsonld %s: %w", slug, err)
+	}
+	jobURLs, err := j.readJobURLs(ctx, j.clientOnBoardHost(board), board)
+	if err != nil {
+		return nil, fmt.Errorf("jsonld %s: %w", slug, err)
+	}
+	return jobURLs, nil
+}
+
 // jsonLDBoard is a parsed slug.
 type jsonLDBoard struct {
 	listURL *url.URL // the list document, without the "#filter"

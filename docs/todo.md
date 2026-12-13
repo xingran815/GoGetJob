@@ -184,6 +184,11 @@ Which companies need which client is in the private
      are then delisted). The same for a new board with an empty list,
      after a lost cache file, and for a `#filter` that matches nothing
      while jobs are stored.
+   - A wrong list page: `company add` reads the list once and warns
+     when it has 0 job URLs (#31, point 7). Not caught: a list whose URLs
+     are not job pages (the sitemap of a whole website); the line's
+     `first:` URL is the only hint. Boards added before are not checked
+     (that is for `company check`).
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 6 polls = 3
@@ -261,8 +266,9 @@ so a German title passes the title lists unseen.
 
 - **`company check`**: a new command that asks each added company's board
   whether its slug is correct (one request per company; "not found" = wrong
-  slug). `company add` stays as it is: it checks only the form of the slug
-  and sends no request.
+  slug). `company add` checks only the form of the slug and sends no
+  request, except for a JSON-LD board: it reads that board's list once and
+  warns when the list has 0 job URLs (#31, point 7).
 - **ATS auto-detection** (Claude): try a slug on each ATS; `ErrNotFound`
   (404) tells which one it is not.
 - **Nightly DB backup** on the VM.
