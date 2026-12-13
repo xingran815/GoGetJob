@@ -33,8 +33,10 @@ func htmlToText(s string) string {
 var (
 	// "<li", then optional (whitespace + attributes), then ">". The
 	// whitespace also keeps <link> from counting as <li>.
+	// "<br" is read the same way: <br>, <br/>, <br aria-hidden='true'>
+	// are line breaks, <brx> is not.
 	htmlLI    = regexp.MustCompile(`(?i)<li(?:\s` + tagInside + `)?>`)
-	htmlBlock = regexp.MustCompile(`(?i)<br\s*/?>|</?(?:p|div|ul|ol|li|h[1-6]|tr|table)(?:\s` + tagInside + `)?>`)
+	htmlBlock = regexp.MustCompile(`(?i)<br(?:\s` + tagInside + `)?\s*/?>|</?(?:p|div|ul|ol|li|h[1-6]|tr|table)(?:\s` + tagInside + `)?>`)
 )
 
 // htmlToLines turns normal (escaped once) HTML, as Lever sends it, into

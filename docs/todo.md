@@ -163,12 +163,17 @@ Which companies need which client is in the private
    been read. Open:
    - Career pages with plain links and no `ItemList`, gzip sitemaps, and
      microdata (`itemtype=`) instead of JSON-LD are not read.
-   - `robots.txt` is not read: check it by hand when adding a site.
+   - Of `robots.txt` only `Crawl-delay` is read (#31, at most 10 s): check
+     its `Allow` / `Disallow` rules by hand when adding a site.
    - `validThrough` is not acted on: a job past its date stays until it
      leaves the list.
    - Country codes stay as sent (`Lyon, FR`), not turned into names.
    - A job whose page URL changes (a title edit on some sites) is
      delisted and comes back as a new job.
+     Decided 2026-12-13 (#31, point 6): left as it is until it is seen
+     more often (once so far). Idea for then: key the job by a stable id
+     from the URL or the block's `identifier`, where that is stable (on
+     one site `identifier.value` changes).
    - A changed description is seen up to a day late.
    - A job that really left the site but is still in the list stays for
      3 refreshes: a stored job is dropped only after 3 "no job here"
@@ -203,10 +208,32 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
   answers "not finished" for its first polls, and the poller counts each
   one with `markFailure`. Idea: a sentinel error that the poller treats
   like a rate limit. The poller is core code.
-- **`page_delay` is per worker, not per host**: since #29 two boards on one
-  host (one sitemap, two filters) share that host's pool, at most
-  `poll.workers_per_ats` (2) workers. Each worker pauses on its own, so the
-  host can still get two requests at the same time.
+- **`page_delay` and `Crawl-delay` are per worker, not per host**: since
+  #29 two boards on one host (one sitemap, two filters) share that host's
+  pool, at most `poll.workers_per_ats` (2) workers. Each worker pauses on
+  its own (`page_delay`, or the longer `Crawl-delay` of `robots.txt`), so
+  the host can still get two requests at the same time.
+- **Known limits of #31** (failed page reads, `robots.txt`):
+  - A blocked board with only 1 or 2 listed pages never fails; it only
+    logs the failed reads.
+  - A new board whose pages are all blocked fails 3 polls. Then its pages
+    are stored as "no job here", and the board is quiet for about a day
+    before it fails again.
+  - `robots.txt` is requested on every fetch that reads 2 or more pages;
+    it is not cached.
+  - The first job page after the `robots.txt` request waits only the
+    worker's pause, not the `Crawl-delay`.
+  - One job per `@id`: a listed page that holds a job and has job pages
+    under it (`/careers`, `/careers/a`, `/careers/b`), all with one `@id`,
+    hides the jobs under it. Not seen yet. Stricter rule for then: the
+    `@id` without its fragment must name the base's URL.
+  - One job per `@id`: when the base (`/job/2`) leaves the list or closes,
+    the job goes on under its version's URL (`/job/2/fr`). The poller
+    delists one and stores one: one false new-job alert.
+- **A lost cache file while a site blocks its job pages delists the
+  board** (since #23, found in the check of #31): every page fails 3 polls
+  and is then stored as "no job here", so the 4th poll succeeds with 0
+  jobs and the poller delists every stored job. Needs its own issue.
 - **A manual poll next to cron**: a cache save first removes the board's
   old temp files. A manual `gogetjob poll` (cron holds `flock`, a manual
   run may not) can remove the other process's temp file; that save fails
