@@ -166,3 +166,27 @@ the token.
   - network or Telegram down (timeout, 5xx): nothing to do
 - Telegram rejects one alert's text (400 "message is too long" or an empty
   text): only that job fails; the next polls try it again, 3 tries in all.
+
+## Run only some stages (#57)
+
+For debugging, `poll -stages` runs only the named stages, in pipeline order
+(`fetch`, `prefilter`, `detail`, `score`, `notify`). Without the flag, all
+five run; cron and `poll.sh` stay as they are.
+
+```bash
+ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && flock -n data/poll.lock bin/gogetjob poll -stages score'
+```
+
+- `flock` keeps it from running at the same time as the cron poll; `.env`
+  gives it the API key and the Telegram variables, as `poll.sh` does.
+- A skipped stage costs nothing: no board request and no Workday Python
+  check without `fetch` and `detail`; the word lists are loaded only for
+  `prefilter`, `detail` and `score`. `fetch` reads only their
+  `location.keep` words, for Workday (as in a full poll).
+- A stage started alone only finds jobs waiting in its input state
+  (`score` reads `detailed`, `notify` reads `scored`). On a database where
+  every job is already scored, `-stages score` does nothing. Putting jobs
+  back is SQL by hand, as in `docs/queries/redo-workday-details.sql`.
+- The first log line says what runs:
+  `poll: stages=score skipped=fetch,prefilter,detail,notify`.
+- An unknown name or an empty list exits with code 2 and runs nothing.

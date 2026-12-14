@@ -1,7 +1,8 @@
 // Command gogetjob is a personal job-hunting tool.
 //
 //	gogetjob migrate   create / upgrade the database
-//	gogetjob poll      one fetch-score-alert run (cron, every 30 min)
+//	gogetjob poll      one fetch-score-alert run (cron, every 30 min);
+//	                   poll -stages score,notify runs only those stages
 //	gogetjob company   add / list companies (until the web UI does it)
 //	gogetjob serve     web UI (systemd, always on, Tailscale only)
 package main
@@ -13,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
@@ -26,12 +28,19 @@ func main() {
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|company|serve>")
+		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	if flag.NArg() < 1 {
 		flag.Usage()
 		os.Exit(2)
+	}
+
+	// Before the database is opened: a bad -stages leaves nothing behind.
+	var stages []pollStage
+	if flag.Arg(0) == "poll" {
+		stages = parsePollFlags(flag.Args()[1:])
 	}
 
 	db, err := store.Open(*dbPath)
@@ -47,6 +56,7 @@ func main() {
 		}
 		log.Println("database is up to date")
 	case "poll":
+		log.Print(describeStages(stages))
 		pollCfg, maxBodyBytes, err := loadPollConfig(*configPath)
 		if err != nil {
 			log.Fatal(err)
@@ -59,46 +69,38 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		// Without an API key Scorer stays nil: the scoring stage then logs
-		// one line and does nothing. A missing profile stops here, before
-		// any fetch.
-		scoreCfg.Scorer, err = buildScorer(*configPath, *scoreProfilePath)
-		if err != nil {
-			log.Fatal(err)
+		if slices.Contains(stages, stageScore) {
+			// Without an API key Scorer stays nil: the scoring stage then
+			// logs one line and does nothing. A missing profile stops
+			// here, before any fetch.
+			scoreCfg.Scorer, err = buildScorer(*configPath, *scoreProfilePath)
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 		notifyCfg, err := loadNotifyConfig(*configPath)
 		if err != nil {
 			log.Fatal(err)
 		}
-		// Without the Telegram variables, notifyCfg.Sender stays nil: the
-		// notify stage then logs one line and sends nothing.
-		notifyCfg.Sender, err = buildSender(nil)
-		if err != nil {
-			log.Fatal(err)
-		}
-		jsonLDCfg, err := loadJSONLDConfig(*configPath)
-		if err != nil {
-			log.Fatal(err)
-		}
-		workdayPython, err := loadWorkdayPython(*configPath)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if workdayPython != "" {
-			// A broken Python fails only the Workday boards (nothing is
-			// delisted); one line here says why.
-			if err := source.CheckWorkdayPython(context.Background(), workdayPython); err != nil {
-				log.Printf("%v: every Workday board will fail this run", err)
+		if slices.Contains(stages, stageNotify) {
+			// Without the Telegram variables, notifyCfg.Sender stays nil:
+			// the notify stage then logs one line and sends nothing.
+			notifyCfg.Sender, err = buildSender(nil)
+			if err != nil {
+				log.Fatal(err)
 			}
 		}
-		sources, err := initPollSources(nil, maxBodyBytes, *prefilterPath, jsonLDCfg, workdayPython)
-		if err != nil {
-			log.Fatal(err)
+		var sources map[string]source.Source // nil: no stage sends a request to a board
+		if needsSources(stages) {
+			sources, err = initPollSourcesFromConfig(*configPath, maxBodyBytes, *prefilterPath)
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 		detailCfg.Sources = sources // the detail stage asks the same clients
 		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
-		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg, scoreCfg, notifyCfg); err != nil {
+		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg, scoreCfg, notifyCfg, stages...); err != nil {
 			log.Fatal(err)
 		}
 	case "company":
@@ -115,6 +117,47 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+}
+
+// parsePollFlags reads the flags after `poll` and returns the chosen
+// stages in pipeline order. A bad flag, an argument that is not a flag
+// (`poll score` instead of `poll -stages score`), an unknown stage or an
+// empty list exits with code 2 before anything runs.
+func parsePollFlags(args []string) []pollStage {
+	pollFlags := flag.NewFlagSet("poll", flag.ExitOnError)
+	stagesFlag := pollFlags.String("stages", allStageNames, "comma-separated stages to run, in pipeline order whatever the typed order (for debugging)")
+	pollFlags.Parse(args) // ExitOnError: exits 2 on a bad flag
+	if pollFlags.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "poll: unexpected argument %q: use -stages %s\n", pollFlags.Arg(0), allStageNames)
+		os.Exit(2)
+	}
+	stages, err := parseStages(*stagesFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	return stages
+}
+
+// initPollSourcesFromConfig builds the clients for a poll, after a check
+// of the Workday Python (workday.python in the YAML file at configPath).
+// A broken Python is logged, not returned: it fails only the Workday
+// boards, and nothing is delisted.
+func initPollSourcesFromConfig(configPath string, maxBodyBytes int64, prefilterPath string) (map[string]source.Source, error) {
+	jsonLDCfg, err := loadJSONLDConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+	workdayPython, err := loadWorkdayPython(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if workdayPython != "" {
+		if err := source.CheckWorkdayPython(context.Background(), workdayPython); err != nil {
+			log.Printf("%v: every Workday board will fail this run", err)
+		}
+	}
+	return initPollSources(nil, maxBodyBytes, prefilterPath, jsonLDCfg, workdayPython)
 }
 
 // initPollSources builds the clients for a poll: the Workday client gets
