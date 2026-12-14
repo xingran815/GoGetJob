@@ -197,6 +197,31 @@ the token.
 - Telegram rejects one alert's text (400 "message is too long" or an empty
   text): only that job fails; the next polls try it again, 3 tries in all.
 
+## Alert record and debug run (#59)
+
+Every alert send is recorded in the database, always: table `alert_sends`,
+one row per send, failed ones too (the exact text, the `scores` row it was
+built from, Telegram's status and message id, the error, `is_systemic`,
+the duration). Never the token or the chat ID. `migrate` creates it (010);
+`poll.sh` runs it before every poll. Rows are never deleted: only good jobs
+get an alert, so the table stays small.
+
+- Look at the sends: `docs/queries/alert-sends.sql` (all sends of one job,
+  the failed sends of the last 7 days, jobs that got more than one alert):
+
+  ```bash
+  ssh <vm> 'cd gogetjob && sqlite3 -readonly data/gogetjob.db < docs/queries/alert-sends.sql'
+  ```
+
+- See the alert one job would get, whatever its state, from its newest
+  `scores` row: it prints the message text and the `scores` row id. It
+  sends nothing and writes nothing, so it needs no `.env`. A job without
+  a `scores` row is an error.
+
+  ```bash
+  ssh <vm> 'cd gogetjob && bin/gogetjob notify -job 123'
+  ```
+
 ## Run only some stages (#57)
 
 For debugging, `poll -stages` runs only the named stages, in pipeline order

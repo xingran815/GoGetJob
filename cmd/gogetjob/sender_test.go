@@ -13,6 +13,9 @@ package main
 //     the start. The token is never in the error.
 //   - One poll run with the Telegram sender sends one message for a good
 //     job; Telegram being down fails the poll and counts no try.
+//   - No alert_sends row and no log line holds the bot token or the chat
+//     ID (#59), whether the send worked, failed for the alert or failed for
+//     every job.
 //
 // The fake Telegram is an httptest server; the helpers of poll_test.go and
 // poll_notify_test.go do the rest. All jobs here are made up. No network.
@@ -165,5 +168,47 @@ func TestRunPoll_TelegramDownFailsThePollAndCountsNoTry(t *testing.T) {
 	}
 	if attempts != 0 {
 		t.Errorf("attempts = %d, want 0: an outage uses up no try", attempts)
+	}
+}
+
+func TestRunPoll_TokenAndChatIDAreInNoAlertSendsRowAndNoLogLine(t *testing.T) {
+	answers := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"the send worked", http.StatusOK, `{"ok":true,"result":{"message_id":1}}`},
+		{"Telegram rejected the text", http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`},
+		{"a bad token, systemic", http.StatusUnauthorized, `{"ok":false,"error_code":401,"description":"Unauthorized"}`},
+	}
+	for _, answer := range answers {
+		t.Run(answer.name, func(t *testing.T) {
+			db := newTestDB(t)
+			addCompany(t, db, "exampleco")
+			fake := newFakeSource()
+			fake.setJobs("exampleco", keptJob)
+			sender, _ := newTelegramSender(t, answer.status, answer.body)
+			logOutput := captureLog(t)
+
+			_ = runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake),
+				testScoreConfig(), testNotifyConfig(sender)) // a systemic error fails the poll: allowed here
+
+			var rows, rowsWithSecret int
+			err := db.QueryRow(`
+				SELECT COUNT(*),
+				       COUNT(*) FILTER (WHERE instr(message_text || COALESCE(error, '') || COALESCE(http_status, '')
+				                                    || COALESCE(telegram_message_id, ''), ?) > 0
+				                           OR instr(message_text || COALESCE(error, ''), ?) > 0)
+				FROM alert_sends`, testChatID, "TEST-token").Scan(&rows, &rowsWithSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || rowsWithSecret != 0 {
+				t.Errorf("%d alert_sends rows, %d with the token or the chat ID; want 1 and 0", rows, rowsWithSecret)
+			}
+			if log := logOutput.String(); strings.Contains(log, "TEST-token") || strings.Contains(log, testChatID) {
+				t.Errorf("token or chat ID in the log:\n%s", log)
+			}
+		})
 	}
 }

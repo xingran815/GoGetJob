@@ -71,8 +71,9 @@ type linkPreviewOptions struct {
 //	{"ok":true,"result":{...}}
 //	{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 35","parameters":{"retry_after":35}}
 type apiAnswer struct {
-	OK          bool   `json:"ok"`
-	Description string `json:"description"` // why it failed, e.g. "Bad Request: chat not found"
+	OK          bool            `json:"ok"`
+	Result      json.RawMessage `json:"result"`      // the sent Message; read only for its id (messageIDOf)
+	Description string          `json:"description"` // why it failed, e.g. "Bad Request: chat not found"
 	Parameters  struct {
 		RetryAfter int `json:"retry_after"` // seconds to wait after a 429
 	} `json:"parameters"`
@@ -120,34 +121,40 @@ func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
 // failure wraps match.ErrNotifySystemic (see sortAnswer), so an outage
 // never uses up the tries of the best jobs. When ctx ends during the
 // request, the error wraps it too: the stage checks ctx.Err() itself.
-func (s *Sender) Send(ctx context.Context, alert match.Alert) error {
+//
+// The facts come back with an error too: the text always, the status when
+// an answer came, the message id when the send worked (#59).
+func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFacts, error) {
+	facts := match.AlertSendFacts{MessageText: FormatAlert(alert)}
 	body, err := json.Marshal(sendMessageRequest{
 		ChatID:      s.chatID,
-		Text:        formatAlert(alert),
+		Text:        facts.MessageText,
 		LinkPreview: linkPreviewOptions{IsDisabled: true},
 	})
 	if err != nil {
-		return fmt.Errorf("telegram: job %d: encode request: %w", alert.JobID, err)
+		return facts, fmt.Errorf("telegram: job %d: encode request: %w", alert.JobID, err)
 	}
 	requestURL := s.baseURL + "/bot" + s.token + "/sendMessage"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
 	if err != nil {
 		// A bad character in the token: url.Parse's error holds the URL.
-		return fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", alert.JobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", alert.JobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		// No answer: the network, DNS or Telegram is down, or the timeout.
-		return fmt.Errorf("telegram: job %d: send: %w: %w", alert.JobID, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: send: %w: %w", alert.JobID, match.ErrNotifySystemic, withoutURL(err))
 	}
 	defer resp.Body.Close()
 
-	if err := sortAnswer(resp); err != nil {
-		return fmt.Errorf("telegram: job %d: %w", alert.JobID, err)
+	facts.HTTPStatus = resp.StatusCode
+	facts.TelegramMessageID, err = sortAnswer(resp)
+	if err != nil {
+		return facts, fmt.Errorf("telegram: job %d: %w", alert.JobID, err)
 	}
-	return nil
+	return facts, nil
 }
 
 // withoutURL drops the request URL, and with it the token, from an error of
@@ -173,18 +180,19 @@ var textRejections = []string{
 	"text must be non-empty",
 }
 
-// sortAnswer reads Telegram's answer and puts a failure on one of two piles
-// (the rule of the notify stage's Sender, #41):
+// sortAnswer reads Telegram's answer: the sent message's id when it
+// worked, else it puts the failure on one of two piles (the rule of the
+// notify stage's Sender, #41):
 //
 //	400 with a textRejections description → this alert only: Telegram
 //	                                        rejected its text
 //	anything else                         → systemic (wraps match.ErrNotifySystemic):
 //	                                        any other 400, 401, 403, 404, 429,
 //	                                        5xx, an answer that is not JSON
-func sortAnswer(resp *http.Response) error {
+func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
-		return fmt.Errorf("status %d: read answer: %w: %w", resp.StatusCode, match.ErrNotifySystemic, err)
+		return 0, fmt.Errorf("status %d: read answer: %w: %w", resp.StatusCode, match.ErrNotifySystemic, err)
 	}
 	var answer apiAnswer
 	decodeErr := json.Unmarshal(data, &answer)
@@ -194,27 +202,38 @@ func sortAnswer(resp *http.Response) error {
 
 	switch status := resp.StatusCode; {
 	case status == http.StatusOK && decodeErr == nil && answer.OK:
-		return nil
+		return messageIDOf(answer.Result), nil
 	case status == http.StatusBadRequest && strings.Contains(answer.Description, "chat not found"):
-		return fmt.Errorf("chat not found (400), check %s: %w", ChatIDEnv, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("chat not found (400), check %s: %w", ChatIDEnv, match.ErrNotifySystemic)
 	case status == http.StatusBadRequest && isTextRejected(answer.Description):
-		return fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
+		return 0, fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
 	case status == http.StatusBadRequest:
-		return fmt.Errorf("bad request (400: %s), check %s, or this job's text if every poll stops at this job: %w",
+		return 0, fmt.Errorf("bad request (400: %s), check %s, or this job's text if every poll stops at this job: %w",
 			answer.Description, ChatIDEnv, match.ErrNotifySystemic)
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
+		return 0, fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
 	case status == http.StatusUnauthorized:
-		return fmt.Errorf("bad bot token (401), check %s: %w", TokenEnv, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("bad bot token (401), check %s: %w", TokenEnv, match.ErrNotifySystemic)
 	case status == http.StatusForbidden:
-		return fmt.Errorf("bot may not write to the chat (403: %s): %w", answer.Description, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("bot may not write to the chat (403: %s): %w", answer.Description, match.ErrNotifySystemic)
 	case status == http.StatusNotFound:
-		return fmt.Errorf("bot API not found (404), check %s: %w", TokenEnv, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("bot API not found (404), check %s: %w", TokenEnv, match.ErrNotifySystemic)
 	case decodeErr != nil:
-		return fmt.Errorf("status %d: answer is not JSON: %w: %w", status, match.ErrNotifySystemic, decodeErr)
+		return 0, fmt.Errorf("status %d: answer is not JSON: %w: %w", status, match.ErrNotifySystemic, decodeErr)
 	default:
-		return fmt.Errorf("status %d: %s: %w", status, answer.Description, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("status %d: %s: %w", status, answer.Description, match.ErrNotifySystemic)
 	}
+}
+
+// messageIDOf reads the message id out of a sendMessage answer's result,
+// {"message_id":4711,...}. 0 when it holds none: the send still worked, so
+// a strange result must not make it a failure (the job would be sent again).
+func messageIDOf(result json.RawMessage) int64 {
+	var message struct {
+		MessageID int64 `json:"message_id"`
+	}
+	_ = json.Unmarshal(result, &message) // best effort: the id is only for alert_sends
+	return message.MessageID
 }
 
 // isTextRejected reports whether a 400's description is one of

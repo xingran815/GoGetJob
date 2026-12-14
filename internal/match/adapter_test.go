@@ -289,7 +289,8 @@ type fakeSenderAdapter struct {
 
 // Send turns the alert into a testAlert and passes it to the fake. The
 // fake's systemic error becomes ErrNotifySystemic; both stay in the chain.
-func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) error {
+// The facts are the fake's (fakeSendFacts), with or without an error.
+func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) (AlertSendFacts, error) {
 	err := a.fake.send(ctx, testAlert{
 		JobID:          alert.JobID,
 		Company:        alert.Company,
@@ -304,10 +305,11 @@ func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) error {
 		PostingURL: alert.PostingURL,
 		JobPageURL: alert.JobPageURL,
 	})
+	facts := fakeSendFacts(alert.JobID, err)
 	if errors.Is(err, errFakeSendSystemic) {
-		return fmt.Errorf("%w: %w", ErrNotifySystemic, err)
+		return facts, fmt.Errorf("%w: %w", ErrNotifySystemic, err)
 	}
-	return err
+	return facts, err
 }
 
 // ---------------------------------------------------------------------------

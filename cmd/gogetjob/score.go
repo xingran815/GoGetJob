@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,20 +16,27 @@ import (
 	"gogetjob/internal/match"
 )
 
-// parseScoreFlags reads the flags after `score` and returns the job id.
-// A missing or bad -job, or an argument that is not a flag (`score 12`
-// instead of `score -job 12`), is an error.
+// parseScoreFlags reads the flags after `score` and returns the job id
+// (parseJobFlag).
 func parseScoreFlags(args []string) (jobID int64, err error) {
-	scoreFlags := flag.NewFlagSet("score", flag.ContinueOnError)
-	jobFlag := scoreFlags.Int64("job", 0, "id of the job to send to the model now (jobs.id), whatever its state")
-	if err := scoreFlags.Parse(args); err != nil {
+	return parseJobFlag("score", "id of the job to send to the model now (jobs.id), whatever its state", args)
+}
+
+// parseJobFlag reads the one flag of a debug run, -job N, after
+// subcommand (`score`, `notify`), and returns the job id. jobUsage is the
+// flag's help text. A missing or bad -job, or an argument that is not a
+// flag (`score 12` instead of `score -job 12`), is an error.
+func parseJobFlag(subcommand, jobUsage string, args []string) (jobID int64, err error) {
+	jobFlags := flag.NewFlagSet(subcommand, flag.ContinueOnError)
+	jobFlag := jobFlags.Int64("job", 0, jobUsage)
+	if err := jobFlags.Parse(args); err != nil {
 		return 0, err
 	}
-	if scoreFlags.NArg() > 0 {
-		return 0, fmt.Errorf("score: unexpected argument %q: use -job N", scoreFlags.Arg(0))
+	if jobFlags.NArg() > 0 {
+		return 0, fmt.Errorf("%s: unexpected argument %q: use -job N", subcommand, jobFlags.Arg(0))
 	}
 	if *jobFlag <= 0 {
-		return 0, errors.New("score: -job N is required, N is a job id (jobs.id)")
+		return 0, fmt.Errorf("%s: -job N is required, N is a job id (jobs.id)", subcommand)
 	}
 	return *jobFlag, nil
 }

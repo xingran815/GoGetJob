@@ -58,12 +58,13 @@ type recordingSender struct {
 	isSystemic bool
 }
 
-func (s *recordingSender) Send(_ context.Context, alert match.Alert) error {
+func (s *recordingSender) Send(_ context.Context, alert match.Alert) (match.AlertSendFacts, error) {
 	s.alerts = append(s.alerts, alert)
 	if s.isSystemic {
-		return fmt.Errorf("%w: test: the bot token is wrong (made up)", match.ErrNotifySystemic)
+		return match.AlertSendFacts{MessageText: "made up", HTTPStatus: 401},
+			fmt.Errorf("%w: test: the bot token is wrong (made up)", match.ErrNotifySystemic)
 	}
-	return nil
+	return match.AlertSendFacts{MessageText: "made up", HTTPStatus: 200, TelegramMessageID: 1}, nil
 }
 
 // testNotifyConfig is the notify config of #41 with sender.
