@@ -57,6 +57,8 @@ staticcheck ./...                # bugs + style; all checks via staticcheck.conf
 go test ./...                    # all tests
 go test -race ./...              # all tests with the race detector, as CI runs them
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
+go run ./cmd/gogetjob poll -stages detail,score,notify   # only these stages; names: fetch, prefilter, detail, score, notify
+                                                        # pipeline order whatever the typed order; no -stages = all five
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
                                                         # jsonld slug: the https list URL, a sitemap or a careers page
