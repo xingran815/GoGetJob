@@ -89,6 +89,7 @@ func TestRealScorer_RecordedAnswerBecomesAScoreAnswer(t *testing.T) {
 		CachedTokens:  1113,
 		OutputTokens:  543,
 	}
+	answer.Facts = ScoreCallFacts{} // the call's facts: score_calls_test.go
 	if answer != want {
 		t.Errorf("answer =\n  %+v\nwant\n  %+v", answer, want)
 	}
@@ -667,11 +668,13 @@ func newFakeAnthropicAPI(t *testing.T, status int, body []byte) *fakeAnthropicAP
 // startFakeAnthropicAPI starts handler as the Anthropic API for this test:
 // the SDK reads ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (a made-up key)
 // from the environment. "x-should-retry: false" turns off the SDK's own
-// retries, so a 429 comes back at once.
+// retries, so a 429 comes back at once. Every answer carries the header
+// request-id: fakeRequestID.
 func startFakeAnthropicAPI(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("x-should-retry", "false")
+		w.Header().Set("request-id", fakeRequestID)
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -679,6 +682,9 @@ func startFakeAnthropicAPI(t *testing.T, handler http.HandlerFunc) {
 	t.Setenv("ANTHROPIC_API_KEY", "made-up-test-key")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // set in the shell, it would only add a warning
 }
+
+// fakeRequestID is the request-id header of every answer of the fake API.
+const fakeRequestID = "req_made_up"
 
 // lastHeader returns the headers of the last request.
 func (f *fakeAnthropicAPI) lastHeader() http.Header {
@@ -727,6 +733,7 @@ type sentRequest struct {
 		} `json:"format"`
 	} `json:"output_config"`
 	Fallbacks json.RawMessage `json:"fallbacks"` // "default", or a list
+	Thinking  json.RawMessage `json:"thinking"`  // nil = not sent
 }
 
 // systemText is the text of every system block, joined.

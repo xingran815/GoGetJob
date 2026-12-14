@@ -135,6 +135,7 @@ type testScoreConfig struct {
 	RequestTimeout time.Duration    // score.request_timeout: the deadline of one call
 	Workers        int              // score.workers: the most calls running at the same time
 	Weights        testScoreWeights // score.weights
+	KeepCallsDays  int              // score.keep_calls_days: score_calls rows older than this are deleted; 0 = keep forever (#58)
 }
 
 // testScoreWeights says how much each category counts in overall.
@@ -150,6 +151,17 @@ type testScoreWeights struct {
 const (
 	testScoreModel         = "fake-model"
 	testScorePromptVersion = "score-test-00000000"
+)
+
+// The call facts the adapter gives every call of the fake (#58): they go
+// into score_calls and score_prompts.
+const (
+	testScoreSystemPrompt = "Made-up scoring instructions and profile."
+	testScoreEffort       = "low"
+	testScoreMaxTokens    = 16000
+	testScoreMessageID    = "msg_fake_made_up"
+	testScoreRequestID    = "req_fake_made_up"
+	testScoreStopReason   = "end_turn"
 )
 
 // errScoreStageNotConnected is what callScoreStage returns until you
@@ -189,6 +201,7 @@ func callScoreStage(ctx context.Context, db *sql.DB, scorer *fakeScorer, cfg tes
 		MaxPerDay:      cfg.MaxPerDay,
 		RequestTimeout: cfg.RequestTimeout,
 		Workers:        cfg.Workers,
+		KeepCallsDays:  cfg.KeepCallsDays,
 		Weights: ScoreWeights{
 			TechFit:      cfg.Weights.TechFit,
 			RoleFit:      cfg.Weights.RoleFit,
@@ -208,24 +221,37 @@ type fakeScorerAdapter struct {
 }
 
 // Score passes the job to the fake and turns its answer into a ScoreAnswer.
-// The answer text goes on as it is: the stage decodes it.
+// The answer text goes on as it is: the stage decodes it. Like the real
+// scorer, it returns what it knows about the call also with an error: the
+// request's facts, but no answer.
 func (a fakeScorerAdapter) Score(ctx context.Context, job JobToScore) (ScoreAnswer, error) {
+	answer := ScoreAnswer{
+		PromptVersion: testScorePromptVersion,
+		Facts: ScoreCallFacts{
+			SystemPrompt:   testScoreSystemPrompt,
+			UserMessage:    formatJobMessage(job),
+			RequestedModel: testScoreModel,
+			Effort:         testScoreEffort,
+			MaxTokens:      testScoreMaxTokens,
+		},
+	}
 	// testScoreJob has the same fields as JobToScore, so Go converts it directly.
-	answer, err := a.fake.score(ctx, testScoreJob(job))
+	fakeAnswer, err := a.fake.score(ctx, testScoreJob(job))
 	if errors.Is(err, errFakeSystemic) {
-		return ScoreAnswer{}, fmt.Errorf("%w: %w", ErrScoreSystemic, err)
+		return answer, fmt.Errorf("%w: %w", ErrScoreSystemic, err)
 	}
 	if err != nil {
-		return ScoreAnswer{}, err
+		return answer, err
 	}
-	return ScoreAnswer{
-		Text:          answer.Text,
-		Model:         testScoreModel,
-		PromptVersion: testScorePromptVersion,
-		InputTokens:   int64(answer.InputTokens),
-		CachedTokens:  int64(answer.CachedTokens),
-		OutputTokens:  int64(answer.OutputTokens),
-	}, nil
+	answer.Text = fakeAnswer.Text
+	answer.Model = testScoreModel
+	answer.InputTokens = int64(fakeAnswer.InputTokens)
+	answer.CachedTokens = int64(fakeAnswer.CachedTokens)
+	answer.OutputTokens = int64(fakeAnswer.OutputTokens)
+	answer.Facts.StopReason = testScoreStopReason
+	answer.Facts.MessageID = testScoreMessageID
+	answer.Facts.RequestID = testScoreRequestID
+	return answer, nil
 }
 
 // ---------------------------------------------------------------------------

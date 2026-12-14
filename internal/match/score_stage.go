@@ -32,6 +32,7 @@ const (
 	DefaultScoreMaxPerDay      = 150               // scoring calls in scoreDay, failed ones included
 	DefaultScoreRequestTimeout = 120 * time.Second // one call: the model thinks before it answers
 	DefaultScoreWorkers        = 2                 // calls running at the same time
+	DefaultScoreKeepCallsDays  = 30                // days a score_calls row is kept (#58)
 )
 
 // DefaultScoreWeights are the weights of overall when config.yaml sets none.
@@ -70,7 +71,8 @@ const (
 // Scorer scores one job. anthropicClient is the real one (#39); the tests
 // use a fake (score_fake_test.go). An error that wraps ErrScoreSystemic
 // would hit every job the same way: the stage stops the run. Any other
-// error is for this job only.
+// error is for this job only. With an error too, Score returns what it
+// knows about the call (ScoreAnswer), for its score_calls row (#58).
 type Scorer interface {
 	Score(ctx context.Context, job JobToScore) (ScoreAnswer, error)
 }
@@ -86,16 +88,42 @@ type JobToScore struct {
 	Text           string // jobs.description: every quote must come from it
 }
 
-// ScoreAnswer is what the scorer returns when the call worked. The stage
-// decodes and checks Text itself, so every check is in one place. Each
-// field goes into the scores row.
+// ScoreAnswer is what the scorer returns about one call. When the call
+// worked, the stage decodes and checks Text itself, so every check is in
+// one place, and the fields go into the scores row. With an error, it
+// holds what came back: the request's facts always, the answer's when one
+// came (a refusal, a cut-off answer). Every field goes into score_calls.
 type ScoreAnswer struct {
-	Text          string // the model's answer, JSON in scoreSchema → result_json
-	Model         string // the model that really answered, e.g. "claude-sonnet-5-5" → model
-	PromptVersion string // e.g. "score-v1-3fa2c9e1", see promptVersion → prompt_version
-	InputTokens   int64  // every input token: not cached + written to the cache + read from it → input_tokens
-	CachedTokens  int64  // input tokens read from the prompt cache → cached_tokens
-	OutputTokens  int64  // tokens the model wrote, thinking included → output_tokens
+	Text          string         // the model's answer, JSON in scoreSchema → result_json; "" = none came
+	Model         string         // the model that really answered, e.g. "claude-sonnet-5-5" → model
+	PromptVersion string         // e.g. "score-v1-3fa2c9e1", see promptVersion → prompt_version
+	InputTokens   int64          // every input token: not cached + written to the cache + read from it → input_tokens
+	CachedTokens  int64          // input tokens read from the prompt cache → cached_tokens
+	OutputTokens  int64          // tokens the model wrote, thinking included → output_tokens
+	Facts         ScoreCallFacts // what only score_calls and score_prompts keep (#58)
+}
+
+// ScoreCallFacts are the facts of one call that only score_calls and
+// score_prompts keep (#58), and the thinking summary the debug run prints.
+// "" or 0 = unknown, or no answer came.
+type ScoreCallFacts struct {
+	SystemPrompt     string // the whole system prompt → score_prompts, once per prompt version
+	UserMessage      string // the exact user message sent (formatJobMessage)
+	RequestedModel   string // the model asked for: score.model or the default
+	Effort           string // score.effort or the default, e.g. "low"
+	MaxTokens        int64  // the request's max_tokens
+	StopReason       string // why the model stopped, e.g. "end_turn", "max_tokens", "refusal"
+	RefusalCategory  string // stop_details.category of a refusal, e.g. "cyber"
+	MessageID        string // the answer's id, e.g. "msg_01…"
+	RequestID        string // the request-id header of the API's last answer, e.g. "req_01…"
+	CacheWriteTokens int64  // input tokens written to the prompt cache
+	ThinkingSummary  string // the model's thinking, summarized: printed by the debug run, not stored
+}
+
+// uncachedInputTokens are the input tokens neither written to the cache
+// nor read from it: score_calls.input_tokens, as the API counts them.
+func (answer ScoreAnswer) uncachedInputTokens() int64 {
+	return answer.InputTokens - answer.Facts.CacheWriteTokens - answer.CachedTokens
 }
 
 // ScoreConfig is what the scoring stage needs for one run: the scorer, as
@@ -110,6 +138,7 @@ type ScoreConfig struct {
 	Workers        int           // most calls running at the same time; below 1 means 1
 	Weights        ScoreWeights  // how much each category counts in overall
 	BoostWords     []string      // words that move a job up the queue (#40); none = newest first
+	KeepCallsDays  int           // score_calls rows older than this many days are deleted at the start; 0 = keep forever
 }
 
 // ScoreWeights says how much each category counts in overall
@@ -153,10 +182,22 @@ type scoreCounts struct {
 // scoreOutcome is what a worker sends the writer about one job.
 type scoreOutcome struct {
 	job     detailedJob
+	call    callRecord    // the call as it went, for its score_calls row
 	checked checkedAnswer // the answer; only when err is nil
 	err     error         // the call failed, or the answer failed a check
 	cutOff  bool          // err came from the stop, not from the job
 }
+
+// callRecord is one call as the stage saw it (#58).
+type callRecord struct {
+	isSent   bool          // false: no call went out (job text over the limit), so no row
+	isDebug  bool          // made by the debug run (RunScoreDebug), not the stage
+	answer   ScoreAnswer   // what the scorer returned, also with an error
+	duration time.Duration // from the call's start to its return
+}
+
+// noScoresRow is the scoresID of a call that made no scores row.
+const noScoresRow = 0
 
 // scoreJobs scores the jobs with cfg.Workers workers. A worker only calls
 // the scorer and checks the answer (scoreOneJob). One goroutine, the
@@ -199,12 +240,12 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 				if stopCtx.Err() != nil {
 					continue // stopped: take the job, call nothing (return would leave jobs in work)
 				}
-				checked, err := scoreOneJob(stopCtx, job, cfg)
-				cutOff := err != nil && stopCtx.Err() != nil // asked before this worker's own stop below
-				if errors.Is(err, ErrScoreSystemic) {
+				outcome := scoreOneJob(stopCtx, job, cfg)
+				outcome.cutOff = outcome.err != nil && stopCtx.Err() != nil // asked before this worker's own stop below
+				if errors.Is(outcome.err, ErrScoreSystemic) {
 					stop() // at once: before any worker starts another call
 				}
-				outcomes <- scoreOutcome{job: job, checked: checked, err: err, cutOff: cutOff}
+				outcomes <- outcome
 			}
 		})
 	}
@@ -266,6 +307,10 @@ func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome
 //	answer passes, but the job is no longer 'detailed' → one unscored_calls
 //	                                        row, nothing else
 //
+// In every line, a call that was sent also gets its score_calls row
+// (saveScoreCall, #58). It is written last: if it fails, the rows the cap
+// per day and the attempts need are saved already.
+//
 // It returns an error only when the run must stop: then the error says
 // why, and RunScore returns it, so the poll shows it. A database error
 // stops the run too. A systemic error from another job does not keep an
@@ -277,37 +322,44 @@ func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *
 	switch {
 	case errors.Is(err, ErrScoreSystemic):
 		// Every job would fail the same way: nothing is this job's fault.
-		return fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
+		// Join: a failed record must not hide why the run stops.
+		stopErr := fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
+		if recordErr := saveScoreCall(ctx, db, outcome, noScoresRow, changedAt); recordErr != nil {
+			return errors.Join(stopErr, recordErr)
+		}
+		return stopErr
 	case outcome.cutOff:
 		// The run stopped during the call (another job's systemic error, or
 		// the run was cancelled), not just the call's own deadline: not this
-		// job's fault, so no attempt is counted.
-		return nil
+		// job's fault, so no attempt is counted. The call went out and is
+		// paid for: WithoutCancel records it even in a cancelled run.
+		return saveScoreCall(context.WithoutCancel(ctx), db, outcome, noScoresRow, changedAt)
 	case err != nil:
 		if err := saveScoreFailure(ctx, db, job.ID, err, changedAt); err != nil {
 			return err
 		}
 		counts.failed++
 		log.Printf("match: score failed job=%d attempt=%d of %d: %v", job.ID, job.Attempts+1, maxScoreAttempts, err)
+		return saveScoreCall(ctx, db, outcome, noScoresRow, changedAt)
 	default:
-		saved, err := saveScore(ctx, db, job.ID, outcome.checked, changedAt)
+		scoresID, err := saveScore(ctx, db, job.ID, outcome.checked, changedAt)
 		if err != nil {
 			return err
 		}
-		if !saved {
+		if scoresID == noScoresRow {
 			if err := saveUnscoredCall(ctx, db, job.ID, changedAt); err != nil {
 				return err
 			}
 			log.Printf("match: score skip job=%d: its state changed since the load; not saved, the call still counts for the cap per day", job.ID)
-			return nil
+			return saveScoreCall(ctx, db, outcome, noScoresRow, changedAt)
 		}
 		counts.scored++
 		counts.quotesRemoved += outcome.checked.QuotesRemoved
 		counts.tokensIn += outcome.checked.Answer.InputTokens
 		counts.tokensCached += outcome.checked.Answer.CachedTokens
 		counts.tokensOut += outcome.checked.Answer.OutputTokens
+		return saveScoreCall(ctx, db, outcome, scoresID, changedAt)
 	}
-	return nil
 }
 
 // countDetailedJobs counts the listed jobs in state 'detailed', in two
@@ -416,20 +468,25 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []s
 // checks the answer. It touches no database. An answer that fails a check
 // is an error for this job, like a failed call. It is a function of its own
 // so that defer cancel() runs after each call, not at the end of the run.
-func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) (checkedAnswer, error) {
+// The outcome's cutOff is left to the caller.
+func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOutcome {
 	// A text over the limit is never sent: an error for this job, no call.
 	if length := utf8.RuneCountInString(job.Input.Text); length > maxScoreTextLength {
-		return checkedAnswer{}, fmt.Errorf("%w: %d characters, the limit is %d: not sent to the scorer", errJobTextTooLong, length, maxScoreTextLength)
+		err := fmt.Errorf("%w: %d characters, the limit is %d: not sent to the scorer", errJobTextTooLong, length, maxScoreTextLength)
+		return scoreOutcome{job: job, err: err}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 	defer cancel()
 
+	start := time.Now() // only for the call's duration: stored times come from the run's clock
 	answer, err := cfg.Scorer.Score(callCtx, job.Input)
+	call := callRecord{isSent: true, answer: answer, duration: time.Since(start)}
 	if err != nil {
-		return checkedAnswer{}, err
+		return scoreOutcome{job: job, call: call, err: err}
 	}
-	return checkAnswer(answer, job.Input.Text, cfg.Weights)
+	checked, err := checkAnswer(answer, job.Input.Text, cfg.Weights)
+	return scoreOutcome{job: job, call: call, checked: checked, err: err}
 }
 
 // checkAnswer decodes the scorer's answer (decodeJobScore), removes the
@@ -570,19 +627,20 @@ func computeOverall(score JobScore, weights ScoreWeights) float64 {
 
 // saveScore saves a checked answer: state 'scored' and one new scores row,
 // together in one small transaction, opened only after the call has
-// answered. Old scores rows of the job stay as history. saved is false when
-// the job is no longer 'detailed' (it changed since the load): then nothing
+// answered. Old scores rows of the job stay as history. scoresID is the
+// new row's id, for the call's score_calls row; it is noScoresRow when the
+// job is no longer 'detailed' (it changed since the load): then nothing
 // is written.
-func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnswer, changedAt string) (saved bool, err error) {
+func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnswer, changedAt string) (scoresID int64, err error) {
 	// categories = the answer's "categories" object, invented quotes removed.
 	categories, err := json.Marshal(checked.Score.Categories)
 	if err != nil {
-		return false, fmt.Errorf("score: save job %d: categories: %w", jobID, err)
+		return noScoresRow, fmt.Errorf("score: save job %d: categories: %w", jobID, err)
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("score: save job %d: begin: %w", jobID, err)
+		return noScoresRow, fmt.Errorf("score: save job %d: begin: %w", jobID, err)
 	}
 	defer tx.Rollback() // does nothing after a successful Commit
 
@@ -594,33 +652,38 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 		WHERE job_id = ? AND state = ?`,
 		stateScored, changedAt, jobID, stateDetailed)
 	if err != nil {
-		return false, fmt.Errorf("score: save job %d: state: %w", jobID, err)
+		return noScoresRow, fmt.Errorf("score: save job %d: state: %w", jobID, err)
 	}
 	movedRows, err := result.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("score: save job %d: state: %w", jobID, err)
+		return noScoresRow, fmt.Errorf("score: save job %d: state: %w", jobID, err)
 	}
 	if movedRows == 0 {
-		return false, nil // the deferred Rollback ends the transaction
+		return noScoresRow, nil // the deferred Rollback ends the transaction
 	}
 
 	// 2. The scores row. result_json is the answer as the model sent it,
 	// invented quotes included: they show what the model did. A nil salary
 	// text is stored as NULL.
 	answer := checked.Answer
-	if _, err := tx.ExecContext(ctx, `
+	inserted, err := tx.ExecContext(ctx, `
 		INSERT INTO scores (job_id, overall, categories, reasoning, salary_estimate, model, prompt_version,
 		                    created_at, result_json, input_tokens, cached_tokens, output_tokens)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		jobID, checked.Overall, string(categories), checked.Score.Summary, checked.Score.Salary.Text,
 		answer.Model, answer.PromptVersion, changedAt, answer.Text,
-		answer.InputTokens, answer.CachedTokens, answer.OutputTokens); err != nil {
-		return false, fmt.Errorf("score: save job %d: scores row: %w", jobID, err)
+		answer.InputTokens, answer.CachedTokens, answer.OutputTokens)
+	if err != nil {
+		return noScoresRow, fmt.Errorf("score: save job %d: scores row: %w", jobID, err)
+	}
+	scoresID, err = inserted.LastInsertId()
+	if err != nil {
+		return noScoresRow, fmt.Errorf("score: save job %d: scores row id: %w", jobID, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("score: save job %d: commit: %w", jobID, err)
+		return noScoresRow, fmt.Errorf("score: save job %d: commit: %w", jobID, err)
 	}
-	return true, nil
+	return scoresID, nil
 }
 
 // saveScoreFailure records one failed call, or an answer that failed a
@@ -656,6 +719,78 @@ func saveUnscoredCall(ctx context.Context, db *sql.DB, jobID int64, calledAt str
 		jobID, calledAt)
 	if err != nil {
 		return fmt.Errorf("score: save call of job %d: %w", jobID, err)
+	}
+	return nil
+}
+
+// saveScoreCall records one sent call (#58): its system prompt in
+// score_prompts, if that prompt version is not there yet, and one
+// score_calls row. scoresID is the scores row the call made, or
+// noScoresRow. A job whose call was never sent (text over the limit) gets
+// no row: then it does nothing. Rules: score_calls_test.go.
+func saveScoreCall(ctx context.Context, db *sql.DB, outcome scoreOutcome, scoresID int64, calledAt string) error {
+	call := outcome.call
+	if !call.isSent {
+		return nil
+	}
+	answer, facts := call.answer, call.answer.Facts
+	if answer.PromptVersion != "" {
+		// ON CONFLICT DO NOTHING: the first text of a version stays.
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO score_prompts (prompt_version, system_prompt, first_used_at)
+			VALUES (?, ?, ?)
+			ON CONFLICT (prompt_version) DO NOTHING`,
+			answer.PromptVersion, facts.SystemPrompt, calledAt); err != nil {
+			return fmt.Errorf("score: save prompt %s: %w", answer.PromptVersion, err)
+		}
+	}
+
+	var scoresIDOrNull, errorOrNull any // nil = NULL
+	if scoresID != noScoresRow {
+		scoresIDOrNull = scoresID
+	}
+	if outcome.err != nil {
+		errorOrNull = outcome.err.Error()
+	}
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO score_calls (job_id, called_at, prompt_version, user_message, requested_model, effort, max_tokens,
+		                         answer_text, stop_reason, refusal_category, model, message_id, request_id,
+		                         input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, duration_ms,
+		                         error, quotes_removed, scores_id, is_debug)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		outcome.job.ID, calledAt, answer.PromptVersion, facts.UserMessage, facts.RequestedModel, facts.Effort, facts.MaxTokens,
+		nullIfEmpty(answer.Text), nullIfEmpty(facts.StopReason), nullIfEmpty(facts.RefusalCategory), nullIfEmpty(answer.Model),
+		nullIfEmpty(facts.MessageID), nullIfEmpty(facts.RequestID),
+		answer.uncachedInputTokens(), facts.CacheWriteTokens, answer.CachedTokens, answer.OutputTokens, call.duration.Milliseconds(),
+		errorOrNull, outcome.checked.QuotesRemoved, scoresIDOrNull, call.isDebug)
+	if err != nil {
+		return fmt.Errorf("score: save call of job %d: %w", outcome.job.ID, err)
+	}
+	return nil
+}
+
+// deleteOldScoreCalls deletes the score_calls rows made more than keepDays
+// days before now (score.keep_calls_days, #58); keepDays 0 keeps every
+// row. scores and score_prompts rows are never deleted.
+func deleteOldScoreCalls(ctx context.Context, db *sql.DB, keepDays int, now time.Time) error {
+	if keepDays <= 0 {
+		return nil
+	}
+	// All times are UTC RFC 3339 text, so they compare correctly as strings.
+	oldestKeptAt := now.AddDate(0, 0, -keepDays).UTC().Format(time.RFC3339)
+	result, err := db.ExecContext(ctx, `
+		DELETE FROM score_calls
+		WHERE called_at < ?`,
+		oldestKeptAt)
+	if err != nil {
+		return fmt.Errorf("score: delete old calls: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("score: delete old calls: %w", err)
+	}
+	if deleted > 0 {
+		log.Printf("match: score deleted old calls=%d keep_calls_days=%d", deleted, keepDays)
 	}
 	return nil
 }

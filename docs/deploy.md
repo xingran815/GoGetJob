@@ -106,6 +106,36 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
 - `score.model` and `score.effort` in `config.yaml` are optional; left
   out, the defaults in `internal/match/score.go` apply.
 
+## Scoring record and debug run (#58)
+
+Every scoring call is recorded in the database, always: table
+`score_calls` (the text sent, the answer, failed calls too) and
+`score_prompts` (the whole system prompt, once per `prompt_version`).
+`migrate` creates both (009); `poll.sh` runs it before every poll.
+
+- Old calls: the scoring stage deletes `score_calls` rows older than
+  `score.keep_calls_days` (default 30; 0 = keep forever) at its start. A
+  negative value stops the poll at start. `scores` and `score_prompts`
+  rows are never deleted. About 1.5 MB a day at the cap of 150 calls.
+- Look at the calls: `docs/queries/score-calls.sql` (all calls of one job,
+  the failed calls of the last 7 days, tokens per day):
+
+  ```bash
+  ssh <vm> 'cd gogetjob && sqlite3 -readonly data/gogetjob.db < docs/queries/score-calls.sql'
+  ```
+
+- Send one job to the model now, whatever its state, and see everything
+  (prompt version, user message, thinking summary, answer, checks, ids,
+  tokens). It writes one `score_calls` row with `is_debug = 1` and nothing
+  else: no score, no state change, no alert, not counted for
+  `score.max_per_day`. It costs one call.
+
+  ```bash
+  ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && bin/gogetjob score -job 123'
+  ```
+
+  The output holds the job text: it goes to your terminal, not to a log.
+
 ## Telegram alerts (#43)
 
 Alerts go to the owner's phone through a Telegram bot. The sender reads two

@@ -36,9 +36,10 @@ var (
 )
 
 type anthropicConfig struct {
-	maxTokens int64
-	model     string
-	effort    anthropic.OutputConfigEffort
+	maxTokens       int64
+	model           string
+	effort          anthropic.OutputConfigEffort
+	isThinkingShown bool // ask for the summary of the model's thinking: the debug run only (#58)
 }
 
 // anthropicClient is the real Scorer: one Claude API call per job.
@@ -129,6 +130,21 @@ func NewAnthropicScorer(model string, effort anthropic.OutputConfigEffort, profi
 	return newAnthropicClient(newAnthropicConfig(0, model, effort), profile), nil
 }
 
+// NewAnthropicDebugScorer is NewAnthropicScorer for the debug run
+// (`gogetjob score -job N`, #58): it also asks for the summary of the
+// model's thinking (thinking: adaptive, display "summarized"). The scorer
+// of poll sends no thinking field; the current models (Sonnet 5.5, Opus
+// 5.5) then think adaptively too, so only what is shown differs.
+func NewAnthropicDebugScorer(model string, effort anthropic.OutputConfigEffort, profilePath string) (Scorer, error) {
+	profile, err := readScoreProfile(profilePath)
+	if err != nil {
+		return nil, err
+	}
+	config := newAnthropicConfig(0, model, effort)
+	config.isThinkingShown = true
+	return newAnthropicClient(config, profile), nil
+}
+
 // readScoreProfile reads the private profile (profile/score-profile.md,
 // git-ignored) that every job is scored against. A missing or empty file
 // is an error: it must stop the start, not fail every job one by one.
@@ -153,42 +169,63 @@ func promptVersion(profile string) string {
 }
 
 // Score sends one job to the model and returns its answer text as it came:
-// the stage decodes and checks it (checkAnswer). The rules and their tests
-// are at the top of score_real_test.go.
+// the stage decodes and checks it (checkAnswer). With an error too, the
+// answer holds what came back, for score_calls (#58): the request's facts
+// always; text, model, tokens and ids when an answer came (a refusal, a
+// cut-off answer). The rules and their tests are at the top of
+// score_real_test.go and score_calls_test.go.
 func (c *anthropicClient) Score(ctx context.Context, job JobToScore) (ScoreAnswer, error) {
-	message, err := c.sendMessage(ctx, job)
-	if err != nil {
-		return ScoreAnswer{}, err
+	userMessage := formatJobMessage(job)
+	answer := ScoreAnswer{
+		PromptVersion: c.promptVersion,
+		Facts: ScoreCallFacts{
+			SystemPrompt:   c.systemPrompt,
+			UserMessage:    userMessage,
+			RequestedModel: c.config.model,
+			Effort:         string(c.config.effort),
+			MaxTokens:      c.config.maxTokens,
+		},
 	}
-	text, err := readAnswerText(message)
+	message, requestID, err := c.sendMessage(ctx, userMessage)
+	answer.Facts.RequestID = requestID
 	if err != nil {
-		return ScoreAnswer{}, err
+		return answer, err
 	}
+	addMessageFacts(&answer, message)
+	return answer, checkStopReason(message)
+}
 
+// addMessageFacts copies what the API's answer says into answer: text,
+// model, tokens, stop reason, refusal category, message id and the
+// thinking summary.
+func addMessageFacts(answer *ScoreAnswer, message *anthropic.BetaMessage) {
 	// After a refusal fallback, usage counts only the model that answered:
 	// the attempt that declined is billed, but not counted here (rare; its
 	// tokens are in usage.iterations).
 	usage := message.Usage
-	return ScoreAnswer{
-		Text:          text,
-		Model:         message.Model, // after a refusal fallback: the model that took over
-		PromptVersion: c.promptVersion,
-		InputTokens:   usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens,
-		CachedTokens:  usage.CacheReadInputTokens,
-		OutputTokens:  usage.OutputTokens,
-	}, nil
+	answer.Text, answer.Facts.ThinkingSummary = readContentTexts(message)
+	answer.Model = message.Model // after a refusal fallback: the model that took over
+	answer.InputTokens = usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
+	answer.CachedTokens = usage.CacheReadInputTokens
+	answer.OutputTokens = usage.OutputTokens
+	answer.Facts.CacheWriteTokens = usage.CacheCreationInputTokens
+	answer.Facts.StopReason = string(message.StopReason)
+	answer.Facts.RefusalCategory = string(message.StopDetails.Category)
+	answer.Facts.MessageID = message.ID
 }
 
-// sendMessage sends one job: the system prompt with the cache mark first,
-// then everything about the job, so the cache can serve the start of every
-// call. fallbacks "default": when the model declines for a safety reason,
-// the API asks another model in the same call (a beta, hence Beta.Messages).
-func (c *anthropicClient) sendMessage(ctx context.Context, job JobToScore) (*anthropic.BetaMessage, error) {
+// sendMessage sends one job's user message: the system prompt with the
+// cache mark first, then everything about the job, so the cache can serve
+// the start of every call. fallbacks "default": when the model declines for
+// a safety reason, the API asks another model in the same call (a beta,
+// hence Beta.Messages). requestID is the request-id header of the API's
+// last answer, also with an error; "" when none came.
+func (c *anthropicClient) sendMessage(ctx context.Context, userMessage string) (message *anthropic.BetaMessage, requestID string, err error) {
 	messageParams := anthropic.BetaMessageNewParams{
 		Model:     c.config.model,
 		MaxTokens: c.config.maxTokens,
 		Messages: []anthropic.BetaMessageParam{
-			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(formatJobMessage(job))),
+			anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(userMessage)),
 		},
 		System: []anthropic.BetaTextBlockParam{{
 			Text:         c.systemPrompt,                                // the same bytes on every call
@@ -203,21 +240,31 @@ func (c *anthropicClient) sendMessage(ctx context.Context, job JobToScore) (*ant
 		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
 		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
 	}
-	// The SDK retries a failed attempt twice; lastStatus keeps the HTTP
-	// status of the last answer, for sortAPIError.
+	if c.config.isThinkingShown {
+		// The debug run only: the request of poll stays as it was.
+		messageParams.Thinking = anthropic.BetaThinkingConfigParamUnion{
+			OfAdaptive: &anthropic.BetaThinkingConfigAdaptiveParam{
+				Display: anthropic.BetaThinkingConfigAdaptiveDisplaySummarized,
+			},
+		}
+	}
+	// The SDK retries a failed attempt twice; the middleware keeps the HTTP
+	// status of the last answer, for sortAPIError, and its request-id.
 	lastStatus := 0
-	recordStatus := option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	recordAnswer := option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		requestID = "" // an attempt without an answer must not keep the id of the one before
 		res, err := next(req)
 		if res != nil {
 			lastStatus = res.StatusCode
+			requestID = res.Header.Get("request-id")
 		}
 		return res, err
 	})
-	message, err := c.client.Beta.Messages.New(ctx, messageParams, recordStatus)
+	message, err = c.client.Beta.Messages.New(ctx, messageParams, recordAnswer)
 	if err != nil {
-		return nil, sortAPIError(err, lastStatus)
+		return nil, requestID, sortAPIError(err, lastStatus)
 	}
-	return message, nil
+	return message, requestID, nil
 }
 
 // formatJobMessage writes the user message: what the model reads about one
@@ -321,31 +368,52 @@ func sortAPIError(err error, lastStatus int) error {
 // net/http has no name for it.
 const statusOverloaded = 529
 
-// readAnswerText reads why the model stopped, then returns the text of its
-// answer. Only end_turn is a finished answer. A refusal, a cut-off answer
-// or another stop reason is an error for this job, never systemic. A
-// refusal comes back when the fallback model declined too, or could not
-// run (rate limited or overloaded: then the API may name another model).
-func readAnswerText(message *anthropic.BetaMessage) (string, error) {
+// readContentTexts returns the text of the answer's first text block, and
+// the thinking blocks' text joined, if the API sent any (the debug run
+// asks for the summary: isThinkingShown). "" = no such block or text.
+func readContentTexts(message *anthropic.BetaMessage) (answerText, thinkingSummary string) {
+	var thinkingTexts []string
+	hasAnswerText := false
+	for _, block := range message.Content {
+		switch block := block.AsAny().(type) {
+		case anthropic.BetaTextBlock:
+			if !hasAnswerText {
+				answerText, hasAnswerText = block.Text, true
+			}
+		case anthropic.BetaThinkingBlock:
+			if block.Thinking != "" {
+				thinkingTexts = append(thinkingTexts, block.Thinking)
+			}
+		}
+	}
+	return answerText, strings.Join(thinkingTexts, "\n\n")
+}
+
+// checkStopReason reads why the model stopped. Only end_turn with a text
+// block is a finished answer. A refusal, a cut-off answer or another stop
+// reason is an error for this job, never systemic. A refusal comes back
+// when the fallback model declined too, or could not run (rate limited or
+// overloaded: then the API may name another model).
+func checkStopReason(message *anthropic.BetaMessage) error {
 	switch message.StopReason {
 	case anthropic.BetaStopReasonMaxTokens:
-		return "", errors.New("answer cut off at max_tokens: raise defaultAnthropicMaxTokens (score.go) or lower score.effort")
+		return errors.New("answer cut off at max_tokens: raise defaultAnthropicMaxTokens (score.go) or lower score.effort")
 	case anthropic.BetaStopReasonRefusal:
 		details := message.StopDetails
 		err := fmt.Errorf("model %s refused (category %q); the fallback refused too or could not run", message.Model, details.Category)
 		if details.RecommendedModel != "" {
 			err = fmt.Errorf("%w; the API recommends %s", err, details.RecommendedModel)
 		}
-		return "", err
+		return err
 	case anthropic.BetaStopReasonEndTurn:
 		for _, block := range message.Content {
-			if textBlock, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
-				return textBlock.Text, nil
+			if _, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
+				return nil
 			}
 		}
-		return "", errors.New("answer has no text block")
+		return errors.New("answer has no text block")
 	default:
-		return "", fmt.Errorf("unexpected stop reason: %s", message.StopReason)
+		return fmt.Errorf("unexpected stop reason: %s", message.StopReason)
 	}
 }
 
