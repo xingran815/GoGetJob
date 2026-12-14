@@ -260,10 +260,13 @@ func orUnknown(value string) string {
 // sortAPIError puts an error from the score call on one of two piles.
 // lastStatus is the HTTP status of the last answer the API sent (0: none):
 //
-//	400, 401, 404, 429, 529               → systemic (wraps ErrScoreSystemic): stop the run
+//	400, 401, 402, 403, 404, 429, 529     → systemic (wraps ErrScoreSystemic): stop the run
 //	deadline, while waiting after 429/529 → systemic
 //	no connection (network, DNS)          → systemic
 //	anything else, e.g. 500 or deadline   → this job only (attempts + 1)
+//
+// 402 (billing) and 403 (no permission) are about the account, not the
+// job (#55): every following call would fail the same way.
 //
 // 404 (wrong model name) and 529 (API overloaded) are not named in #28:
 // every job would hit them, so they are systemic too. Every 400 is
@@ -284,6 +287,10 @@ func sortAPIError(err error, lastStatus int) error {
 			return fmt.Errorf("the API rejected the request (400): %w: %w", ErrScoreSystemic, err)
 		case http.StatusUnauthorized:
 			return fmt.Errorf("wrong Anthropic API key (401): %w: %w", ErrScoreSystemic, err)
+		case http.StatusPaymentRequired:
+			return fmt.Errorf("billing problem at Anthropic (402), check the credit balance: %w: %w", ErrScoreSystemic, err)
+		case http.StatusForbidden:
+			return fmt.Errorf("the API key may not use this model (403), check the key's workspace and score.model: %w: %w", ErrScoreSystemic, err)
 		case http.StatusTooManyRequests:
 			return fmt.Errorf("rate limited by the API (429): %w: %w", ErrScoreSystemic, err)
 		case http.StatusNotFound:
