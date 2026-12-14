@@ -21,8 +21,9 @@ package match
 //     from the cache.
 //   - The stop reason first: refusal, max_tokens, any reason but end_turn,
 //     or no text block → an error for this job, never systemic.
-//   - HTTP 400, 401, 404, 429, 529 → systemic (wraps ErrScoreSystemic);
-//     500 → this job only. Both keep the API's error and its status.
+//   - HTTP 400, 401, 402, 403, 404, 429, 529 → systemic (wraps
+//     ErrScoreSystemic); 500 → this job only. Both keep the API's error
+//     and its status. 402 and 403 also say what to check (#55).
 //     Every 400 stays systemic: the stage keeps a too-long job text away
 //     from the API (score_text_limit_test.go).
 //   - Score keeps to ctx: a call past its deadline is an error for this
@@ -54,6 +55,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,20 +266,25 @@ func TestRealScorer_BadStopIsAnErrorForThisJob(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. HTTP errors: 400, 401, 404, 429 and 529 would hit every job, so they
-//    stop the run; another status is an error for this job. Both keep the
-//    API's error and its status.
+// 6. HTTP errors: 400, 401, 402, 403, 404, 429 and 529 would hit every
+//    job, so they stop the run; another status is an error for this job.
+//    Both keep the API's error and its status.
 // ---------------------------------------------------------------------------
 
 func TestRealScorer_HTTPErrorGoesOnTheRightPile(t *testing.T) {
 	tests := []struct {
-		name         string
-		status       int
-		wantSystemic bool
+		name          string
+		status        int
+		wantSystemic  bool
+		wantInMessage string // what to check; "" = not checked
 	}{
 		// --- every job would fail the same way: stop the run ---
 		{name: "400 wrong request", status: http.StatusBadRequest, wantSystemic: true},
 		{name: "401 wrong key", status: http.StatusUnauthorized, wantSystemic: true},
+		{name: "402 billing problem", status: http.StatusPaymentRequired, wantSystemic: true,
+			wantInMessage: "(402), check the credit balance"},
+		{name: "403 key may not use the model", status: http.StatusForbidden, wantSystemic: true,
+			wantInMessage: "(403), check the key's workspace and score.model"},
 		{name: "404 wrong model name", status: http.StatusNotFound, wantSystemic: true},
 		{name: "429 rate limit", status: http.StatusTooManyRequests, wantSystemic: true},
 		{name: "529 API overloaded", status: 529, wantSystemic: true},
@@ -300,7 +307,61 @@ func TestRealScorer_HTTPErrorGoesOnTheRightPile(t *testing.T) {
 			if !errors.As(err, &apiErr) || apiErr.StatusCode != tt.status {
 				t.Errorf("err does not keep the API error with status %d: %v", tt.status, err)
 			}
+			if !strings.Contains(err.Error(), tt.wantInMessage) {
+				t.Errorf("err = %v, want it to say %q", err, tt.wantInMessage)
+			}
 		})
+	}
+}
+
+// An account error (402 billing, 403 permission) stops the whole stage
+// after its first call, and no job loses an attempt (#55).
+func TestRealScorer_AccountErrorStopsTheStage(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{name: "402 billing problem", status: http.StatusPaymentRequired},
+		{name: "403 key may not use the model", status: http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			startFakeAnthropicAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				w.Write([]byte(`{"type":"error","error":{"type":"made_up_error","message":"made up"}}`))
+			})
+			db := newTestDB(t)
+			ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+			captureLog(t)
+			before := getScoreStateRows(t, db, ids)
+
+			err := RunScore(context.Background(), db, realScorerStageConfig(), scoreNow)
+
+			if !errors.Is(err, ErrScoreSystemic) {
+				t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
+			}
+			if n := calls.Load(); n != 1 {
+				t.Errorf("%d calls, want 1: the first %d stops the run", n, tt.status)
+			}
+			for i, id := range ids {
+				wantScoreState(t, fmt.Sprintf("job %d", i+1), getScoreStateRow(t, db, id), before[i])
+			}
+		})
+	}
+}
+
+// realScorerStageConfig runs the scoring stage with the real scorer and one
+// worker, so calls come one after the other.
+func realScorerStageConfig() ScoreConfig {
+	return ScoreConfig{
+		Scorer:         newRealScorer(realScorerConfig()),
+		MaxPerRun:      25,
+		MaxPerDay:      150,
+		RequestTimeout: 5 * time.Second,
+		Workers:        1,
 	}
 }
 
