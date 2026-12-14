@@ -3,6 +3,8 @@
 //	gogetjob migrate   create / upgrade the database
 //	gogetjob poll      one fetch-score-alert run (cron, every 30 min);
 //	                   poll -stages score,notify runs only those stages
+//	gogetjob score     score -job N: send one job to the model now and
+//	                   print everything about the call (debugging)
 //	gogetjob company   add / list companies (until the web UI does it)
 //	gogetjob serve     web UI (systemd, always on, Tailscale only)
 package main
@@ -27,8 +29,9 @@ func main() {
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|company|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
+		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -37,10 +40,18 @@ func main() {
 		os.Exit(2)
 	}
 
-	// Before the database is opened: a bad -stages leaves nothing behind.
+	// Before the database is opened: a bad flag leaves nothing behind.
 	var stages []pollStage
-	if flag.Arg(0) == "poll" {
+	var debugJobID int64
+	switch flag.Arg(0) {
+	case "poll":
 		stages = parsePollFlags(flag.Args()[1:])
+	case "score":
+		var err error
+		if debugJobID, err = parseScoreFlags(flag.Args()[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 	}
 
 	db, err := store.Open(*dbPath)
@@ -101,6 +112,10 @@ func main() {
 		companyPoller := poller.New(db, sources, pollCfg)
 		// A non-zero exit tells cron, or an agent, that someone must look.
 		if err := runPoll(context.Background(), db, companyPoller, *prefilterPath, detailCfg, scoreCfg, notifyCfg, stages...); err != nil {
+			log.Fatal(err)
+		}
+	case "score":
+		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, debugJobID, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

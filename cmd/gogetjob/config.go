@@ -53,6 +53,7 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  max_per_day: 150
 //	  request_timeout: 120s
 //	  workers: 2
+//	  keep_calls_days: 30
 //	  weights:
 //	    tech_fit: 0.40
 //	    role_fit: 0.25
@@ -94,6 +95,7 @@ type fileConfig struct {
 		MaxPerDay      *int                `yaml:"max_per_day"`     // a pointer: nil = key not set, 0 = no calls
 		RequestTimeout string              `yaml:"request_timeout"` // a Go duration: "120s"
 		Workers        int                 `yaml:"workers"`         // 0 = the default (2)
+		KeepCallsDays  *int                `yaml:"keep_calls_days"` // a pointer: nil = key not set, 0 = keep forever
 		Weights        *match.ScoreWeights `yaml:"weights"`         // nil = the default weights
 	} `yaml:"score"`
 	Notify struct {
@@ -341,6 +343,7 @@ const scoreWeightsTolerance = 0.001
 //	score.max_per_day      match.DefaultScoreMaxPerDay
 //	score.request_timeout  match.DefaultScoreRequestTimeout
 //	score.workers          match.DefaultScoreWorkers (also for 0)
+//	score.keep_calls_days  match.DefaultScoreKeepCallsDays
 //	score.weights          match.DefaultScoreWeights
 //
 // A mistake is an error here, before any call: a negative number, a
@@ -392,7 +395,16 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 		cfg.Workers = match.DefaultScoreWorkers
 	}
 
-	// 4. Weights: none negative, adding up to 1.
+	// 4. How long score_calls rows are kept. nil = key not set; 0 = forever.
+	cfg.KeepCallsDays = match.DefaultScoreKeepCallsDays
+	if fc.Score.KeepCallsDays != nil {
+		cfg.KeepCallsDays = *fc.Score.KeepCallsDays
+	}
+	if cfg.KeepCallsDays < 0 {
+		return cfg, fmt.Errorf("config %s: score.keep_calls_days: must not be negative (0 = keep forever), got %d", path, cfg.KeepCallsDays)
+	}
+
+	// 5. Weights: none negative, adding up to 1.
 	cfg.Weights = match.DefaultScoreWeights
 	if fc.Score.Weights != nil {
 		w := *fc.Score.Weights

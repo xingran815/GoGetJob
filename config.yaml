@@ -90,6 +90,13 @@ score:
   # Calls running at the same time. 0 = the default.
   # workers: 2
 
+  # Every scoring call is recorded in the table score_calls: the text sent,
+  # the answer, failed calls too (docs/queries/score-calls.sql). Rows older
+  # than this many days are deleted at the start of the scoring stage.
+  # 0 = keep forever; a negative number stops the start. The scores and
+  # score_prompts rows are never deleted.
+  # keep_calls_days: 30
+
   # How much each category counts in the overall score (0 to 10) that the
   # jobs are sorted by. They must add up to 1; set all four. A changed
   # weight needs no new call: overall is computed in Go. A job in a place

@@ -163,8 +163,11 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // cfg.Scorer nil means there is no scorer (no API key): one log line,
 // nothing else, no error. now is the run's clock: it says which calls
 // count for the cap per day, and it is written to state_changed_at,
-// last_failed_at, scores.created_at and unscored_calls.called_at (UTC RFC
-// 3339). No transaction is open during a call.
+// last_failed_at, scores.created_at, unscored_calls.called_at,
+// score_calls.called_at and score_prompts.first_used_at (UTC RFC 3339).
+// No transaction is open during a call. First it deletes the score_calls
+// rows older than cfg.KeepCallsDays days; every call it sends gets one
+// (saveScoreCall, #58).
 //
 // It logs one summary line, also after a stop:
 //
@@ -185,6 +188,9 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 		return nil
 	}
 
+	if err := deleteOldScoreCalls(ctx, db, cfg.KeepCallsDays, now); err != nil {
+		return err
+	}
 	ready, stuck, err := countDetailedJobs(ctx, db)
 	if err != nil {
 		return err
