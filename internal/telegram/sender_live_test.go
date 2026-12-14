@@ -28,7 +28,7 @@ func TestSend_Live(t *testing.T) {
 	alert.Company = "ExampleCloud (gogetjob live test, made up)"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := sender.Send(ctx, alert); err != nil {
+	if _, err := sender.Send(ctx, alert); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("sent; check the chat")

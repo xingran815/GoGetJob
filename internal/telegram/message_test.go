@@ -174,9 +174,9 @@ func TestFormatAlert(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			alert := exampleAlert()
 			test.change(&alert)
-			got := formatAlert(alert)
+			got := FormatAlert(alert)
 			if got != test.want {
-				t.Errorf("formatAlert:\n got:\n%s\nwant:\n%s", got, test.want)
+				t.Errorf("FormatAlert:\n got:\n%s\nwant:\n%s", got, test.want)
 			}
 		})
 	}
@@ -213,7 +213,7 @@ func TestFormatAlert_LongTextKeepsTheLinks(t *testing.T) {
 	alert.EmploymentType = strings.Repeat("e", 5000)
 	alert.Summary = strings.Repeat("s", 5000)
 
-	got := formatAlert(alert)
+	got := FormatAlert(alert)
 
 	if length := utf16Length(got); length > maxMessageLength {
 		t.Errorf("length = %d, over the limit %d", length, maxMessageLength)
@@ -233,7 +233,7 @@ func TestFormatAlert_HugeURLCutsTheMessage(t *testing.T) {
 	alert := exampleAlert()
 	alert.PostingURL = "https://jobs.example.com/" + strings.Repeat("x", 5000)
 
-	got := formatAlert(alert)
+	got := FormatAlert(alert)
 
 	if length := utf16Length(got); length != maxMessageLength {
 		t.Errorf("length = %d, want %d", length, maxMessageLength)

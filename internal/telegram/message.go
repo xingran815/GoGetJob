@@ -39,7 +39,7 @@ const partSeparator = " · "
 // (jobs.is_listed = 0). It is still open; see docs/design.md.
 const hiddenTag = "hidden job"
 
-// formatAlert writes the message for one alert, as plain text (no
+// FormatAlert writes the message for one alert, as plain text (no
 // parse_mode), so "<b>" or "*" in a job's text arrive as they are:
 //
 //	8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters
@@ -54,7 +54,7 @@ const hiddenTag = "hidden job"
 // line that looks like one of ours (e.g. a fake "Posting:" link). A text
 // field longer than its max…Length is cut; the whole message is cut at
 // maxMessageLength only if the URLs alone are huge.
-func formatAlert(alert match.Alert) string {
+func FormatAlert(alert match.Alert) string {
 	var lines []string
 
 	// 1. Score, company, title: what to look at first.

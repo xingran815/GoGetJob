@@ -4,14 +4,17 @@ package telegram
 // (httptest):
 //
 //   - One alert = one POST to /bot<token>/sendMessage with the chat ID and
-//     the text of formatAlert; no parse_mode; no link preview.
+//     the text of FormatAlert; no parse_mode; no link preview.
 //   - For this alert only: a 400 that says the text is wrong ("message is
 //     too long", an empty text).
 //   - Systemic (wraps match.ErrNotifySystemic: the stage stops, no try is
 //     counted): every other failure. 429 (the error says retry_after), 401,
 //     403, 404, any other 400 (e.g. "chat not found"), a 5xx, an answer that
 //     is not JSON, a timeout, no connection, a bad character in the token.
-//   - The token is never in an error string or a log line.
+//   - The token is never in an error string or a log line; neither the
+//     token nor the chat ID is in the facts Send returns.
+//   - Send returns its facts also with an error (#59): the text always, the
+//     status when an answer came, the message id when the send worked.
 //   - Token and chat ID come from TokenEnv and ChatIDEnv.
 
 import (
@@ -19,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -99,7 +103,7 @@ func TestSend_OneAlertIsOneSendMessage(t *testing.T) {
 	sender, fake := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
 	alert := exampleAlert()
 
-	if err := sender.Send(context.Background(), alert); err != nil {
+	if _, err := sender.Send(context.Background(), alert); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 
@@ -120,8 +124,8 @@ func TestSend_OneAlertIsOneSendMessage(t *testing.T) {
 	if request.body["chat_id"] != testChatID {
 		t.Errorf("chat_id = %v, want %q", request.body["chat_id"], testChatID)
 	}
-	if request.body["text"] != formatAlert(alert) {
-		t.Errorf("text = %q, want formatAlert's %q", request.body["text"], formatAlert(alert))
+	if request.body["text"] != FormatAlert(alert) {
+		t.Errorf("text = %q, want FormatAlert's %q", request.body["text"], FormatAlert(alert))
 	}
 	if _, has := request.body["parse_mode"]; has {
 		t.Errorf("body has parse_mode %v, want plain text", request.body["parse_mode"])
@@ -137,7 +141,7 @@ func TestSend_MarkupArrivesUnchanged(t *testing.T) {
 	alert := exampleAlert()
 	alert.Title = "<b>Staff</b> *GPU* Engineer" // made up
 
-	if err := sender.Send(context.Background(), alert); err != nil {
+	if _, err := sender.Send(context.Background(), alert); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 
@@ -256,7 +260,7 @@ func TestSend_Failures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			sender, _ := newFakeTelegram(t, test.handler)
 
-			err := sender.Send(context.Background(), exampleAlert())
+			_, err := sender.Send(context.Background(), exampleAlert())
 
 			if err == nil {
 				t.Fatal("Send: no error, want one")
@@ -296,7 +300,7 @@ func newNoConnectionSender() *Sender {
 }
 
 func TestSend_TimeoutIsSystemic(t *testing.T) {
-	err := newTimeoutSender(t).Send(context.Background(), exampleAlert())
+	_, err := newTimeoutSender(t).Send(context.Background(), exampleAlert())
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Send: %v, want a timeout (context.DeadlineExceeded)", err)
@@ -310,7 +314,7 @@ func TestSend_TimeoutIsSystemic(t *testing.T) {
 }
 
 func TestSend_NoConnectionIsSystemic(t *testing.T) {
-	err := newNoConnectionSender().Send(context.Background(), exampleAlert())
+	_, err := newNoConnectionSender().Send(context.Background(), exampleAlert())
 
 	if !errors.Is(err, match.ErrNotifySystemic) {
 		t.Errorf("Send: %v, want a systemic error", err)
@@ -320,7 +324,7 @@ func TestSend_NoConnectionIsSystemic(t *testing.T) {
 func TestSend_BadCharacterInTheTokenIsSystemic(t *testing.T) {
 	sender := NewSender(nil, testToken+"\x7f", testChatID) // a control character: the URL does not parse
 
-	err := sender.Send(context.Background(), exampleAlert())
+	_, err := sender.Send(context.Background(), exampleAlert())
 
 	if !errors.Is(err, match.ErrNotifySystemic) {
 		t.Fatalf("Send: %v, want a systemic error", err)
@@ -330,38 +334,131 @@ func TestSend_BadCharacterInTheTokenIsSystemic(t *testing.T) {
 	}
 }
 
-// TestSend_TokenIsNeverInAnErrorOrALogLine sends one alert into every
-// failure, plus a timeout, no connection and a token with a bad character,
-// and checks each error string and everything logged meanwhile. The
-// package logs nothing today; the log check guards a log line added later.
-func TestSend_TokenIsNeverInAnErrorOrALogLine(t *testing.T) {
+// sendResult is what one Send returned.
+type sendResult struct {
+	facts match.AlertSendFacts
+	err   error
+}
+
+// sendOnce sends exampleAlert once and keeps both results.
+func sendOnce(sender *Sender) sendResult {
+	facts, err := sender.Send(context.Background(), exampleAlert())
+	return sendResult{facts: facts, err: err}
+}
+
+// TestSend_TokenAndChatIDAreNeverInAnErrorFactsOrALogLine sends one alert
+// into every failure, plus a timeout, no connection and a token with a bad
+// character, and checks each error string, the facts (they land in
+// alert_sends, #59) and everything logged meanwhile. The package logs
+// nothing today; the log check guards a log line added later.
+func TestSend_TokenAndChatIDAreNeverInAnErrorFactsOrALogLine(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	var errs []error
+	var results []sendResult
 	for _, test := range failures {
 		sender, _ := newFakeTelegram(t, test.handler)
-		errs = append(errs, sender.Send(context.Background(), exampleAlert()))
+		results = append(results, sendOnce(sender))
 	}
 
-	errs = append(errs, newTimeoutSender(t).Send(context.Background(), exampleAlert()))
-	errs = append(errs, newNoConnectionSender().Send(context.Background(), exampleAlert()))
+	results = append(results, sendOnce(newTimeoutSender(t)))
+	results = append(results, sendOnce(newNoConnectionSender()))
 
 	badToken := testToken + "\x7f" // a control character: the URL does not parse
-	errs = append(errs, NewSender(nil, badToken, testChatID).Send(context.Background(), exampleAlert()))
+	results = append(results, sendOnce(NewSender(nil, badToken, testChatID)))
 
-	for i, err := range errs {
-		if err == nil {
+	okSender, _ := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
+	okResult := sendOnce(okSender)
+
+	for i, result := range results {
+		if result.err == nil {
 			t.Errorf("case %d: no error, want one", i)
 			continue
 		}
-		if strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), "TEST-token") {
-			t.Errorf("case %d: token in error: %v", i, err)
+		if strings.Contains(result.err.Error(), testToken) || strings.Contains(result.err.Error(), "TEST-token") {
+			t.Errorf("case %d: token in error: %v", i, result.err)
+		}
+		if strings.Contains(result.err.Error(), testChatID) {
+			t.Errorf("case %d: chat ID in error: %v", i, result.err)
 		}
 	}
-	if strings.Contains(logged.String(), "TEST-token") {
-		t.Errorf("token in a log line: %s", logged.String())
+	for i, result := range append(results, okResult) {
+		if facts := fmt.Sprintf("%+v", result.facts); strings.Contains(facts, "TEST-token") || strings.Contains(facts, testChatID) {
+			t.Errorf("case %d: token or chat ID in the facts: %s", i, facts)
+		}
+	}
+	if strings.Contains(logged.String(), "TEST-token") || strings.Contains(logged.String(), testChatID) {
+		t.Errorf("token or chat ID in a log line: %s", logged.String())
+	}
+}
+
+// --- the facts of a send, for alert_sends (#59) ---
+
+func TestSend_FactsOfASendThatWorked(t *testing.T) {
+	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`))
+
+	facts, err := sender.Send(context.Background(), exampleAlert())
+
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	want := match.AlertSendFacts{MessageText: FormatAlert(exampleAlert()), HTTPStatus: http.StatusOK, TelegramMessageID: 4711}
+	if facts != want {
+		t.Errorf("facts:\n got  %+v\n want %+v", facts, want)
+	}
+}
+
+// A result without a message id still is a send that worked: only the id
+// is missing.
+func TestSend_ResultWithoutMessageIDStillWorks(t *testing.T) {
+	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, `{"ok":true,"result":true}`))
+
+	facts, err := sender.Send(context.Background(), exampleAlert())
+
+	if err != nil || facts.HTTPStatus != http.StatusOK || facts.TelegramMessageID != 0 {
+		t.Errorf("facts %+v, err %v; want status 200, message id 0, no error", facts, err)
+	}
+}
+
+func TestSend_FactsComeBackWithAnError(t *testing.T) {
+	text := FormatAlert(exampleAlert())
+	tooLong := answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`)
+	tests := []struct {
+		name   string
+		sender func(t *testing.T) *Sender
+		want   match.AlertSendFacts
+	}{
+		{
+			name:   "Telegram rejected the text: the text and the status, no message id",
+			sender: func(t *testing.T) *Sender { s, _ := newFakeTelegram(t, tooLong); return s },
+			want:   match.AlertSendFacts{MessageText: text, HTTPStatus: http.StatusBadRequest},
+		},
+		{
+			name: "a systemic error with an answer: the status, no message id",
+			sender: func(t *testing.T) *Sender {
+				s, _ := newFakeTelegram(t, answerWith(http.StatusUnauthorized, `{"ok":false,"error_code":401,"description":"Unauthorized"}`))
+				return s
+			},
+			want: match.AlertSendFacts{MessageText: text, HTTPStatus: http.StatusUnauthorized},
+		},
+		{
+			name:   "no answer came: the text only, status 0",
+			sender: func(*testing.T) *Sender { return newNoConnectionSender() },
+			want:   match.AlertSendFacts{MessageText: text},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			facts, err := test.sender(t).Send(context.Background(), exampleAlert())
+
+			if err == nil {
+				t.Fatal("Send: no error, want one")
+			}
+			if facts != test.want {
+				t.Errorf("facts:\n got  %+v\n want %+v", facts, test.want)
+			}
+		})
 	}
 }
 

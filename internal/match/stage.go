@@ -229,6 +229,9 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 // stops the run, and RunNotify returns it, so the poll ends with an error
 // you can see.
 //
+// Every send that started also leaves one alert_sends row (#59), failed
+// ones included.
+//
 // cfg.Sender nil means there is no sender yet (#43): one log line, nothing
 // else, no error. now is the run's clock, written to state_changed_at
 // (UTC RFC 3339). No transaction is open during a send.

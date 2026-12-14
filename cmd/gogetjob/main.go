@@ -5,6 +5,8 @@
 //	                   poll -stages score,notify runs only those stages
 //	gogetjob score     score -job N: send one job to the model now and
 //	                   print everything about the call (debugging)
+//	gogetjob notify    notify -job N: print the alert one job would get;
+//	                   sends nothing (debugging)
 //	gogetjob company   add / list companies (until the web UI does it)
 //	gogetjob serve     web UI (systemd, always on, Tailscale only)
 package main
@@ -29,9 +31,10 @@ func main() {
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N")
+		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -49,6 +52,12 @@ func main() {
 	case "score":
 		var err error
 		if debugJobID, err = parseScoreFlags(flag.Args()[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	case "notify":
+		var err error
+		if debugJobID, err = parseNotifyFlags(flag.Args()[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -116,6 +125,10 @@ func main() {
 		}
 	case "score":
 		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, debugJobID, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+	case "notify":
+		if err := runNotifyDebug(context.Background(), db, *configPath, debugJobID, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

@@ -11,7 +11,8 @@ package match
 //	failSystemic(id)    the send fails with the systemic error (errFakeSendSystemic)
 //	sendWorks(id)       the send works again (the cause was fixed)
 //
-// A job without a script is sent without an error. Like the real sender
+// A job without a script is sent without an error. What a send gives back
+// besides the error (text, status, message id) is fakeSendFacts. Like the real sender
 // (#43), a send whose context has ended fails with an error for this job
 // that wraps the context's error, whatever the script says; with
 // answersBeforeCancel set, the answer came back first and the send works.
@@ -178,6 +179,39 @@ func (f *fakeSender) callsAfterSystemic() int {
 	}
 	return count
 }
+
+// fakeSendFacts are the facts a fake send gives back (#59), made from the
+// job's id and the send's error, the way the real sender sets them:
+//
+//	worked             → status 200, message id fakeMessageID(jobID)
+//	the context ended  → status 0: no answer came
+//	systemic error     → status 401, like a wrong bot token
+//	any other error    → status 400, like "message is too long"
+//
+// The text is fakeMessageText(jobID) in every case.
+func fakeSendFacts(jobID int64, err error) AlertSendFacts {
+	facts := AlertSendFacts{MessageText: fakeMessageText(jobID)}
+	switch {
+	case err == nil:
+		facts.HTTPStatus = 200
+		facts.TelegramMessageID = fakeMessageID(jobID)
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		// no answer: status 0
+	case errors.Is(err, errFakeSendSystemic):
+		facts.HTTPStatus = 401
+	default:
+		facts.HTTPStatus = 400
+	}
+	return facts
+}
+
+// fakeMessageText is the text the fake "sends" for a job.
+func fakeMessageText(jobID int64) string {
+	return fmt.Sprintf("fake alert for job %d (made up)", jobID)
+}
+
+// fakeMessageID is the Telegram message id the fake gives a job's send that worked.
+func fakeMessageID(jobID int64) int64 { return 5000 + jobID }
 
 // ---------------------------------------------------------------------------
 // Tests of the fake itself

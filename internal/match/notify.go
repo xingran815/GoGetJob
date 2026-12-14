@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 )
 
 // maxNotifyAttempts is how many failed sends a job gets. After that the
@@ -41,8 +42,20 @@ var ErrNotifySystemic = errors.New("send failure that every job would hit, stop 
 // So an outage never makes the best jobs stuck (3 failed sends, no reset).
 // Send returns within a bounded time (its HTTP client has a timeout), and
 // its error text never holds the bot token: it lands in the DB and the log.
+//
+// The facts come back with an error too, as far as the send got (#59):
+// the stage records them in alert_sends.
 type Sender interface {
-	Send(ctx context.Context, alert Alert) error
+	Send(ctx context.Context, alert Alert) (AlertSendFacts, error)
+}
+
+// AlertSendFacts are what one send gave to Telegram and got back: the
+// alert_sends row of the send, without what the stage knows itself. Never
+// the bot token or the chat id.
+type AlertSendFacts struct {
+	MessageText       string // the exact text sent; "" = the send stopped before a text was built
+	HTTPStatus        int    // status of Telegram's answer, e.g. 200; 0 = no answer came
+	TelegramMessageID int64  // id of the message in the chat, from the answer; 0 = the send failed
 }
 
 // Alert is what the message about one job shows. The Sender chooses the
@@ -86,6 +99,7 @@ const overallTolerance = 1e-9
 // scoredJob is one good job ready for a send, with its failed sends so far.
 type scoredJob struct {
 	Attempts int   // failed sends so far; always < maxNotifyAttempts
+	ScoresID int64 // the scores row the alert is built from: the job's newest
 	Alert    Alert // what the sender is given
 }
 
@@ -135,11 +149,9 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 // alerts, highest overall first. A delisted job is left alone: nobody can
 // apply to it. A hidden job (is_listed = 0) is loaded like any other.
 func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
-	// COALESCE: a NULL location or employment type is missing data, read as "".
 	// max: SQLite reads a negative LIMIT as "no limit".
 	rows, err := db.QueryContext(ctx, `
-		SELECT a.attempts, j.id, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
-		       s.overall, s.categories, s.reasoning, j.url
+		SELECT a.attempts, s.id, `+alertColumns+`
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
 		JOIN companies c ON c.id = j.company_id`+newestScoreJoin+`
@@ -158,21 +170,44 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 	for rows.Next() {
 		var job scoredJob
 		var categoriesJSON string
-		alert := &job.Alert
-		if err := rows.Scan(&job.Attempts, &alert.JobID, &alert.Company, &alert.Title, &alert.Location, &alert.EmploymentType,
-			&alert.Hidden, &alert.Overall, &categoriesJSON, &alert.Summary, &alert.PostingURL); err != nil {
+		fields := append([]any{&job.Attempts, &job.ScoresID}, alertFields(&job.Alert, &categoriesJSON)...)
+		if err := rows.Scan(fields...); err != nil {
 			return nil, fmt.Errorf("notify: load scored jobs: scan: %w", err)
 		}
-		if alert.Scores, err = decodeAlertScores(categoriesJSON); err != nil {
-			return nil, fmt.Errorf("notify: load scored jobs: job %d: %w", alert.JobID, err)
+		if err := completeAlert(&job.Alert, categoriesJSON, cfg.BaseURL); err != nil {
+			return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 		}
-		alert.JobPageURL = jobPageURL(cfg.BaseURL, alert.JobID)
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 	}
 	return jobs, nil
+}
+
+// alertColumns are the columns of an Alert, in the order of alertFields.
+// The query must name jobs "j", companies "c" and the scores row "s".
+// COALESCE: a NULL location or employment type is missing data, read as "".
+const alertColumns = `j.id, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
+		       s.overall, s.categories, s.reasoning, j.url`
+
+// alertFields are the Scan targets of alertColumns. scores.categories goes
+// to categoriesJSON: completeAlert decodes it.
+func alertFields(alert *Alert, categoriesJSON *string) []any {
+	return []any{&alert.JobID, &alert.Company, &alert.Title, &alert.Location, &alert.EmploymentType,
+		&alert.Hidden, &alert.Overall, categoriesJSON, &alert.Summary, &alert.PostingURL}
+}
+
+// completeAlert fills what alertColumns cannot give directly: the four
+// scores out of categoriesJSON and the job page URL from baseURL.
+func completeAlert(alert *Alert, categoriesJSON, baseURL string) error {
+	scores, err := decodeAlertScores(categoriesJSON)
+	if err != nil {
+		return fmt.Errorf("job %d: %w", alert.JobID, err)
+	}
+	alert.Scores = scores
+	alert.JobPageURL = jobPageURL(baseURL, alert.JobID)
+	return nil
 }
 
 // decodeAlertScores reads the four scores out of scores.categories, the
@@ -200,6 +235,15 @@ func jobPageURL(baseURL string, jobID int64) string {
 	return fmt.Sprintf("%s/jobs/%d", strings.TrimRight(baseURL, "/"), jobID)
 }
 
+// sendRecord is one send that started: what it gave and got back, and how
+// it ended. It becomes one alert_sends row (saveAlertSend).
+type sendRecord struct {
+	facts      AlertSendFacts
+	duration   time.Duration // how long Send took
+	err        error         // nil = the send worked
+	isSystemic bool          // the error is not this alert's fault: no attempt was counted
+}
+
 // sendAlerts hands each job's alert to sender, one at a time, in the order
 // given, and saves what each send did. The first line that fits wins:
 //
@@ -208,8 +252,13 @@ func jobPageURL(baseURL string, jobID int64) string {
 //	a systemic error             → row unchanged, the run stops
 //	any other error              → stays 'scored', attempts + 1, error saved
 //
-// No send starts after a stop. It returns an error only when the run must
-// stop (also after a database error); the counts are returned in every case.
+// In every line the send also gets its alert_sends row (saveAlertSend,
+// #59). It is written last: if it fails, what the at-least-once rule and
+// the attempts need is saved already. No send starts after a stop, so a
+// stop makes no row for the jobs after it.
+//
+// It returns an error only when the run must stop (also after a database
+// error); the counts are returned in every case.
 func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender, changedAt string) (notifyCounts, error) {
 	var counts notifyCounts
 	for _, job := range jobs {
@@ -218,32 +267,48 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 			return counts, fmt.Errorf("notify: stopped: %w", err)
 		}
 
-		sendErr := sender.Send(ctx, alert)
+		start := time.Now() // only for the duration: stored times come from the run's clock
+		facts, sendErr := sender.Send(ctx, alert)
+		record := sendRecord{facts: facts, duration: time.Since(start), err: sendErr}
 		switch {
 		case sendErr == nil:
 			// The alert is out: save it even when the run is being
 			// cancelled, or the next run sends it again.
 			saved, err := saveNotified(context.WithoutCancel(ctx), db, alert.JobID, changedAt)
 			if err != nil {
-				return counts, err
+				// Join: the alert is out, so record it anyway; the next run
+				// sends it again, and the record shows the double send.
+				return counts, errors.Join(err, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
 			}
 			if !saved {
 				log.Printf("match: notify sent job=%d, but its state changed since the load: not saved as notified", alert.JobID)
 			}
 			counts.sent++
+			if err := saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt); err != nil {
+				return counts, err
+			}
 		case ctx.Err() != nil:
 			// The run was cancelled during the send (cron kill, Ctrl-C), so the
-			// send failed: not this job's fault, no attempt is counted.
-			return counts, fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, ctx.Err())
+			// send failed: not this job's fault, no attempt is counted. The
+			// request went out: WithoutCancel records it even now.
+			record.isSystemic = true
+			stopErr := fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, ctx.Err())
+			return counts, errors.Join(stopErr, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
 		case errors.Is(sendErr, ErrNotifySystemic):
 			// Every job would fail the same way: nothing is this job's fault.
-			return counts, fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, sendErr)
+			// Join: a failed record must not hide why the run stops.
+			record.isSystemic = true
+			stopErr := fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, sendErr)
+			return counts, errors.Join(stopErr, saveAlertSend(ctx, db, job, record, changedAt))
 		default:
 			if err := saveSendFailure(ctx, db, alert.JobID, sendErr, changedAt); err != nil {
-				return counts, err
+				return counts, errors.Join(err, saveAlertSend(ctx, db, job, record, changedAt))
 			}
 			counts.failed++
 			log.Printf("match: notify failed job=%d attempt=%d of %d: %v", alert.JobID, job.Attempts+1, maxNotifyAttempts, sendErr)
+			if err := saveAlertSend(ctx, db, job, record, changedAt); err != nil {
+				return counts, err
+			}
 		}
 	}
 	return counts, nil
@@ -284,4 +349,34 @@ func saveSendFailure(ctx context.Context, db *sql.DB, jobID int64, sendErr error
 		return fmt.Errorf("notify: save failed send of job %d: %w", jobID, err)
 	}
 	return nil
+}
+
+// saveAlertSend records one send that started (#59): one alert_sends row
+// with the text, Telegram's answer, the error and the job's scores row.
+// sentAt is the run's clock, the same for every send of the run. Never the
+// bot token or the chat id: neither is in AlertSendFacts. Rules:
+// alert_sends_test.go.
+func saveAlertSend(ctx context.Context, db *sql.DB, job scoredJob, record sendRecord, sentAt string) error {
+	var errorOrNull any // nil = NULL
+	if record.err != nil {
+		errorOrNull = record.err.Error()
+	}
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, http_status, telegram_message_id,
+		                         error, is_systemic, duration_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.Alert.JobID, sentAt, job.ScoresID, record.facts.MessageText, nullIfZero(int64(record.facts.HTTPStatus)),
+		nullIfZero(record.facts.TelegramMessageID), errorOrNull, record.isSystemic, record.duration.Milliseconds())
+	if err != nil {
+		return fmt.Errorf("notify: save send of job %d: %w", job.Alert.JobID, err)
+	}
+	return nil
+}
+
+// nullIfZero returns nil (SQL NULL) for 0, else number: 0 means "none came".
+func nullIfZero(number int64) any {
+	if number == 0 {
+		return nil
+	}
+	return number
 }
