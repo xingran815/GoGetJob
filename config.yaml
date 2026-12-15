@@ -99,8 +99,9 @@ score:
 
   # How much each category counts in the overall score (0 to 10) that the
   # jobs are sorted by. They must add up to 1; set all four. A changed
-  # weight needs no new call: overall is computed in Go. A job in a place
-  # where you cannot work ("not_eligible") gets at most 3.
+  # weight needs no new call: overall is computed in Go. A job gets at most
+  # 3 in a place where you cannot work ("not_eligible"), at a level your
+  # profile rules out, or when its text states one of your deal-breakers.
   # weights:
   #   tech_fit: 0.40
   #   role_fit: 0.25

@@ -74,9 +74,13 @@ const (
 	locationNotEligible = "not_eligible"
 )
 
-// A job in a place where the owner cannot work gets at most this overall,
-// so it never ranks above a job he can take (computeOverall).
-const notEligibleMaxOverall = 3.0
+// A job that isRuledOut gets at most this overall, so it stays below the
+// alert line (computeOverall; notify.min_overall, default 6).
+const ruledOutMaxOverall = 3.0
+
+// ruledOutMaxSeniorityFit: a seniority_fit this low means a level the
+// profile rules out. score_v1.md tells the model so: change both together.
+const ruledOutMaxSeniorityFit = 2
 
 // Scorer scores one job. anthropicClient is the real one (#39); the tests
 // use a fake (score_fake_test.go). An error that wraps ErrScoreSystemic
@@ -106,7 +110,7 @@ type JobToScore struct {
 type ScoreAnswer struct {
 	Text          string         // the model's answer, JSON in scoreSchema → result_json; "" = none came
 	Model         string         // the model that really answered, e.g. "claude-sonnet-5-5" → model
-	PromptVersion string         // e.g. "score-v2-3fa2c9e1", see promptVersion → prompt_version
+	PromptVersion string         // e.g. "score-v3-3fa2c9e1", see promptVersion → prompt_version
 	InputTokens   int64          // every input token: not cached + written to the cache + read from it → input_tokens
 	CachedTokens  int64          // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64          // tokens the model wrote, thinking included → output_tokens
@@ -676,8 +680,8 @@ func collapseSpaces(s string) string {
 }
 
 // computeOverall is the number the jobs are sorted by: the sum of weight ×
-// score over the four categories. The model never sends it. A job the
-// owner cannot take ("not_eligible") is capped at notEligibleMaxOverall:
+// score over the four categories. The model never sends it. A job that
+// isRuledOut is capped at ruledOutMaxOverall:
 //
 //	scores 9, 9, 7, 1 · weights 0.40, 0.25, 0.20, 0.15 → 7.4
 //	the same, location verdict "not_eligible"         → 3
@@ -691,10 +695,25 @@ func computeOverall(score JobScore, weights ScoreWeights) float64 {
 		weights.SeniorityFit*float64(categories.SeniorityFit.Score) +
 		weights.LocationFit*float64(categories.LocationFit.Score)
 
-	if score.LocationVerdict == locationNotEligible {
-		overall = min(overall, notEligibleMaxOverall)
+	if isRuledOut(score) {
+		overall = min(overall, ruledOutMaxOverall)
 	}
 	return overall
+}
+
+// isRuledOut reports whether one fact rules the job out, however good its
+// scores are (#63):
+//
+//	location verdict "not_eligible"  he cannot work there
+//	seniority_fit 0 to 2             the profile rules out the level
+//	a red flag that IsDealBreaker    the job text states a deal-breaker
+//
+// Call it after keepFoundRedFlags: a flag with an invented quote must not
+// rule out a good job.
+func isRuledOut(score JobScore) bool {
+	return score.LocationVerdict == locationNotEligible ||
+		score.Categories.SeniorityFit.Score <= ruledOutMaxSeniorityFit ||
+		slices.ContainsFunc(score.RedFlags, func(flag RedFlag) bool { return flag.IsDealBreaker })
 }
 
 // saveScore saves a checked answer: state 'scored' and one new scores row,

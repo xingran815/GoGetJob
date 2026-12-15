@@ -649,6 +649,8 @@ var scoreRequestHashes = map[string]scoreRequestHash{
 	"score-v1-": {prompt: "d9e9a057f183f1f2898bcbaa70af937a13ba52f4ec01c1e1be40f82176b60092"}, // the schema was not pinned
 	"score-v2-": {prompt: "d9e9a057f183f1f2898bcbaa70af937a13ba52f4ec01c1e1be40f82176b60092",
 		schema: "3a9ceedca90bf90f6ed715f547733061aa78606c294e32dcfb05be773063dde5"},
+	"score-v3-": {prompt: "2b596db1a1d537a971afe5cca9f8d4162dba0bdb20ebc132502c1484c353597a",
+		schema: "eaf8acfc801b838fefc01530fed07a9d1c4c2049ef3a1025deeb3eb2d186f018"},
 }
 
 // An edit without a new scorePromptPrefix would store the new text under

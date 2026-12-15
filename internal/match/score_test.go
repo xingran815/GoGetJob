@@ -33,8 +33,10 @@ package match
 //   - A quote that is not in the job text is removed from what is stored
 //     and counted; the job is still scored. Lesson deck: a quote that
 //     differs from the text only in white space is kept.
-//   - overall = the sum of weight × score, computed in Go. The location
-//     verdict "not_eligible" caps it at 3.
+//   - overall = the sum of weight × score, computed in Go. Three things cap
+//     it at 3: the location verdict "not_eligible", a red flag with
+//     deal_breaker true, and a seniority_fit of 2 or lower (#63). A flag
+//     removed for its invented quote caps nothing.
 //   - Systemic error → that job's row is unchanged and no call starts
 //     after it. A call that was running at that moment costs its job no
 //     attempt. A failed database write stops the run the same way.
@@ -1002,6 +1004,34 @@ func TestCheckAnswer_DropsRedFlagsWithInventedQuotes(t *testing.T) {
 	}
 }
 
+// A flag without an honest quote is removed before overall is computed, so
+// it must not cap a good job (#63).
+func TestCheckAnswer_OnlyADealBreakerWithAnHonestQuoteCaps(t *testing.T) {
+	tests := []struct {
+		name        string
+		quote       string
+		wantOverall float64
+	}{
+		{"quote in the job text: capped", quoteRole, 3},
+		{"invented quote: not capped", quoteInvented, 7.8},
+		{"no quote: not capped", "", 7.8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := goodScoreResult()
+			result.RedFlags = []testRedFlag{{Flag: "weekend work", Evidence: tt.quote, DealBreaker: true}} // made up
+
+			checked, err := checkAnswer(ScoreAnswer{Text: answerJSON(result)}, scoreJobText, DefaultScoreWeights)
+			if err != nil {
+				t.Fatalf("checkAnswer: %v", err)
+			}
+			if math.Abs(checked.Overall-tt.wantOverall) > 1e-9 {
+				t.Errorf("overall = %v, want %v", checked.Overall, tt.wantOverall)
+			}
+		})
+	}
+}
+
 // Lesson deck, slide 6: the job text has a line break where the quote has
 // a space. The words are the same, so the quote is honest and is kept.
 func TestScore_QuoteAcrossALineBreakIsKept(t *testing.T) {
@@ -1022,7 +1052,8 @@ func TestScore_QuoteAcrossALineBreakIsKept(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. overall: computed in Go from the weights; "not_eligible" caps it at 3
+// 5. overall: computed in Go from the weights; a job that is ruled out gets
+//    at most 3
 // ---------------------------------------------------------------------------
 
 func TestScore_Overall(t *testing.T) {
@@ -1061,6 +1092,50 @@ func TestScore_Overall(t *testing.T) {
 			runScoreStage(t, db, scorer, cfg, scoreNow)
 
 			if got := getOnlyScore(t, db, id).Overall; math.Abs(got-tt.wantOverall) > 0.001 {
+				t.Errorf("overall = %v, want %v", got, tt.wantOverall)
+			}
+		})
+	}
+}
+
+// What caps overall (#63). The scores 10, 8, 6, 4 give 7.8 without a cap.
+func TestComputeOverall_Caps(t *testing.T) {
+	dealBreaker := RedFlag{Flag: "weekend work", IsDealBreaker: true} // made up
+	guess := RedFlag{Flag: "may involve weekend work"}                // made up
+	tests := []struct {
+		name                            string
+		tech, role, seniority, location int
+		redFlags                        []RedFlag
+		verdict                         string
+		wantOverall                     float64
+	}{
+		// --- red flags ---
+		{"a deal-breaker: capped at 3", 10, 8, 6, 4, []RedFlag{dealBreaker}, verdictEligible, 3},
+		{"a deal-breaker after a guess: capped at 3", 10, 8, 6, 4, []RedFlag{guess, dealBreaker}, verdictEligible, 3},
+		{"a deal-breaker: 1.8 is below the cap and stays", 2, 1, 3, 1, []RedFlag{dealBreaker}, verdictEligible, 1.8},
+		{"only guesses: unchanged", 10, 8, 6, 4, []RedFlag{guess, guess}, verdictEligible, 7.8},
+
+		// --- seniority_fit ---
+		{"seniority_fit 3: unchanged", 10, 8, 3, 4, nil, verdictEligible, 7.2},
+		{"seniority_fit 2: 7.0 is capped at 3", 10, 8, 2, 4, nil, verdictEligible, 3},
+		{"seniority_fit 0: 6.6 is capped at 3", 10, 8, 0, 4, nil, verdictEligible, 3},
+
+		// --- location verdict, as before ---
+		{"not eligible: capped at 3", 10, 8, 6, 4, nil, verdictNotEligible, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			score := JobScore{
+				Categories: ScoreCategories{
+					TechFit:      CriterionScore{Score: tt.tech},
+					RoleFit:      CriterionScore{Score: tt.role},
+					SeniorityFit: CriterionScore{Score: tt.seniority},
+					LocationFit:  CriterionScore{Score: tt.location},
+				},
+				RedFlags:        tt.redFlags,
+				LocationVerdict: tt.verdict,
+			}
+			if got := computeOverall(score, DefaultScoreWeights); math.Abs(got-tt.wantOverall) > 1e-9 {
 				t.Errorf("overall = %v, want %v", got, tt.wantOverall)
 			}
 		})
@@ -1900,7 +1975,7 @@ func TestScore_NoScorerLogsOneLineAndDoesNothing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 13. prompt_version: "score-v2-" + first 8 hex digits of the
+// 13. prompt_version: "score-v3-" + first 8 hex digits of the
 //     profile's SHA-256, so editing the profile changes it
 // ---------------------------------------------------------------------------
 
@@ -1909,8 +1984,8 @@ func TestPromptVersion(t *testing.T) {
 
 	t.Run("prefix plus first 8 hex digits of SHA-256", func(t *testing.T) {
 		// "abc" is the standard SHA-256 test text: its hash starts with ba7816bf.
-		if got := promptVersion("abc"); got != "score-v2-ba7816bf" {
-			t.Errorf(`promptVersion("abc") = %q, want "score-v2-ba7816bf"`, got)
+		if got := promptVersion("abc"); got != "score-v3-ba7816bf" {
+			t.Errorf(`promptVersion("abc") = %q, want "score-v3-ba7816bf"`, got)
 		}
 	})
 
