@@ -151,6 +151,17 @@ Every scoring call is recorded in the database, always: table
   ```bash
   ssh <vm> 'sqlite3 gogetjob/data/gogetjob.db' < docs/queries/redo-broken-scores.sql
   ```
+- A stated deal-breaker of the profile, or a level it rules out
+  (`seniority_fit` 0 to 2), caps `overall` at 3, like `not_eligible` (#63).
+  Scores saved before #63 have no such cap: run
+  `docs/queries/redo-waiting-alerts.sql` once, after the deploy and before
+  the next poll. It sends the jobs that wait for an alert back to
+  `detailed`; jobs already alerted stay as they are. `flock` waits for a
+  poll that still runs: an old one would score or alert them without the cap.
+
+  ```bash
+  ssh <vm> 'cd gogetjob && flock data/poll.lock sqlite3 data/gogetjob.db' < docs/queries/redo-waiting-alerts.sql
+  ```
 
 ## Telegram alerts (#43)
 

@@ -103,8 +103,9 @@ type testCategory struct {
 // like a category's; an invented one drops the flag
 // (TestCheckAnswer_DropsRedFlagsWithInventedQuotes).
 type testRedFlag struct {
-	Flag     string `json:"flag"`
-	Evidence string `json:"evidence"`
+	Flag        string `json:"flag"`
+	Evidence    string `json:"evidence"`
+	DealBreaker bool   `json:"deal_breaker"` // the job text states a deal-breaker of the profile: caps overall (#63)
 }
 
 // testSalary is what the job text says about pay.

@@ -692,7 +692,7 @@ CREATE INDEX idx_applications_state ON applications(state);
 <tr><td>Filter rules: code or config</td><td>Logic in Go; word lists in <code>config.yaml</code>.</td><td>Tune on the VM without a rebuild. All-in-code is simpler but needs a deploy per word. A rule language is overkill.</td></tr>
 <tr><td>Pre-filter style</td><td>Deny lists; unknown → keep.</td><td>More jobs reach the LLM (cost) but none is lost by mistake.</td></tr>
 <tr><td>New states</td><td>Add <code>filtered_out</code>, <code>detailed</code> by rebuilding the table (migration 003). Add <code>reason</code>, <code>attempts</code>.</td><td>Rebuild is a few lines of SQL and safe in one transaction.</td></tr>
-<tr><td>Who computes <code>overall</code></td><td>Go, from category scores × weights in config. "Not eligible" location caps it at 3.</td><td>Change weights without paying to re-score. The LLM is not asked to do arithmetic.</td></tr>
+<tr><td>Who computes <code>overall</code></td><td>Go, from category scores × weights in config. "Not eligible" location, a ruled-out level or a stated deal-breaker caps it at 3.</td><td>Change weights without paying to re-score. The LLM is not asked to do arithmetic.</td></tr>
 <tr><td>Prompt versioning</td><td><code>prompt_version = "score-v1-" + first 8 hex of sha256(profile)</code>.</td><td>Editing your profile changes the version automatically. Old rows stay; a re-score command can come later.</td></tr>
 <tr><td>company_info (30-day cache)</td><td>Later (Phase 3 or 6). Phase 2 sends the company name only.</td><td>Scores ignore company stage/size for now. Keeps Phase 2 small; needs a data source (web search) we have not chosen.</td></tr>
 <tr><td>LLM failure</td><td>State unchanged, error + attempts saved, retried next poll; skipped after 3. A 400 stops the stage.</td><td>Same spirit as the delisting rule: a failure never changes a decision.</td></tr>
@@ -749,8 +749,8 @@ CREATE INDEX idx_applications_state ON applications(state);
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false,
-        "required": ["flag", "evidence"],
-        "properties": { "flag": { "type": "string" }, "evidence": { "type": "string" } }
+        "required": ["evidence", "flag", "deal_breaker"],
+        "properties": { "evidence": { "type": "string" }, "flag": { "type": "string" }, "deal_breaker": { "type": "boolean" } }
       }
     },
     "location_verdict": { "type": "string", "enum": ["eligible", "unclear", "not_eligible"] },

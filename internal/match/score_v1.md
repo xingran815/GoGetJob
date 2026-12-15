@@ -12,6 +12,8 @@ Score four categories from 0 to 10. Each one asks a different question about the
 - seniority_fit: is the level right for the user?
   Look at the title (junior, senior, staff, principal, lead, head of), the years of experience asked for,
   and whether the job manages people.
+  Give 0 to 2 when the profile rules out the level, and only then. Asking for far more or far fewer years than
+  the user has is 3 or more. So is a job open at several levels when the profile wants one of them.
 - location_fit: can the user work there?
   Look at the locations, the remote rules and any work permit asked for, and compare them with the places in the profile.
 
@@ -30,6 +32,11 @@ reason: one sentence on why you gave this score. Here you may refer to the profi
 red_flags: things in the job text that the profile names as deal-breakers, or clear warning signs such as
 unpaid overtime, pay only in equity, or unpaid trial work.
 Give each flag one exact quote from the job text. Give an empty list if there are none.
+- deal_breaker is true only when the quote itself plainly states something the profile lists as a deal-breaker.
+- deal_breaker is false for a guess (the quote only makes it likely), for something the job text names as a plus,
+  and for a warning sign that the profile does not list as a deal-breaker.
+- Example, for a profile that lists frequent travel: "You visit customers every week" is true,
+  "You work closely with customers in many countries" is false.
 
 location_verdict:
 - eligible: the user can take the job from a place the profile accepts, on site or remote.

@@ -35,8 +35,9 @@ package match
 //     company, title, location, employment type, hidden flag and job text;
 //     none of them is in the system prompt. model and effort from the
 //     config (left out: claude-sonnet-5-5, low), the answer format
-//     scoreSchema, whose last field has a fixed list of values (#64),
-//     fallbacks "default" and the beta server-side-fallback-2026-07-01.
+//     scoreSchema, whose last field has a fixed list of values (#64) and
+//     whose red flags need deal_breaker (#63), fallbacks "default" and the
+//     beta server-side-fallback-2026-07-01.
 //
 // What these tests leave open: how the user message is laid out
 // (formatJobMessage) and max_tokens.
@@ -55,6 +56,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -571,6 +573,26 @@ func TestRealScorer_Request(t *testing.T) {
 		name, property := lastProperty(t, request.OutputConfig.Format.Schema)
 		if _, hasFixedValues := property["enum"]; !hasFixedValues {
 			t.Errorf("the last field is %q: %v, want a field with an enum", name, property)
+		}
+	})
+
+	// Without the key, a deal-breaker would decode as a guess and not cap (#63).
+	t.Run("every red flag must say whether it is a deal-breaker", func(t *testing.T) {
+		request := sendJob(t, cfg, realScorerJob)
+		var schema struct {
+			Properties struct {
+				RedFlags struct {
+					Items struct {
+						Required []string `json:"required"`
+					} `json:"items"`
+				} `json:"red_flags"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(request.OutputConfig.Format.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if required := schema.Properties.RedFlags.Items.Required; !slices.Contains(required, "deal_breaker") {
+			t.Errorf("required fields of a red flag = %q, want deal_breaker among them", required)
 		}
 	})
 
