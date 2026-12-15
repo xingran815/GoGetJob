@@ -59,6 +59,9 @@ go test -race ./...              # all tests with the race detector, as CI runs 
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
 go run ./cmd/gogetjob poll -stages detail,score,notify   # only these stages; names: fetch, prefilter, detail, score, notify
                                                         # pipeline order whatever the typed order; no -stages = all five
+go run ./cmd/gogetjob score -job N    # debug: score job N now and print input, answer, checks, call facts;
+                                      # no scores row, no state change, not counted for score.max_per_day
+go run ./cmd/gogetjob notify -job N   # debug: print the alert job N would get (newest scores row); sends nothing, writes nothing
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
                                                         # jsonld slug: the https list URL, a sitemap or a careers page
@@ -115,6 +118,14 @@ git config core.hooksPath .githooks
   per-category scores with quoted JD evidence, structured JSON output,
   company info cached (~30-day TTL). Agent loop for applying (Phase 5) is
   hand-written; it never submits without his approval.
+- Debug records, written always (in production too), queries in `docs/queries/`:
+  - Every scoring call is a `score_calls` row (#58), failed ones too: the
+    exact user message, the answer, stop reason, ids, tokens, duration.
+    `score_prompts` keeps the whole system prompt per `prompt_version`.
+    Call rows older than `score.keep_calls_days` (30) are deleted; `scores`
+    and `score_prompts` rows never.
+  - Every alert send is an `alert_sends` row (#59), failed ones too; never
+    the bot token or the chat id; no clean-up.
 
 ## Layout
 
