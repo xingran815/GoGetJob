@@ -59,8 +59,8 @@ go test -race ./...              # all tests with the race detector, as CI runs 
 go run ./cmd/gogetjob migrate    # create/upgrade the DB
 go run ./cmd/gogetjob poll -stages detail,score,notify   # only these stages; names: fetch, prefilter, detail, score, notify
                                                         # pipeline order whatever the typed order; no -stages = all five
-go run ./cmd/gogetjob score -job N    # debug: score job N now and print input, answer, checks, call facts;
-                                      # no scores row, no state change, not counted for score.max_per_day
+go run ./cmd/gogetjob score -job N[,N...]   # debug: score these jobs now, one call each, and print input, answer, checks, call facts;
+                                            # no scores row, no state change, not counted for score.max_per_day
 go run ./cmd/gogetjob notify -job N   # debug: print the alert job N would get (newest scores row); sends nothing, writes nothing
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers

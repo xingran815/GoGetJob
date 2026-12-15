@@ -29,12 +29,12 @@ import (
 // goodAnswer is a scorer's answer that passes every check: score 9 in
 // every category, no quotes, so overall is 9 whatever the weights.
 const goodAnswer = `{"categories": {` +
-	`"tech_fit": {"score": 9, "evidence": [], "reason": "made up"}, ` +
-	`"role_fit": {"score": 9, "evidence": [], "reason": "made up"}, ` +
-	`"seniority_fit": {"score": 9, "evidence": [], "reason": "made up"}, ` +
-	`"location_fit": {"score": 9, "evidence": [], "reason": "made up"}}, ` +
+	`"tech_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}, ` +
+	`"role_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}, ` +
+	`"seniority_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}, ` +
+	`"location_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}}, ` +
 	`"red_flags": [], "location_verdict": "eligible", "employment_type": "full_time", ` +
-	`"salary": {"text": null, "source": "none"}, "summary": "Made-up summary."}`
+	`"salary": {"text": null, "source": "none"}, "summary": "Made-up summary of the job."}`
 
 // goodScorer gives every job goodAnswer.
 type goodScorer struct{}

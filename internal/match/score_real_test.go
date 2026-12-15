@@ -34,8 +34,9 @@ package match
 //     mark, the same bytes for every job. The user message carries the
 //     company, title, location, employment type, hidden flag and job text;
 //     none of them is in the system prompt. model and effort from the
-//     config (left out: claude-sonnet-5-5, low), the answer format scoreSchema, fallbacks "default" and the
-//     beta server-side-fallback-2026-07-01.
+//     config (left out: claude-sonnet-5-5, low), the answer format
+//     scoreSchema, whose last field has a fixed list of values (#64),
+//     fallbacks "default" and the beta server-side-fallback-2026-07-01.
 //
 // What these tests leave open: how the user message is laid out
 // (formatJobMessage) and max_tokens.
@@ -44,6 +45,7 @@ package match
 // All companies, jobs, profiles and answers here are made up. No network.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -553,17 +555,22 @@ func TestRealScorer_Request(t *testing.T) {
 		if request.OutputConfig.Format.Type != "json_schema" {
 			t.Errorf("format.type = %q, want %q", request.OutputConfig.Format.Type, "json_schema")
 		}
-		// scoreSchema through JSON and back, so both sides hold the same Go types.
-		schemaJSON, err := json.Marshal(scoreSchema)
+		wantSchema, err := json.Marshal(scoreSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var wantSchema any
-		if err := json.Unmarshal(schemaJSON, &wantSchema); err != nil {
-			t.Fatal(err)
+		if got := request.OutputConfig.Format.Schema; !bytes.Equal(got, wantSchema) {
+			t.Errorf("format.schema =\n  %s\nwant scoreSchema, in the same order\n  %s", got, wantSchema)
 		}
-		if !reflect.DeepEqual(request.OutputConfig.Format.Schema, wantSchema) {
-			t.Errorf("format.schema =\n  %v\nwant scoreSchema\n  %v", request.OutputConfig.Format.Schema, wantSchema)
+	})
+
+	// The model writes the fields in the order of the schema. Free text at
+	// the end of the answer gets junk behind it (#64, scoreProperties).
+	t.Run("the last field of the schema has a fixed list of values", func(t *testing.T) {
+		request := sendJob(t, cfg, realScorerJob)
+		name, property := lastProperty(t, request.OutputConfig.Format.Schema)
+		if _, hasFixedValues := property["enum"]; !hasFixedValues {
+			t.Errorf("the last field is %q: %v, want a field with an enum", name, property)
 		}
 	})
 
@@ -581,6 +588,34 @@ func TestRealScorer_Request(t *testing.T) {
 			t.Errorf("anthropic-beta header = %q, want it to name %q", betas, beta)
 		}
 	})
+}
+
+// lastProperty returns the name and the schema of the last entry of an
+// object schema's "properties", in the order of the JSON text.
+func lastProperty(t *testing.T, schema json.RawMessage) (name string, property map[string]any) {
+	t.Helper()
+	var object struct {
+		Properties json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &object); err != nil {
+		t.Fatal(err)
+	}
+	// A map would lose the order: read one key and its value after the other.
+	decoder := json.NewDecoder(bytes.NewReader(object.Properties))
+	if _, err := decoder.Token(); err != nil { // the opening brace
+		t.Fatal(err)
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, property = key.(string), nil
+		if err := decoder.Decode(&property); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return name, property
 }
 
 // jobField is one part of a job that the model must read, for messages.
@@ -728,8 +763,8 @@ type sentRequest struct {
 	OutputConfig struct {
 		Effort string `json:"effort"`
 		Format struct {
-			Type   string `json:"type"`
-			Schema any    `json:"schema"`
+			Type   string          `json:"type"`
+			Schema json.RawMessage `json:"schema"` // as sent: the order counts
 		} `json:"format"`
 	} `json:"output_config"`
 	Fallbacks json.RawMessage `json:"fallbacks"` // "default", or a list
@@ -808,12 +843,13 @@ func fallbackBlock(from, to string) map[string]any {
 // after change has edited it. Every score starts at 8.
 func answerTextWith(t *testing.T, change func(*JobScore)) string {
 	t.Helper()
+	const reason = "Made-up reason, long enough."
 	score := JobScore{
 		Categories: ScoreCategories{
-			TechFit:      CriterionScore{Score: 8},
-			RoleFit:      CriterionScore{Score: 8},
-			SeniorityFit: CriterionScore{Score: 8},
-			LocationFit:  CriterionScore{Score: 8},
+			TechFit:      CriterionScore{Score: 8, Reason: reason},
+			RoleFit:      CriterionScore{Score: 8, Reason: reason},
+			SeniorityFit: CriterionScore{Score: 8, Reason: reason},
+			LocationFit:  CriterionScore{Score: 8, Reason: reason},
 		},
 		LocationVerdict: "eligible",
 		EmploymentType:  "full_time",

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -61,12 +62,21 @@ const maxScoreTextLength = 200_000
 // made no call. An error for the job, but no call for the cap per day.
 var errJobTextTooLong = errors.New("job text too long")
 
+// minAnswerTextLength is the shortest summary or reason, in characters, of
+// an answer that is not broken (checkNotBroken). The shortest good one in
+// the first 1,150 answers had 40; broken ones are empty, "x" or
+// "placeholder" (#64).
+const minAnswerTextLength = 20
+
+// Two values of JobScore.LocationVerdict that the checks ask for.
+const (
+	locationEligible    = "eligible"
+	locationNotEligible = "not_eligible"
+)
+
 // A job in a place where the owner cannot work gets at most this overall,
 // so it never ranks above a job he can take (computeOverall).
-const (
-	locationNotEligible   = "not_eligible" // a JobScore.LocationVerdict
-	notEligibleMaxOverall = 3.0
-)
+const notEligibleMaxOverall = 3.0
 
 // Scorer scores one job. anthropicClient is the real one (#39); the tests
 // use a fake (score_fake_test.go). An error that wraps ErrScoreSystemic
@@ -96,7 +106,7 @@ type JobToScore struct {
 type ScoreAnswer struct {
 	Text          string         // the model's answer, JSON in scoreSchema → result_json; "" = none came
 	Model         string         // the model that really answered, e.g. "claude-sonnet-5-5" → model
-	PromptVersion string         // e.g. "score-v1-3fa2c9e1", see promptVersion → prompt_version
+	PromptVersion string         // e.g. "score-v2-3fa2c9e1", see promptVersion → prompt_version
 	InputTokens   int64          // every input token: not cached + written to the cache + read from it → input_tokens
 	CachedTokens  int64          // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64          // tokens the model wrote, thinking included → output_tokens
@@ -489,13 +499,18 @@ func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 	return scoreOutcome{job: job, call: call, checked: checked, err: err}
 }
 
-// checkAnswer decodes the scorer's answer (decodeJobScore), removes the
-// quotes that are not in the job text (keepFoundQuotes, keepFoundRedFlags)
-// and computes overall. A decode error is an error for this job; a removed
-// quote is not.
+// checkAnswer decodes the scorer's answer (decodeJobScore), cuts junk off
+// the summary (trimSummaryJunk), rejects a broken answer (checkNotBroken),
+// removes the quotes that are not in the job text (keepFoundQuotes,
+// keepFoundRedFlags) and computes overall. A decode error or a broken
+// answer is an error for this job; a removed quote is not.
 func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (checkedAnswer, error) {
 	score, err := decodeJobScore(answer.Text)
 	if err != nil {
+		return checkedAnswer{}, err
+	}
+	score.Summary = trimSummaryJunk(score.Summary)
+	if err := checkNotBroken(score); err != nil {
 		return checkedAnswer{}, err
 	}
 
@@ -558,6 +573,63 @@ func decodeJobScore(text string) (JobScore, error) {
 		}
 	}
 	return score, nil
+}
+
+// junkAtEnd matches what the model sometimes writes after the last sentence
+// of the summary (#64), any number of these in a row:
+//
+//	</?[a-zA-Z][^<>]*>   a tag: </br>, <br/>, </parameter>
+//	```\w*               a code fence: ```json
+//	[^…]                 any character but a letter, a digit, . ) ! ? % + # …
+//	                     or a currency sign
+var junkAtEnd = regexp.MustCompile("(</?[a-zA-Z][^<>]*>|```\\w*|[^\\p{L}\\p{M}\\p{N}.)!?%+#…\\p{Sc}])+$")
+
+// trimSummaryJunk cuts junk off the end of the model's summary. A closing
+// quote or ] at the very end goes too: it is junk more often than not.
+//
+//	"It fits.}</br>"                    → "It fits."
+//	"It fits.}</parameter>}</invoke>"   → "It fits."
+//	"It needs C++ (remote)"             → unchanged
+func trimSummaryJunk(summary string) string {
+	return junkAtEnd.ReplaceAllString(summary, "")
+}
+
+// checkNotBroken rejects an answer that fits the schema but is empty or
+// contradicts itself (#64). Saved as a score it would be final, and a good
+// job lost; as an error the job is tried again. The error names the rule:
+//
+//  1. all four scores are 0, and the verdict is not "not_eligible" (there
+//     four zeros can be right)
+//  2. the summary or a reason is shorter than minAnswerTextLength
+//  3. the verdict is "eligible", and location_fit is 0
+func checkNotBroken(score JobScore) error {
+	categories, verdict := score.Categories, score.LocationVerdict
+
+	// 1. All four scores 0.
+	highestScore := max(categories.TechFit.Score, categories.RoleFit.Score, categories.SeniorityFit.Score, categories.LocationFit.Score)
+	if highestScore == 0 && verdict != locationNotEligible {
+		return fmt.Errorf("broken answer: all four scores are 0, but location_verdict is %q", verdict)
+	}
+
+	// 2. A text too short to say anything.
+	texts := []struct{ name, text string }{
+		{"summary", score.Summary},
+		{"tech_fit: reason", categories.TechFit.Reason},
+		{"role_fit: reason", categories.RoleFit.Reason},
+		{"seniority_fit: reason", categories.SeniorityFit.Reason},
+		{"location_fit: reason", categories.LocationFit.Reason},
+	}
+	for _, field := range texts {
+		if length := utf8.RuneCountInString(strings.TrimSpace(field.text)); length < minAnswerTextLength {
+			return fmt.Errorf("broken answer: %s: %d characters, want at least %d", field.name, length, minAnswerTextLength)
+		}
+	}
+
+	// 3. He can work there, but the place does not fit at all.
+	if verdict == locationEligible && categories.LocationFit.Score == 0 {
+		return fmt.Errorf("broken answer: location_fit is 0, but location_verdict is %q", verdict)
+	}
+	return nil
 }
 
 // keepFoundQuotes keeps the quotes that stand in jobText and counts the

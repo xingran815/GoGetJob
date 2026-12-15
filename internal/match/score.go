@@ -26,9 +26,13 @@ const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
 //go:embed score_v1.md
 var scorePrompt string
 
-// scorePromptPrefix starts every prompt_version. "v1" is the version of
-// score_v1.md: raise it by hand when you edit that file.
-const scorePromptPrefix = "score-v1-"
+// scorePromptPrefix starts every prompt_version. "v2" is the version of what
+// every call asks: score_v1.md and scoreSchema. Raise it by hand when you
+// edit one of them.
+//
+//	v1  score_v1.md, summary as the last field
+//	v2  the same text, employment_type as the last field (#64)
+const scorePromptPrefix = "score-v2-"
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -161,7 +165,7 @@ func readScoreProfile(path string) (string, error) {
 }
 
 // promptVersion is the value for scores.prompt_version, e.g.
-// "score-v1-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// "score-v2-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
 // profile's SHA-256. Editing the profile changes it by itself.
 func promptVersion(profile string) string {
 	sum := sha256.Sum256([]byte(profile))
@@ -434,13 +438,29 @@ var criterionSchema = map[string]any{
 	"additionalProperties": false,
 }
 
+// scoreProperties are the fields of the answer, in the order the model
+// writes them: JSON keeps the order of a struct's fields, but sorts the
+// keys of a map.
+//
+// The last field must have a fixed list of values (enum): with the summary
+// last, 8 % of the summaries ended in junk like "}</br>" (#64). It is not
+// location_verdict: after the summary, that came out stricter.
+type scoreProperties struct {
+	Categories      any `json:"categories"`
+	LocationVerdict any `json:"location_verdict"`
+	RedFlags        any `json:"red_flags"`
+	Salary          any `json:"salary"`
+	Summary         any `json:"summary"`
+	EmploymentType  any `json:"employment_type"`
+}
+
 // scoreSchema is the answer the API must send (JobScore), as in
 // docs/phase2-plan.html, section 8. Every object needs
 // additionalProperties: false.
 var scoreSchema = map[string]any{
 	"type": "object",
-	"properties": map[string]any{
-		"categories": map[string]any{
+	"properties": scoreProperties{
+		Categories: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"tech_fit":      criterionSchema,
@@ -451,7 +471,8 @@ var scoreSchema = map[string]any{
 			"required":             []string{"tech_fit", "role_fit", "seniority_fit", "location_fit"},
 			"additionalProperties": false,
 		},
-		"red_flags": map[string]any{
+		LocationVerdict: map[string]any{"type": "string", "enum": []string{"eligible", "unclear", "not_eligible"}},
+		RedFlags: map[string]any{
 			"type": "array",
 			"items": map[string]any{
 				"type": "object",
@@ -463,9 +484,7 @@ var scoreSchema = map[string]any{
 				"additionalProperties": false,
 			},
 		},
-		"location_verdict": map[string]any{"type": "string", "enum": []string{"eligible", "unclear", "not_eligible"}},
-		"employment_type":  map[string]any{"type": "string", "enum": []string{"full_time", "contract", "intern", "part_time", "unknown"}},
-		"salary": map[string]any{
+		Salary: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"text":   map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
@@ -474,8 +493,9 @@ var scoreSchema = map[string]any{
 			"required":             []string{"text", "source"},
 			"additionalProperties": false,
 		},
-		"summary": map[string]any{"type": "string", "description": "1 or 2 lines for the alert"},
+		Summary:        map[string]any{"type": "string", "description": "1 or 2 lines for the alert"},
+		EmploymentType: map[string]any{"type": "string", "enum": []string{"full_time", "contract", "intern", "part_time", "unknown"}},
 	},
-	"required":             []string{"categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"},
+	"required":             []string{"categories", "location_verdict", "red_flags", "salary", "summary", "employment_type"},
 	"additionalProperties": false,
 }

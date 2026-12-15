@@ -152,7 +152,7 @@ func goodScoreResult() testScoreResult {
 		Categories: testCategories{
 			TechFit:      testCategory{Score: 10, Evidence: []string{quoteTech}, Reason: "GPU clusters are the core of the job."},
 			RoleFit:      testCategory{Score: 8, Evidence: []string{quoteRole}, Reason: "Hands-on infrastructure role."},
-			SeniorityFit: testCategory{Score: 6, Evidence: []string{quoteSeniority}, Reason: "Senior level."},
+			SeniorityFit: testCategory{Score: 6, Evidence: []string{quoteSeniority}, Reason: "Senior level, five years asked for."},
 			LocationFit:  testCategory{Score: 4, Evidence: []string{quoteLocation}, Reason: "On site in one office."},
 		},
 		RedFlags:        []testRedFlag{}, // "[]" in JSON, not "null"

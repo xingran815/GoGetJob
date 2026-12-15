@@ -134,7 +134,23 @@ Every scoring call is recorded in the database, always: table
   ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && bin/gogetjob score -job 123'
   ```
 
+  `-job` also takes a list (#64): `-job 123,456` sends two jobs, one after
+  another, `-job 123,123,123` the same job three times, to see how much the
+  scores vary. It costs one call per entry. A failed job does not stop the
+  others; a wrong API key or the like does. At the end: one line per call
+  with its scores or its error, and the tokens of all calls.
+
   The output holds the job text: it goes to your terminal, not to a log.
+- A broken answer (all scores 0, empty texts, or "eligible" with
+  location_fit 0) is a failed attempt, not a score (#64): the job is tried
+  again in a later run, at most 3 times. Scores saved before #64 can be
+  broken: run `docs/queries/redo-broken-scores.sql` once, after the deploy.
+  It sends only those jobs back to `detailed`. The command reads the file
+  on the Mac, from the repo folder:
+
+  ```bash
+  ssh <vm> 'sqlite3 gogetjob/data/gogetjob.db' < docs/queries/redo-broken-scores.sql
+  ```
 
 ## Telegram alerts (#43)
 

@@ -22,6 +22,10 @@ package match
 //     the answer. Lesson deck: created_at = now.
 //   - A score outside 0 to 10, or an answer that does not parse → an error
 //     for this job. Lesson deck: a missing score is an error too, not a 0.
+//   - A broken answer is an error for this job too (#64): all four scores 0
+//     and not "not_eligible", a summary or reason under 20 characters, or
+//     "eligible" with location_fit 0. The error names the rule.
+//   - Junk at the end of the summary is cut off before it is saved (#64).
 //   - Error for this job (also a call that ran into its own deadline) →
 //     state stays 'detailed', attempts + 1, error saved, no scores row.
 //     The run goes on.
@@ -748,6 +752,190 @@ func TestScore_BadAnswerIsAJobError(t *testing.T) {
 	}
 }
 
+// Every answer here is valid JSON in the schema, but broken (#64): saved as
+// a score, it would lose the job for good.
+func TestScore_BrokenAnswerIsAJobError(t *testing.T) {
+	allZero := func(verdict string) testScoreResult {
+		result := scoreResultWithScores(0, 0, 0, 0)
+		result.LocationVerdict = verdict
+		return result
+	}
+	withSummary := func(summary string) testScoreResult {
+		result := goodScoreResult()
+		result.Summary = summary
+		return result
+	}
+	// withReason sets the reason of one category, chosen by categoryOf.
+	withReason := func(categoryOf func(*testCategories) *testCategory, reason string) testScoreResult {
+		result := goodScoreResult()
+		categoryOf(&result.Categories).Reason = reason
+		return result
+	}
+	techFit := func(c *testCategories) *testCategory { return &c.TechFit }
+	roleFit := func(c *testCategories) *testCategory { return &c.RoleFit }
+	seniorityFit := func(c *testCategories) *testCategory { return &c.SeniorityFit }
+	locationFit := func(c *testCategories) *testCategory { return &c.LocationFit }
+	tests := []struct {
+		name      string
+		result    testScoreResult
+		wantError string // the rule
+	}{
+		// --- rule 1: all four scores 0, the verdict not "not_eligible" ---
+		{"four zeros, unclear", allZero(verdictUnclear), `all four scores are 0, but location_verdict is "unclear"`},
+		{"four zeros, eligible", allZero(verdictEligible), `all four scores are 0, but location_verdict is "eligible"`},
+
+		// --- rule 2: a summary or a reason under 20 characters ---
+		{"empty summary", withSummary(""), "summary: 0 characters, want at least 20"},
+		{"summary of 19 characters, 20 bytes", withSummary("GPU jobs near cafés"), "summary: 19 characters"},
+		{"summary that is long only by its junk", withSummary("placeholder}</br>}</br>"), "summary: 11 characters"},
+		{"empty tech_fit reason", withReason(techFit, ""), "tech_fit: reason: 0 characters, want at least 20"},
+		{"role_fit reason \"x\"", withReason(roleFit, "x"), "role_fit: reason: 1 characters"},
+		{"seniority_fit reason \"placeholder\"", withReason(seniorityFit, "placeholder"), "seniority_fit: reason: 11 characters"},
+		{"location_fit reason that is long only by its spaces", withReason(locationFit, "x                       "), "location_fit: reason: 1 characters"},
+
+		// --- rule 3: "eligible", but location_fit 0 ---
+		{"eligible with location_fit 0", scoreResultWithScores(3, 7, 4, 0), `location_fit is 0, but location_verdict is "eligible"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+			scorer := newFakeScorer()
+			scorer.answerWith(1, tt.result)
+			captureLog(t)
+			want := getScoreStateRow(t, db, id)
+			want.Attempts = 1
+
+			runScoreStage(t, db, scorer, oneWorkerConfig(), scoreNow)
+
+			got := getScoreStateRow(t, db, id)
+			if !strings.Contains(got.Error.String, tt.wantError) {
+				t.Errorf("error = %q, want it to name the rule: %q", got.Error.String, tt.wantError)
+			}
+			got.Error = sql.NullString{}
+			wantScoreState(t, "after a broken answer", got, want)
+			if n := countScores(t, db); n != 0 {
+				t.Errorf("%d scores rows, want 0", n)
+			}
+			call := getOnlyScoreCall(t, db, id)
+			wantText(t, "answer_text", call.AnswerText, answerJSON(tt.result))
+			wantErrorContaining(t, call.Error, tt.wantError)
+			if n := countRows(t, db, "unscored_calls"); n != 1 {
+				t.Errorf("%d unscored_calls rows, want 1: a rejected answer counts for score.max_per_day", n)
+			}
+		})
+	}
+}
+
+// Answers that look like the broken ones, but can be right: they are saved.
+func TestScore_AnswerCloseToABrokenOneIsSaved(t *testing.T) {
+	withVerdict := func(result testScoreResult, verdict string) testScoreResult {
+		result.LocationVerdict = verdict
+		return result
+	}
+	shortSummary := goodScoreResult()
+	shortSummary.Summary = "GPU job near a café²" // 20 characters, 22 bytes
+
+	tests := []struct {
+		name        string
+		result      testScoreResult
+		wantOverall float64
+	}{
+		{"four zeros, not_eligible", withVerdict(scoreResultWithScores(0, 0, 0, 0), verdictNotEligible), 0},
+		{"role_fit 0 alone", scoreResultWithScores(10, 0, 6, 4), 5.8},
+		{"tech_fit 4 alone, unclear", withVerdict(scoreResultWithScores(4, 0, 0, 0), verdictUnclear), 1.6},
+		{"role_fit 4 alone, unclear", withVerdict(scoreResultWithScores(0, 4, 0, 0), verdictUnclear), 1.0},
+		{"seniority_fit 4 alone, unclear", withVerdict(scoreResultWithScores(0, 0, 4, 0), verdictUnclear), 0.8},
+		{"three zeros, eligible with location_fit 4", scoreResultWithScores(0, 0, 0, 4), 0.6},
+		{"location_fit 0, unclear", withVerdict(scoreResultWithScores(10, 8, 6, 0), verdictUnclear), 7.2},
+		{"a summary of exactly 20 characters", shortSummary, 7.8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+			scorer := newFakeScorer()
+			scorer.answerWith(1, tt.result)
+			captureLog(t)
+
+			runScoreStage(t, db, scorer, oneWorkerConfig(), scoreNow)
+
+			wantScoreState(t, "job 1", getScoreStateRow(t, db, id), scoredRow(scoreNow))
+			if got := getOnlyScore(t, db, id).Overall; math.Abs(got-tt.wantOverall) > 1e-9 {
+				t.Errorf("overall = %v, want %v", got, tt.wantOverall)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Junk at the end of the summary is cut off; the answer is kept as it came
+// ---------------------------------------------------------------------------
+
+func TestTrimSummaryJunk(t *testing.T) {
+	tests := []struct {
+		name    string
+		summary string
+		want    string
+	}{
+		// --- junk seen in production (#64), and close relatives ---
+		{"a brace", "fits.}", "fits."},
+		{"a brace and a tag", "fits.}</br>", "fits."},
+		{"a tag", "fits.</br>", "fits."},
+		{"a self-closing tag", "fits.}<br />", "fits."},
+		{"a tag with an attribute", `fits.<parameter name="x">`, "fits."},
+		{"a closing guillemet", "fits.»", "fits."},
+		{"a bracket", "fits.[", "fits."},
+		{"an asterisk", "fits.*", "fits."},
+		{"a single quote", "fits.'", "fits."},
+		{"tags of a tool call", "fits.}</parameter>}</invoke>", "fits."},
+		{"tags and a brace after them", "fits.</parameter>}</invoke>{", "fits."},
+		{"a code fence between tags", "fits.}</parameter>}</invoke>```json</parameter>}</invoke>{", "fits."},
+		{"a line break", "fits.\n", "fits."},
+		{"a zero-width space", "fits.\u200b", "fits."},
+		{"a curly quote, a brace and a tag", "fits.”}</br>", "fits."},
+		{"junk after a word", "fits}", "fits"},
+		{"nothing but junk", " }</br>", ""},
+
+		// --- a normal end is unchanged ---
+		{"a word", "fits", "fits"},
+		{"a full stop", "fits.", "fits."},
+		{"a closing parenthesis", "fits (remote)", "fits (remote)"},
+		{"a letter that is not ASCII", "near a café", "near a café"},
+		{"a percent sign", "travel 20%", "travel 20%"},
+		{"a currency sign", "pays 90,000 €", "pays 90,000 €"},
+		{"a plus sign", "needs C++", "needs C++"},
+		{"a question mark", "a fit?", "a fit?"},
+		{"junk characters inside the text stay", "needs <5 years [junior] *and* C++.", "needs <5 years [junior] *and* C++."},
+		{"empty", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := trimSummaryJunk(tt.summary); got != tt.want {
+				t.Errorf("trimSummaryJunk(%q) = %q, want %q", tt.summary, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestScore_SummaryIsSavedWithoutJunkAndTheAnswerAsItCame(t *testing.T) {
+	const summary = "GPU cluster role in Example City."
+	db := newTestDB(t)
+	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+	result := goodScoreResult()
+	result.Summary = summary + "}</br>"
+	scorer := newFakeScorer()
+	scorer.answerWith(1, result)
+	captureLog(t)
+
+	runScoreStage(t, db, scorer, oneWorkerConfig(), scoreNow)
+
+	if got := getOnlyScore(t, db, id).Reasoning; got != summary {
+		t.Errorf("scores.reasoning = %q, want %q", got, summary)
+	}
+	wantText(t, "answer_text", getOnlyScoreCall(t, db, id).AnswerText, answerJSON(result))
+}
+
 // ---------------------------------------------------------------------------
 // 4. Evidence: a quote that is not in the job text is removed and counted
 // ---------------------------------------------------------------------------
@@ -850,7 +1038,7 @@ func TestScore_Overall(t *testing.T) {
 		{"default weights: 0.40×10 + 0.25×8 + 0.20×6 + 0.15×4", 10, 8, 6, 4, verdictEligible, defaultScoreWeights, 7.8},
 		{"other weights: 0.10×10 + 0.20×8 + 0.30×6 + 0.40×4", 10, 8, 6, 4, verdictEligible, otherWeights, 6.0},
 		{"all scores 10: the highest overall", 10, 10, 10, 10, verdictEligible, defaultScoreWeights, 10},
-		{"all scores 0: the lowest overall", 0, 0, 0, 0, verdictEligible, defaultScoreWeights, 0},
+		{"all scores 0: the lowest overall (only \"not_eligible\" may have it, #64)", 0, 0, 0, 0, verdictNotEligible, defaultScoreWeights, 0},
 
 		// --- the location verdict ---
 		{"unclear: no cap", 10, 8, 6, 4, verdictUnclear, defaultScoreWeights, 7.8},
@@ -1712,7 +1900,7 @@ func TestScore_NoScorerLogsOneLineAndDoesNothing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 13. prompt_version: "score-v1-" + first 8 hex digits of the
+// 13. prompt_version: "score-v2-" + first 8 hex digits of the
 //     profile's SHA-256, so editing the profile changes it
 // ---------------------------------------------------------------------------
 
@@ -1721,8 +1909,8 @@ func TestPromptVersion(t *testing.T) {
 
 	t.Run("prefix plus first 8 hex digits of SHA-256", func(t *testing.T) {
 		// "abc" is the standard SHA-256 test text: its hash starts with ba7816bf.
-		if got := promptVersion("abc"); got != "score-v1-ba7816bf" {
-			t.Errorf(`promptVersion("abc") = %q, want "score-v1-ba7816bf"`, got)
+		if got := promptVersion("abc"); got != "score-v2-ba7816bf" {
+			t.Errorf(`promptVersion("abc") = %q, want "score-v2-ba7816bf"`, got)
 		}
 	})
 
