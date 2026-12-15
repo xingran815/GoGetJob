@@ -7,16 +7,31 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
 	"io"
 
 	"gogetjob/internal/match"
 	"gogetjob/internal/telegram"
 )
 
-// parseNotifyFlags reads the flags after `notify` and returns the job id
-// (parseJobFlag).
+// parseNotifyFlags reads the flags after `notify` and returns the job id.
+// A missing or bad -job, or an argument that is not a flag (`notify 12`
+// instead of `notify -job 12`), is an error.
 func parseNotifyFlags(args []string) (jobID int64, err error) {
-	return parseJobFlag("notify", "id of the job whose alert to show (jobs.id), whatever its state; nothing is sent", args)
+	notifyFlags := flag.NewFlagSet("notify", flag.ContinueOnError)
+	jobFlag := notifyFlags.Int64("job", 0, "id of the job whose alert to show (jobs.id), whatever its state; nothing is sent")
+	if err := notifyFlags.Parse(args); err != nil {
+		return 0, err
+	}
+	if notifyFlags.NArg() > 0 {
+		return 0, fmt.Errorf("notify: unexpected argument %q: use -job N", notifyFlags.Arg(0))
+	}
+	if *jobFlag <= 0 {
+		return 0, errors.New("notify: -job N is required, N is a job id (jobs.id)")
+	}
+	return *jobFlag, nil
 }
 
 // runNotifyDebug is `gogetjob notify -job N`: it prints the alert job

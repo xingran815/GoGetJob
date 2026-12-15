@@ -3,8 +3,9 @@
 //	gogetjob migrate   create / upgrade the database
 //	gogetjob poll      one fetch-score-alert run (cron, every 30 min);
 //	                   poll -stages score,notify runs only those stages
-//	gogetjob score     score -job N: send one job to the model now and
-//	                   print everything about the call (debugging)
+//	gogetjob score     score -job N[,N...]: send these jobs to the model
+//	                   now, one call each, and print everything about the
+//	                   calls (debugging)
 //	gogetjob notify    notify -job N: print the alert one job would get;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies (until the web UI does it)
@@ -33,7 +34,7 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
-		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N")
+		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N[,N...]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
 		flag.PrintDefaults()
 	}
@@ -45,19 +46,20 @@ func main() {
 
 	// Before the database is opened: a bad flag leaves nothing behind.
 	var stages []pollStage
-	var debugJobID int64
+	var scoreJobIDs []int64
+	var notifyJobID int64
 	switch flag.Arg(0) {
 	case "poll":
 		stages = parsePollFlags(flag.Args()[1:])
 	case "score":
 		var err error
-		if debugJobID, err = parseScoreFlags(flag.Args()[1:]); err != nil {
+		if scoreJobIDs, err = parseScoreFlags(flag.Args()[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
 	case "notify":
 		var err error
-		if debugJobID, err = parseNotifyFlags(flag.Args()[1:]); err != nil {
+		if notifyJobID, err = parseNotifyFlags(flag.Args()[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -124,11 +126,11 @@ func main() {
 			log.Fatal(err)
 		}
 	case "score":
-		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, debugJobID, os.Stdout); err != nil {
+		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, scoreJobIDs, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "notify":
-		if err := runNotifyDebug(context.Background(), db, *configPath, debugJobID, os.Stdout); err != nil {
+		if err := runNotifyDebug(context.Background(), db, *configPath, notifyJobID, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "company":

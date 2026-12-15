@@ -13,7 +13,8 @@ package match
 //   - A job text over the length limit is never sent: no call, no row.
 //   - score_prompts keeps the whole system prompt once per prompt_version;
 //     a changed profile is a new version, so a second row. An edit of
-//     score_v1.md needs a new scorePromptPrefix (a pinned hash checks it).
+//     score_v1.md or scoreSchema needs a new scorePromptPrefix (pinned
+//     hashes check it).
 //   - A call cut off by the stop gets its row too, also in a cancelled run.
 //   - score.keep_calls_days: the stage deletes older score_calls rows at
 //     its start; 0 deletes nothing. scores and score_prompts rows stay.
@@ -27,6 +28,10 @@ package match
 //     facts. It writes one score_calls row with is_debug = 1 and nothing
 //     else. An unknown job id is an error. Only its request asks for the
 //     thinking summary; the request of poll stays as it was.
+//   - The debug run with several ids (#64): one call per id, one after
+//     another, an id typed twice is sent twice. A failed job does not stop
+//     the others; a systemic error or a failed save does. At the end one
+//     line per job and the tokens of all calls. A failed job is an error.
 //
 // The fake scorer (score_fake_test.go) plays the model in most tests; the
 // real scorer with the fake Anthropic API (score_real_test.go) where the
@@ -632,22 +637,34 @@ func TestScoreCalls_SystemPromptIsStoredOncePerVersion(t *testing.T) {
 	})
 }
 
-// scorePromptHashes pins the SHA-256 of score_v1.md to scorePromptPrefix.
-// promptVersion hashes only the profile, so an edit of score_v1.md makes a
-// new version only when the prefix is raised by hand. Edited it? Raise the
-// prefix (score-v1- → score-v2-) and add a line here; never change a line.
-var scorePromptHashes = map[string]string{
-	"score-v1-": "d9e9a057f183f1f2898bcbaa70af937a13ba52f4ec01c1e1be40f82176b60092",
+// scoreRequestHash pins what one scorePromptPrefix stands for: the SHA-256
+// of score_v1.md and of scoreSchema as JSON.
+type scoreRequestHash struct{ prompt, schema string }
+
+// scoreRequestHashes has one line per scorePromptPrefix. promptVersion
+// hashes only the profile, so an edit of score_v1.md or scoreSchema makes a
+// new version only when the prefix is raised by hand. Edited one? Raise the
+// prefix (score-v2- → score-v3-) and add a line here; never change a line.
+var scoreRequestHashes = map[string]scoreRequestHash{
+	"score-v1-": {prompt: "d9e9a057f183f1f2898bcbaa70af937a13ba52f4ec01c1e1be40f82176b60092"}, // the schema was not pinned
+	"score-v2-": {prompt: "d9e9a057f183f1f2898bcbaa70af937a13ba52f4ec01c1e1be40f82176b60092",
+		schema: "3a9ceedca90bf90f6ed715f547733061aa78606c294e32dcfb05be773063dde5"},
 }
 
-// An edit of score_v1.md without a new scorePromptPrefix would store the
-// new text under the old version, and score_prompts keeps the old text.
-func TestScorePrompt_EditNeedsANewPromptVersion(t *testing.T) {
-	sum := sha256.Sum256([]byte(scorePrompt))
-	got := hex.EncodeToString(sum[:])
-	want, isPinned := scorePromptHashes[scorePromptPrefix]
-	if !isPinned || got != want {
-		t.Errorf("score_v1.md has SHA-256 %s, but %q is pinned to %q: raise scorePromptPrefix in score.go and add the new prefix and hash to scorePromptHashes", got, scorePromptPrefix, want)
+// An edit without a new scorePromptPrefix would store the new text under
+// the old version, and score_prompts keeps the old text.
+func TestScoreRequest_EditNeedsANewPromptVersion(t *testing.T) {
+	schemaJSON, err := json.Marshal(scoreSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashOf := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	got := scoreRequestHash{prompt: hashOf([]byte(scorePrompt)), schema: hashOf(schemaJSON)}
+	if want := scoreRequestHashes[scorePromptPrefix]; got != want {
+		t.Errorf("score_v1.md and scoreSchema have the hashes\n  %+v\nbut %q is pinned to\n  %+v\nraise scorePromptPrefix in score.go and add the new prefix and hashes to scoreRequestHashes", got, scorePromptPrefix, want)
 	}
 }
 
@@ -791,7 +808,7 @@ func TestScoreDebug_PrintsEverythingAndChangesNothingElse(t *testing.T) {
 	logOutput := captureLog(t)
 	var out bytes.Buffer
 
-	err = RunScoreDebug(context.Background(), db, debugScoreConfig(t), id, scoreNow, &out)
+	err = RunScoreDebug(context.Background(), db, debugScoreConfig(t), []int64{id}, scoreNow, &out)
 
 	if err != nil {
 		t.Fatalf("RunScoreDebug: %v\noutput:\n%s", err, &out)
@@ -812,6 +829,9 @@ func TestScoreDebug_PrintsEverythingAndChangesNothingElse(t *testing.T) {
 			if !strings.Contains(printed, want) {
 				t.Errorf("the output lacks %q:\n%s", want, printed)
 			}
+		}
+		if strings.Contains(printed, "== all jobs ==") {
+			t.Errorf("the output of one job has the summary of a list:\n%s", printed)
 		}
 	})
 	t.Run("one score_calls row with is_debug = 1, no scores row", func(t *testing.T) {
@@ -858,7 +878,7 @@ func TestScoreDebug_FailedCheckIsPrintedRecordedAndReturned(t *testing.T) {
 	captureLog(t)
 	var out bytes.Buffer
 
-	err := RunScoreDebug(context.Background(), db, debugScoreConfig(t), id, scoreNow, &out)
+	err := RunScoreDebug(context.Background(), db, debugScoreConfig(t), []int64{id}, scoreNow, &out)
 
 	if err == nil || !strings.Contains(err.Error(), "decode the answer") {
 		t.Errorf("err = %v, want the check's error", err)
@@ -877,13 +897,142 @@ func TestScoreDebug_UnknownJobIsAnError(t *testing.T) {
 	captureLog(t)
 	var out bytes.Buffer
 
-	err := RunScoreDebug(context.Background(), db, debugScoreConfig(t), 99, scoreNow, &out)
+	err := RunScoreDebug(context.Background(), db, debugScoreConfig(t), []int64{99}, scoreNow, &out)
 
 	if err == nil || !strings.Contains(err.Error(), "99") {
 		t.Errorf("err = %v, want an error that names job 99", err)
 	}
 	if n := countRows(t, db, "score_calls"); n != 0 {
 		t.Errorf("%d score_calls rows, want 0", n)
+	}
+}
+
+// debugJobsWithFake runs RunScoreDebug on jobIDs with the fake scorer.
+func debugJobsWithFake(db *sql.DB, scorer *fakeScorer, jobIDs []int64) (printed string, err error) {
+	var out bytes.Buffer
+	cfg := ScoreConfig{Scorer: fakeScorerAdapter{scorer}, RequestTimeout: 5 * time.Second, Weights: DefaultScoreWeights}
+	err = RunScoreDebug(context.Background(), db, cfg, jobIDs, scoreNow, &out)
+	return out.String(), err
+}
+
+func TestScoreDebug_SeveralJobsOneAfterAnother(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+	statesBefore := getScoreStateRows(t, db, ids)
+	scorer := newFakeScorer()
+	scorer.answerWith(2, scoreResultWithScores(2, 2, 2, 2))
+	captureLog(t)
+
+	printed, err := debugJobsWithFake(db, scorer, []int64{ids[2], ids[1], ids[2]}) // job 3 twice
+
+	if err != nil {
+		t.Fatalf("RunScoreDebug: %v\noutput:\n%s", err, printed)
+	}
+	t.Run("one call per id in the typed order, never two at once", func(t *testing.T) {
+		wantCallsInOrder(t, scorer, 3, 2, 3)
+		if n := scorer.mostRunningAtOnce(); n != 1 {
+			t.Errorf("%d calls at the same time, want 1", n)
+		}
+	})
+	t.Run("one debug row per call, nothing else changed", func(t *testing.T) {
+		for i, wantRows := range []int{0, 1, 2} {
+			calls := getScoreCalls(t, db, ids[i])
+			if len(calls) != wantRows {
+				t.Errorf("job %d has %d score_calls rows, want %d", ids[i], len(calls), wantRows)
+			}
+			for _, call := range calls {
+				if !call.IsDebug || call.ScoresID.Valid {
+					t.Errorf("job %d: is_debug %v, scores_id %v, want true, NULL", ids[i], call.IsDebug, call.ScoresID)
+				}
+			}
+			wantScoreState(t, fmt.Sprintf("job %d", ids[i]), getScoreStateRow(t, db, ids[i]), statesBefore[i])
+		}
+		if countScores(t, db) != 0 || countRows(t, db, "unscored_calls") != 0 {
+			t.Error("a scores or unscored_calls row was written, want none")
+		}
+	})
+	t.Run("the full output of each call, then one line per call and all tokens", func(t *testing.T) {
+		if n := strings.Count(printed, "== user message =="); n != 3 {
+			t.Errorf("%d calls printed in full, want 3:\n%s", n, printed)
+		}
+		_, summary, _ := strings.Cut(printed, "== all jobs ==\n")
+		const scoresOfJob3 = "overall 7.80, tech_fit 10, role_fit 8, seniority_fit 6, location_fit 4\n"
+		want := "job 3:          " + scoresOfJob3 +
+			"job 2:          overall 2.00, tech_fit 2, role_fit 2, seniority_fit 2, location_fit 2\n" +
+			"job 3:          " + scoresOfJob3 +
+			"tokens:         input 1500, cache write 0, cache read 7500, output 4500\n" // 3 × the fake's 500, 2500, 1500
+		if summary != want {
+			t.Errorf("summary =\n%s\nwant\n%s", summary, want)
+		}
+	})
+}
+
+func TestScoreDebug_FailedJobDoesNotStopTheOthers(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+	scorer := newFakeScorer()
+	scorer.answerWithText(1, "not JSON")
+	scorer.failWith(2, errors.New("made-up error\nof two lines"))
+	captureLog(t)
+
+	printed, err := debugJobsWithFake(db, scorer, []int64{99, ids[0], ids[1], ids[2]}) // 99 does not exist
+
+	if err == nil || !strings.Contains(err.Error(), "3 of 4 jobs failed") {
+		t.Errorf("err = %v, want \"3 of 4 jobs failed\"", err)
+	}
+	wantCallsInOrder(t, scorer, 1, 2, 3)
+	_, summary, _ := strings.Cut(printed, "== all jobs ==\n")
+	for _, want := range []string{
+		"job 99:         error: score: job 99 not found\n",
+		"job 1:          error: decode the answer",
+		"job 2:          error: made-up error of two lines\n", // one line per job
+		"job 3:          overall 7.80",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary lacks %q:\n%s", want, summary)
+		}
+	}
+	if n := countRows(t, db, "score_calls"); n != 3 {
+		t.Errorf("%d score_calls rows, want 3: a failed call and a rejected answer are recorded too", n)
+	}
+}
+
+func TestScoreDebug_ErrorOfEveryJobStopsTheList(t *testing.T) {
+	tests := []struct {
+		name       string
+		breakCalls func(t *testing.T, scorer *fakeScorer, db *sql.DB)
+		wantError  string
+	}{
+		{name: "systemic error", breakCalls: func(_ *testing.T, scorer *fakeScorer, _ *sql.DB) { scorer.failSystemic(1) },
+			wantError: "system failure"},
+		{name: "a paid call that cannot be recorded", breakCalls: func(t *testing.T, _ *fakeScorer, db *sql.DB) {
+			if _, err := db.Exec(`
+				CREATE TRIGGER refuse_score_call BEFORE INSERT ON score_calls
+				BEGIN SELECT RAISE(ABORT, 'test: insert refused'); END`); err != nil {
+				t.Fatal(err)
+			}
+		}, wantError: "insert refused"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+			scorer := newFakeScorer()
+			tt.breakCalls(t, scorer, db)
+			captureLog(t)
+
+			printed, err := debugJobsWithFake(db, scorer, ids)
+
+			if n := scorer.callCount(); n != 1 {
+				t.Errorf("%d calls, want 1: every following job would fail the same way", n)
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) || !strings.Contains(err.Error(), "stopped after 1 of 3 jobs") {
+				t.Errorf("err = %v, want %q and \"stopped after 1 of 3 jobs\"", err, tt.wantError)
+			}
+			if !strings.Contains(printed, "== all jobs ==\njob 1:") {
+				t.Errorf("the output lacks the summary of the call that was made:\n%s", printed)
+			}
+		})
 	}
 }
 

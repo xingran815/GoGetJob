@@ -162,8 +162,8 @@ func TestRunPoll_RealScorerScoresAJob(t *testing.T) {
 		Scan(&model, &promptVersion, &inputTokens, &cachedTokens, &outputTokens); err != nil {
 		t.Fatalf("the scores row: %v", err)
 	}
-	if model != claudeAnswerModel || !strings.HasPrefix(promptVersion, "score-v1-") {
-		t.Errorf("model, prompt_version = %q, %q, want %q, \"score-v1-...\"", model, promptVersion, claudeAnswerModel)
+	if model != claudeAnswerModel || !strings.HasPrefix(promptVersion, "score-v2-") {
+		t.Errorf("model, prompt_version = %q, %q, want %q, \"score-v2-...\"", model, promptVersion, claudeAnswerModel)
 	}
 	if got := [3]int{inputTokens, cachedTokens, outputTokens}; got != [3]int{1800, 1100, 500} {
 		t.Errorf("input, cached, output tokens = %v, want [1800 1100 500]", got)
@@ -200,12 +200,12 @@ const claudeAnswer = `{
 
 // claudeAnswerText is the model's answer, as a JSON string inside claudeAnswer.
 const claudeAnswerText = `"{\"categories\":{` +
-	`\"tech_fit\":{\"score\":8,\"evidence\":[\"Build GPU clusters.\"],\"reason\":\"made up\"},` +
-	`\"role_fit\":{\"score\":7,\"evidence\":[],\"reason\":\"made up\"},` +
-	`\"seniority_fit\":{\"score\":6,\"evidence\":[],\"reason\":\"made up\"},` +
-	`\"location_fit\":{\"score\":9,\"evidence\":[],\"reason\":\"made up\"}},` +
+	`\"tech_fit\":{\"score\":8,\"evidence\":[\"Build GPU clusters.\"],\"reason\":\"Made-up reason, long enough.\"},` +
+	`\"role_fit\":{\"score\":7,\"evidence\":[],\"reason\":\"Made-up reason, long enough.\"},` +
+	`\"seniority_fit\":{\"score\":6,\"evidence\":[],\"reason\":\"Made-up reason, long enough.\"},` +
+	`\"location_fit\":{\"score\":9,\"evidence\":[],\"reason\":\"Made-up reason, long enough.\"}},` +
 	`\"red_flags\":[],\"location_verdict\":\"eligible\",\"employment_type\":\"full_time\",` +
-	`\"salary\":{\"text\":null,\"source\":\"none\"},\"summary\":\"Made-up answer.\"}"`
+	`\"salary\":{\"text\":null,\"source\":\"none\"},\"summary\":\"Made-up summary of the job.\"}"`
 
 // fakeClaudeAPI is what startFakeClaudeAPI started: it keeps the last
 // request. Safe for concurrent use.

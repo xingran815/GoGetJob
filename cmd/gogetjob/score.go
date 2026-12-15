@@ -1,51 +1,62 @@
 package main
 
-// `gogetjob score -job N`: the debug run of the scoring stage (#58). The
-// work is match.RunScoreDebug; this file reads the flag and builds the
-// scorer. Rules: cmd/gogetjob/score_test.go.
+// `gogetjob score -job N[,N...]`: the debug run of the scoring stage (#58,
+// #64). The work is match.RunScoreDebug; this file reads the flag and
+// builds the scorer. Rules: cmd/gogetjob/score_test.go.
 
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"gogetjob/internal/match"
 )
 
-// parseScoreFlags reads the flags after `score` and returns the job id
-// (parseJobFlag).
-func parseScoreFlags(args []string) (jobID int64, err error) {
-	return parseJobFlag("score", "id of the job to send to the model now (jobs.id), whatever its state", args)
+// parseScoreFlags reads the flags after `score` and returns the job ids of
+// -job (parseJobIDs). An argument that is not a flag (`score 12` instead of
+// `score -job 12`) is an error.
+func parseScoreFlags(args []string) (jobIDs []int64, err error) {
+	scoreFlags := flag.NewFlagSet("score", flag.ContinueOnError)
+	jobFlag := scoreFlags.String("job", "", "comma-separated ids of the jobs to send to the model now (jobs.id), whatever their state; one call each")
+	if err := scoreFlags.Parse(args); err != nil {
+		return nil, err
+	}
+	if scoreFlags.NArg() > 0 {
+		return nil, fmt.Errorf("score: unexpected argument %q: use -job N or -job N,N,N", scoreFlags.Arg(0))
+	}
+	return parseJobIDs(*jobFlag)
 }
 
-// parseJobFlag reads the one flag of a debug run, -job N, after
-// subcommand (`score`, `notify`), and returns the job id. jobUsage is the
-// flag's help text. A missing or bad -job, or an argument that is not a
-// flag (`score 12` instead of `score -job 12`), is an error.
-func parseJobFlag(subcommand, jobUsage string, args []string) (jobID int64, err error) {
-	jobFlags := flag.NewFlagSet(subcommand, flag.ContinueOnError)
-	jobFlag := jobFlags.Int64("job", 0, jobUsage)
-	if err := jobFlags.Parse(args); err != nil {
-		return 0, err
+// parseJobIDs reads a comma-separated list of job ids, in the typed order.
+// An id typed twice stays twice: `-job 12,12` asks for two calls. One entry
+// that is not a job id makes the whole list an error.
+func parseJobIDs(list string) ([]int64, error) {
+	if strings.TrimSpace(list) == "" {
+		return nil, errors.New("score: -job N or -job N,N,N is required, N is a job id (jobs.id)")
 	}
-	if jobFlags.NArg() > 0 {
-		return 0, fmt.Errorf("%s: unexpected argument %q: use -job N", subcommand, jobFlags.Arg(0))
+	var jobIDs []int64
+	for entry := range strings.SplitSeq(list, ",") {
+		jobID, err := strconv.ParseInt(strings.TrimSpace(entry), 10, 64)
+		if err != nil || jobID <= 0 {
+			return nil, fmt.Errorf("score: %q in -job %q is not a job id (jobs.id): use -job N or -job N,N,N", entry, list)
+		}
+		jobIDs = append(jobIDs, jobID)
 	}
-	if *jobFlag <= 0 {
-		return 0, fmt.Errorf("%s: -job N is required, N is a job id (jobs.id)", subcommand)
-	}
-	return *jobFlag, nil
+	return jobIDs, nil
 }
 
-// runScoreDebug is `gogetjob score -job N`: it builds the debug scorer
-// from score.model, score.effort and the profile, and sends job jobID once
-// (match.RunScoreDebug), printing to out. The API key is required: without
-// it there is nothing to debug.
-func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath string, jobID int64, out io.Writer) error {
+// runScoreDebug is `gogetjob score -job N[,N...]`: it builds the debug
+// scorer from score.model, score.effort and the profile, and sends each job
+// of jobIDs once (match.RunScoreDebug), printing to out. The API key is
+// required: without it there is nothing to debug.
+func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath string, jobIDs []int64, out io.Writer) error {
 	if os.Getenv(apiKeyVariable) == "" {
 		return fmt.Errorf("score: %s is not set: the debug run calls the API", apiKeyVariable)
 	}
@@ -61,5 +72,5 @@ func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath stri
 	if err != nil {
 		return err
 	}
-	return match.RunScoreDebug(ctx, db, scoreCfg, jobID, time.Now(), out)
+	return match.RunScoreDebug(ctx, db, scoreCfg, jobIDs, time.Now(), out)
 }

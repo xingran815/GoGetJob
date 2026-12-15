@@ -1,10 +1,12 @@
 package main
 
-// Tests for issue #58: `gogetjob score -job N` (score.go).
+// Tests for issues #58 and #64: `gogetjob score -job N[,N...]` (score.go).
 //
 // Rules these tests check:
 //
-//   - -job N is required, N a job id above 0; no other argument.
+//   - -job is required: one job id above 0, or a comma-separated list of
+//     them (#64), in the typed order, an id typed twice twice; no other
+//     argument. One bad entry is an error for the whole list: no call.
 //   - Without ANTHROPIC_API_KEY the debug run is an error: it exists to
 //     call the API.
 //   - With the key, it sends the job to the fake API and prints the call;
@@ -18,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,11 +29,14 @@ func TestParseScoreFlags(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    []string
-		want    int64
+		want    []int64
 		wantErr bool
 	}{
-		{name: "-job 12", args: []string{"-job", "12"}, want: 12},
-		{name: "-job=7", args: []string{"-job=7"}, want: 7},
+		{name: "-job 12", args: []string{"-job", "12"}, want: []int64{12}},
+		{name: "-job=7", args: []string{"-job=7"}, want: []int64{7}},
+		{name: "a list keeps its order", args: []string{"-job", "12,7,30"}, want: []int64{12, 7, 30}},
+		{name: "spaces around an id do not count", args: []string{"-job", "12, 7"}, want: []int64{12, 7}},
+		{name: "an id typed twice stays twice", args: []string{"-job", "12,12"}, want: []int64{12, 12}},
 
 		// --- a mistake is an error, before the database is opened ---
 		{name: "no -job", args: nil, wantErr: true},
@@ -38,18 +44,23 @@ func TestParseScoreFlags(t *testing.T) {
 		{name: "-job that is not a number", args: []string{"-job", "abc"}, wantErr: true},
 		{name: "the id without -job", args: []string{"12"}, wantErr: true},
 		{name: "an argument after the flag", args: []string{"-job", "12", "extra"}, wantErr: true},
+		{name: "a space splits the list in two arguments", args: []string{"-job", "12,", "7"}, wantErr: true},
+		{name: "a list with a word", args: []string{"-job", "12,abc"}, wantErr: true},
+		{name: "a list with a 0", args: []string{"-job", "12,0"}, wantErr: true},
+		{name: "a list with an empty entry", args: []string{"-job", "12,,7"}, wantErr: true},
+		{name: "a comma at the end", args: []string{"-job", "12,"}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := parseScoreFlags(tt.args)
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("parseScoreFlags(%q) = %d, want an error", tt.args, got)
+					t.Errorf("parseScoreFlags(%q) = %v, want an error", tt.args, got)
 				}
 				return
 			}
-			if err != nil || got != tt.want {
-				t.Errorf("parseScoreFlags(%q) = %d, %v, want %d, nil", tt.args, got, err, tt.want)
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("parseScoreFlags(%q) = %v, %v, want %v, nil", tt.args, got, err, tt.want)
 			}
 		})
 	}
@@ -59,7 +70,7 @@ func TestRunScoreDebug_WithoutAPIKeyIsAnError(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), 1, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), []int64{1}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
 		t.Errorf("err = %v, want one that names ANTHROPIC_API_KEY", err)
@@ -73,7 +84,7 @@ func TestRunScoreDebug_SendsTheJobAndRecordsOneDebugCall(t *testing.T) {
 	profilePath := writeTestFile(t, "score-profile.md", testScoreProfile)
 	var out bytes.Buffer
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", profilePath, jobID, &out)
+	err := runScoreDebug(context.Background(), db, "no-config.yaml", profilePath, []int64{jobID}, &out)
 
 	if err != nil {
 		t.Fatalf("runScoreDebug: %v\noutput:\n%s", err, &out)
@@ -100,7 +111,7 @@ func TestRunScoreDebug_UnknownJobIsAnError(t *testing.T) {
 	startFakeClaudeAPI(t)
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), 42, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), []int64{42}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "job 42 not found") {
 		t.Errorf("err = %v, want \"job 42 not found\"", err)
