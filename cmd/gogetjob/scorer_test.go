@@ -162,8 +162,8 @@ func TestRunPoll_RealScorerScoresAJob(t *testing.T) {
 		Scan(&model, &promptVersion, &inputTokens, &cachedTokens, &outputTokens); err != nil {
 		t.Fatalf("the scores row: %v", err)
 	}
-	if model != claudeAnswerModel || !strings.HasPrefix(promptVersion, "score-v3-") {
-		t.Errorf("model, prompt_version = %q, %q, want %q, \"score-v3-...\"", model, promptVersion, claudeAnswerModel)
+	if model != claudeAnswerModel || !strings.HasPrefix(promptVersion, "score-v4-") {
+		t.Errorf("model, prompt_version = %q, %q, want %q, \"score-v4-...\"", model, promptVersion, claudeAnswerModel)
 	}
 	if got := [3]int{inputTokens, cachedTokens, outputTokens}; got != [3]int{1800, 1100, 500} {
 		t.Errorf("input, cached, output tokens = %v, want [1800 1100 500]", got)

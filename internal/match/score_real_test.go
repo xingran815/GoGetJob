@@ -35,8 +35,9 @@ package match
 //     company, title, location, employment type, hidden flag and job text;
 //     none of them is in the system prompt. model and effort from the
 //     config (left out: claude-sonnet-5-5, low), the answer format
-//     scoreSchema, whose last field has a fixed list of values (#64) and
-//     whose red flags need deal_breaker (#63), fallbacks "default" and the
+//     scoreSchema, whose last field has a fixed list of values (#64),
+//     whose categories ask for the score first (#70) and whose red flags
+//     need deal_breaker (#63), fallbacks "default" and the
 //     beta server-side-fallback-2026-07-01.
 //
 // What these tests leave open: how the user message is laid out
@@ -576,6 +577,34 @@ func TestRealScorer_Request(t *testing.T) {
 		}
 	})
 
+	// With the score last, the model sometimes wrote good reasons and then 0
+	// in every category (#70, criterionProperties).
+	t.Run("every category asks for the score first", func(t *testing.T) {
+		request := sendJob(t, cfg, realScorerJob)
+		var schema struct {
+			Properties struct {
+				Categories struct {
+					Properties map[string]struct {
+						Properties json.RawMessage `json:"properties"`
+					} `json:"properties"`
+				} `json:"categories"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(request.OutputConfig.Format.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		categories := schema.Properties.Categories.Properties
+		if len(categories) != 4 {
+			t.Fatalf("the schema has %d categories, want 4", len(categories))
+		}
+		want := []string{"score", "evidence", "reason"}
+		for name, category := range categories {
+			if got := propertyNames(t, category.Properties); !slices.Equal(got, want) {
+				t.Errorf("category %s asks for %q, want %q", name, got, want)
+			}
+		}
+	})
+
 	// Without the key, a deal-breaker would decode as a guess and not cap (#63).
 	t.Run("every red flag must say whether it is a deal-breaker", func(t *testing.T) {
 		request := sendJob(t, cfg, realScorerJob)
@@ -638,6 +667,30 @@ func lastProperty(t *testing.T, schema json.RawMessage) (name string, property m
 		}
 	}
 	return name, property
+}
+
+// propertyNames returns the keys of a schema's "properties" object in the
+// order they stand, e.g. ["score" "evidence" "reason"].
+func propertyNames(t *testing.T, properties json.RawMessage) []string {
+	t.Helper()
+	// A map would lose the order: read one key and its value after the other.
+	decoder := json.NewDecoder(bytes.NewReader(properties))
+	if _, err := decoder.Token(); err != nil { // the opening brace
+		t.Fatal(err)
+	}
+	var names []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, key.(string))
+	}
+	return names
 }
 
 // jobField is one part of a job that the model must read, for messages.

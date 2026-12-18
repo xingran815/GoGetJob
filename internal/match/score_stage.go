@@ -110,7 +110,7 @@ type JobToScore struct {
 type ScoreAnswer struct {
 	Text          string         // the model's answer, JSON in scoreSchema → result_json; "" = none came
 	Model         string         // the model that really answered, e.g. "claude-sonnet-5-5" → model
-	PromptVersion string         // e.g. "score-v3-3fa2c9e1", see promptVersion → prompt_version
+	PromptVersion string         // e.g. "score-v4-3fa2c9e1", see promptVersion → prompt_version
 	InputTokens   int64          // every input token: not cached + written to the cache + read from it → input_tokens
 	CachedTokens  int64          // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64          // tokens the model wrote, thinking included → output_tokens

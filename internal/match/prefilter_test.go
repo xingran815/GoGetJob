@@ -32,7 +32,7 @@ package match
 // Titles and locations are real values from the DB (see
 // docs/queries/prefilter-words.sql), unless marked "made up". The word
 // lists are neutral test data; "Freedonia" is a made-up country.
-// TestDecideGolden (golden_test.go) checks the real, private lists.
+// TestGolden_WordFilter (golden_test.go) checks the real, private lists.
 
 import (
 	"strings"

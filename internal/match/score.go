@@ -26,14 +26,15 @@ const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
 //go:embed score_v1.md
 var scorePrompt string
 
-// scorePromptPrefix starts every prompt_version. "v3" is the version of what
+// scorePromptPrefix starts every prompt_version. "v4" is the version of what
 // every call asks: score_v1.md and scoreSchema. Raise it by hand when you
 // edit one of them.
 //
 //	v1  score_v1.md, summary as the last field
 //	v2  the same text, employment_type as the last field (#64)
 //	v3  deal_breaker in each red flag, rules for it and for seniority_fit 0 to 2 (#63)
-const scorePromptPrefix = "score-v3-"
+//	v4  the same text, score first in each category (#70)
+const scorePromptPrefix = "score-v4-"
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -167,7 +168,7 @@ func readScoreProfile(path string) (string, error) {
 }
 
 // promptVersion is the value for scores.prompt_version, e.g.
-// "score-v3-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// "score-v4-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
 // profile's SHA-256. Editing the profile changes it by itself.
 func promptVersion(profile string) string {
 	sum := sha256.Sum256([]byte(profile))
@@ -427,17 +428,28 @@ func checkStopReason(message *anthropic.BetaMessage) error {
 // minimum/maximum are not supported here, so decodeJobScore checks 0 to 10.
 var criterionSchema = map[string]any{
 	"type": "object",
-	"properties": map[string]any{
-		"score": map[string]any{"type": "integer", "description": "0 to 10"},
-		"evidence": map[string]any{
+	"properties": criterionProperties{
+		Score: map[string]any{"type": "integer", "description": "0 to 10"},
+		Evidence: map[string]any{
 			"type":        "array",
 			"items":       map[string]any{"type": "string"},
 			"description": "exact quotes from the job text",
 		},
-		"reason": map[string]any{"type": "string"},
+		Reason: map[string]any{"type": "string"},
 	},
 	"required":             []string{"score", "evidence", "reason"},
 	"additionalProperties": false,
+}
+
+// criterionProperties are the fields of one category, in the order the
+// model writes them: the score first (#70). With the score last (v3), the
+// model sometimes wrote good reasons and then 0 in every category: the
+// first score came out 0 and the others copied it. Score first: no 0 in
+// 58 test answers.
+type criterionProperties struct {
+	Score    any `json:"score"`
+	Evidence any `json:"evidence"`
+	Reason   any `json:"reason"`
 }
 
 // scoreProperties are the fields of the answer, in the order the model
