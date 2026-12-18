@@ -1975,7 +1975,7 @@ func TestScore_NoScorerLogsOneLineAndDoesNothing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 13. prompt_version: "score-v3-" + first 8 hex digits of the
+// 13. prompt_version: "score-v4-" + first 8 hex digits of the
 //     profile's SHA-256, so editing the profile changes it
 // ---------------------------------------------------------------------------
 
@@ -1984,8 +1984,8 @@ func TestPromptVersion(t *testing.T) {
 
 	t.Run("prefix plus first 8 hex digits of SHA-256", func(t *testing.T) {
 		// "abc" is the standard SHA-256 test text: its hash starts with ba7816bf.
-		if got := promptVersion("abc"); got != "score-v3-ba7816bf" {
-			t.Errorf(`promptVersion("abc") = %q, want "score-v3-ba7816bf"`, got)
+		if got := promptVersion("abc"); got != "score-v4-ba7816bf" {
+			t.Errorf(`promptVersion("abc") = %q, want "score-v4-ba7816bf"`, got)
 		}
 	})
 

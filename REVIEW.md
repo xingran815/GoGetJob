@@ -84,8 +84,8 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
 ## Don't report
 
 - gofmt, `go vet` and staticcheck findings: the lint step posts them.
-- `internal/match/golden_test.go` being skipped: it needs the private `profile/` files and runs only on the
-  owner's machine. Don't ask for those files to be committed.
+- The golden tests (`internal/match/golden_*test.go`) being skipped: they need the private `profile/` files and
+  run only on the owner's machine (`docs/golden-set.md`). Don't ask for those files to be committed.
 - The open items in `docs/todo.md` (e.g. `Poller.Run` must not run concurrently, no clean shutdown on Ctrl-C),
   unless the PR makes one of them worse.
 - Fields that look redundant (e.g. an `isRemote` flag next to a location): ATS fields are kept for later

@@ -20,22 +20,21 @@ import (
 )
 
 // testWords are word lists for the tests. TestDecide and TestStage use
-// neutral test data, so tuning the real lists never breaks them;
-// TestDecideGolden fills it from the private profile/prefilter.yaml.
+// neutral test data, so tuning the real lists never breaks them; the golden
+// tests (golden_test.go) check the private profile/prefilter.yaml.
 type testWords struct {
-	EmploymentTypeDrop []string          `yaml:"employment_type_drop"` // e.g. "Temporary Mission"
-	DepartmentDrop     []string          `yaml:"department_drop"`      // a match in a department name drops the job
-	TitleDrop          []string          `yaml:"title_drop"`           // whole words or phrases; a match drops the job
-	Location           testLocationWords `yaml:"location"`
-	Boost              []string          `yaml:"boost"` // not a pre-filter list: the scoring order (#40)
+	EmploymentTypeDrop []string // e.g. "Temporary Mission"
+	DepartmentDrop     []string // a match in a department name drops the job
+	TitleDrop          []string // whole words or phrases; a match drops the job
+	Location           testLocationWords
 }
 
 // testLocationWords are the lists for one location part.
 type testLocationWords struct {
-	Keep             []string `yaml:"keep"`               // keeps the part
-	Drop             []string `yaml:"drop"`               // drops the part, whatever else it names
-	DropUnlessRemote []string `yaml:"drop_unless_remote"` // drops the part, unless it also says "remote"
-	USCodesDrop      []string `yaml:"us_codes_drop"`      // US state codes: weaker than keep words
+	Keep             []string // keeps the part
+	Drop             []string // drops the part, whatever else it names
+	DropUnlessRemote []string // drops the part, unless it also says "remote"
+	USCodesDrop      []string // US state codes: weaker than keep words
 }
 
 // toConfig copies the test word lists into the real config, field by field.
