@@ -879,7 +879,7 @@ func TestScore_AnswerCloseToABrokenOneIsSaved(t *testing.T) {
 // 3b. Junk at the end of the summary is cut off; the answer is kept as it came
 // ---------------------------------------------------------------------------
 
-func TestTrimSummaryJunk(t *testing.T) {
+func TestTrimJunkAtEnd(t *testing.T) {
 	tests := []struct {
 		name    string
 		summary string
@@ -918,8 +918,8 @@ func TestTrimSummaryJunk(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := trimSummaryJunk(tt.summary); got != tt.want {
-				t.Errorf("trimSummaryJunk(%q) = %q, want %q", tt.summary, got, tt.want)
+			if got := trimJunkAtEnd(tt.summary); got != tt.want {
+				t.Errorf("trimJunkAtEnd(%q) = %q, want %q", tt.summary, got, tt.want)
 			}
 		})
 	}
