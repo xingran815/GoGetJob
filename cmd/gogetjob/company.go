@@ -100,7 +100,7 @@ func switchCompany(ctx context.Context, db *sql.DB, args []string, out io.Writer
 	case result.Company.Active:
 		fmt.Fprintf(out, "activated %s, the next poll reads its board\n", company)
 	default:
-		fmt.Fprintf(out, "deactivated %s, %d jobs delisted\n", company, result.DelistedJobs)
+		fmt.Fprintf(out, "deactivated %s, jobs delisted: %d\n", company, result.DelistedJobs)
 	}
 	return nil
 }
