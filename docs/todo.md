@@ -292,8 +292,8 @@ Left out of #28 and #39 on purpose:
 
 - **`company check`**: a new command that asks each added company's board
   whether its slug is correct (one request per company; "not found" = wrong
-  slug). The page `/companies` does this before it adds a board (#75). `company add` checks only the form of the slug and sends no
-  request, except for a JSON-LD board: it reads that board's list once
+  slug). The page `/companies` does this before it adds a board (#75).
+  `company add` checks only the form of the slug and sends no request, except for a JSON-LD board: it reads that board's list once
   (1 request, plus 1 per child sitemap, 1 s apart, at most 1 minute) and
   warns when the list cannot be read, has 0 job URLs or names only its
   own page (#31, point 7).

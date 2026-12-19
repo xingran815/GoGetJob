@@ -61,8 +61,8 @@ form ─▶ slug check, already in the list? ─▶ one read in the background �
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
-off (`company deactivate <id>`, or the page `/companies`) delists all its listed jobs at once, so no
-later stage spends a request, a scoring call or an alert on them. After
+off (`company deactivate <id>`, or the page `/companies`) delists all its
+listed jobs at once, so no later stage spends a request, a scoring call or an alert on them. After
 `company activate <id>` the next good fetch lists the jobs it finds again.
 
 Failing board: active, and the last good read (for a board never read: the day

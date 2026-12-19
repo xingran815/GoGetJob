@@ -293,8 +293,8 @@ get an alert, so the table stays small.
 ## Web UI (#42)
 
 `gogetjob serve` shows one page per job, `/jobs/<id>`: the address the
-alerts link to, and the company list, `/companies`. It also receives the taps on the buttons of the alerts (next
-section). It has no login: only the tailnet may reach it, so it listens on the
+alerts link to, and the company list, `/companies`. It also receives the
+taps on the buttons of the alerts (next section). It has no login: only the tailnet may reach it, so it listens on the
 VM's Tailscale address. `serve` refuses to start with `0.0.0.0`, `[::]` or
 no host.
 

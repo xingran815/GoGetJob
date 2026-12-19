@@ -28,7 +28,7 @@
 <h2 id="{{.ID}}">{{.Label}} ({{len .Companies}})</h2>
 <ul class="companies">
 {{range .Companies}}<li id="company-{{.ID}}">
-  <div><strong>{{.Name}}</strong> {{.ATS}}</div>
+  <div><strong>{{.Name}}</strong> {{.ATS}}/{{.Slug}}</div>
   <div>
     {{if .FailingDays}}failing for {{.FailingDays}} day{{if ne .FailingDays 1}}s{{end}}:
     {{if .LastSuccessAt.Valid}}last good read {{showTime .LastSuccessAt.String}}{{else}}never read, added {{showTime .CreatedAt}}{{end}}
