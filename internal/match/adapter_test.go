@@ -299,6 +299,7 @@ func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) (AlertSendFact
 		Company:        alert.Company,
 		Title:          alert.Title,
 		Location:       alert.Location,
+		OtherLocations: alert.OtherLocations,
 		EmploymentType: alert.EmploymentType,
 		Hidden:         alert.Hidden,
 		Overall:        alert.Overall,

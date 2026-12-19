@@ -44,7 +44,7 @@ package match
 //     URL and job page URL (notify.base_url + "/jobs/<id>").
 //   - No transaction is open during a send.
 //   - One summary line:
-//     match: notify checked=N sent=N failed=N below=N waiting=N stuck=N
+//     match: notify checked=N sent=N failed=N below=N waiting=N stuck=N joined=N
 //   - No sender → one log line, nothing else, no error.
 //
 // What these tests do not pin, because #41 does not say (notify.go
@@ -71,6 +71,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -201,11 +202,11 @@ func wantSendsInOrder(t *testing.T, sender *fakeSender, wantIDs ...int64) {
 
 // notifySummary are the numbers of the stage's summary log line.
 type notifySummary struct {
-	checked, sent, failed, below, waiting, stuck int
+	checked, sent, failed, below, waiting, stuck, joined int
 }
 
 var notifySummaryPattern = regexp.MustCompile(
-	`match: notify checked=(\d+) sent=(\d+) failed=(\d+) below=(\d+) waiting=(\d+) stuck=(\d+)`)
+	`match: notify checked=(\d+) sent=(\d+) failed=(\d+) below=(\d+) waiting=(\d+) stuck=(\d+) joined=(\d+)`)
 
 // readNotifySummary finds the summary line in the log. It stops the test
 // when the log has no such line, or more than one.
@@ -213,15 +214,15 @@ func readNotifySummary(t *testing.T, logOutput fmt.Stringer) notifySummary {
 	t.Helper()
 	lines := notifySummaryPattern.FindAllStringSubmatch(logOutput.String(), -1)
 	if len(lines) != 1 {
-		t.Fatalf("%d summary lines in the log, want 1 like\n  match: notify checked=N sent=N failed=N below=N waiting=N stuck=N\nlog:\n%s",
+		t.Fatalf("%d summary lines in the log, want 1 like\n  match: notify checked=N sent=N failed=N below=N waiting=N stuck=N joined=N\nlog:\n%s",
 			len(lines), logOutput)
 	}
-	var numbers [6]int
+	var numbers [7]int
 	for i := range numbers {
 		numbers[i], _ = strconv.Atoi(lines[0][i+1]) // the pattern lets only digits through
 	}
 	return notifySummary{checked: numbers[0], sent: numbers[1], failed: numbers[2],
-		below: numbers[3], waiting: numbers[4], stuck: numbers[5]}
+		below: numbers[3], waiting: numbers[4], stuck: numbers[5], joined: numbers[6]}
 }
 
 // wantNotifySummary checks the summary line. checked is not compared:
@@ -955,7 +956,7 @@ func TestNotify_AlertCarriesWhatTheSenderNeeds(t *testing.T) {
 			PostingURL:     urlOf(7),
 			JobPageURL:     testBaseURL + "/jobs/7",
 		}
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("alert:\n got  %+v\n want %+v", got, want)
 		}
 	})

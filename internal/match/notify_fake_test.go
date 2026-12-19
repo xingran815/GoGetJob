@@ -43,6 +43,7 @@ type testAlert struct {
 	Company        string             // companies.name
 	Title          string             // jobs.title
 	Location       string             // jobs.location; "" = unknown (NULL)
+	OtherLocations []string           // the places of the other postings of the job (#68)
 	EmploymentType string             // jobs.employment_type; "" = unknown (NULL)
 	Hidden         bool               // the company hid the job from its public board (jobs.is_listed = 0)
 	Overall        float64            // scores.overall of the job's newest scores row
