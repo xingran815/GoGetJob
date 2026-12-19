@@ -9,7 +9,7 @@
 //	gogetjob notify    notify -job N: print the alert of one posting alone;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
-//	                   (until the web UI does it)
+//	                   (the page /companies of serve does it too)
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
 //	                   only); never migrates the database
@@ -210,12 +210,19 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 		log.Printf("workday: no location.keep words in %s: boards are read whole, not by country", prefilterPath)
 	}
 	sources := initSources(httpClient, maxBodyBytes, workdayLocationKeep, jsonLDCfg)
-	if workdayPython != "" {
-		wdClient := source.NewWorkdayPythonClient(workdayPython, maxBodyBytes)
-		wd := source.NewWorkday(wdClient, maxBodyBytes, workdayLocationKeep)
-		sources[wd.Name()] = wd
-	}
+	sendWorkdayThroughPython(sources, workdayPython, maxBodyBytes, workdayLocationKeep)
 	return sources, nil
+}
+
+// sendWorkdayThroughPython replaces the Workday client in sources by one
+// that sends its requests through the Python worker; "" changes nothing.
+func sendWorkdayThroughPython(sources map[string]source.Source, workdayPython string, maxBodyBytes int64, workdayLocationKeep []string) {
+	if workdayPython == "" {
+		return
+	}
+	wdClient := source.NewWorkdayPythonClient(workdayPython, maxBodyBytes)
+	wd := source.NewWorkday(wdClient, maxBodyBytes, workdayLocationKeep)
+	sources[wd.Name()] = wd
 }
 
 // initSources builds one client per ATS. All of them send their requests
@@ -224,8 +231,8 @@ func initPollSources(httpClient *http.Client, maxBodyBytes int64, prefilterPath 
 // source.DefaultMaxBodyBytes. workdayLocationKeep are the pre-filter's
 // location.keep words: the Workday client fetches only jobs in a country
 // named by one of them (empty = whole boards). jsonLDCfg holds the page
-// cache settings of the JSON-LD client; `company` passes the zero value,
-// because it reads no job page.
+// cache settings of the JSON-LD client; `company` and `serve` pass the zero
+// value, because they read no job page.
 func initSources(httpClient *http.Client, maxBodyBytes int64, workdayLocationKeep []string, jsonLDCfg source.JSONLDConfig) map[string]source.Source {
 	gh := source.NewGreenhouse(httpClient, maxBodyBytes)
 	ab := source.NewAshby(httpClient, maxBodyBytes)

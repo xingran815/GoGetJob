@@ -22,6 +22,16 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 - The first page is the job page, `GET /jobs/{id}` (#42). Every page shares
   `internal/web/templates/layout.html` and one CSS file. A form sent by
   another site gets a 403 (`http.CrossOriginProtection`, #73).
+- `GET /companies` is the company list (#75): failing boards first, then the
+  active ones, then the ones that are off, each with its open jobs, the jobs
+  alerted and the jobs liked. The page and `gogetjob company` use the same
+  functions. Adding a board there takes two steps:
+
+```
+form ─▶ slug check, already in the list? ─▶ one read in the background ─▶ "37 jobs found" ─▶ Save
+        (no request)                        (one check at a time,         or why not         (the checked
+                                             kept in memory only)                             board only)
+```
 
 ## Data (all git-ignored)
 
@@ -51,7 +61,7 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
-off (`company deactivate <id>`) delists all its listed jobs at once, so no
+off (`company deactivate <id>`, or the page `/companies`) delists all its listed jobs at once, so no
 later stage spends a request, a scoring call or an alert on them. After
 `company activate <id>` the next good fetch lists the jobs it finds again.
 

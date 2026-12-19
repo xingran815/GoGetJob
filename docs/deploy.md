@@ -287,7 +287,7 @@ get an alert, so the table stays small.
 ## Web UI (#42)
 
 `gogetjob serve` shows one page per job, `/jobs/<id>`: the address the
-alerts link to. It also receives the taps on the buttons of the alerts (next
+alerts link to, and the company list, `/companies`. It also receives the taps on the buttons of the alerts (next
 section). It has no login: only the tailnet may reach it, so it listens on the
 VM's Tailscale address. `serve` refuses to start with `0.0.0.0`, `[::]` or
 no host.
@@ -349,6 +349,8 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
 - After every later deploy: first `migrate` as in step 1, then `sudo
   systemctl restart gogetjob-serve`. Until then the old binary goes on
   running. On an old schema, pages can answer 500.
+- A new company: `/companies`, "Add company". `serve` sends the check with the
+  poll's settings (`poll.request_delay`, `workday.python`), read at its start.
 - Is it running, and why not: `systemctl status gogetjob-serve` and
   `journalctl -u gogetjob-serve -n 50`. The first line names the address:
   `serve: listening on http://100.64.0.7:8080`.

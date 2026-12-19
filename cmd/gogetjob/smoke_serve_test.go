@@ -1,8 +1,8 @@
 package main
 
-// Smoke tests of the binary for issues #42 and #73: `gogetjob serve` listens
-// on serve.addr, answers with a job page, and exits 0 on Ctrl-C and SIGTERM,
-// also while Telegram cannot be reached.
+// Smoke tests of the binary for issues #42, #73 and #75: `gogetjob serve`
+// listens on serve.addr, answers with a job page and the company list, and
+// exits 0 on Ctrl-C and SIGTERM, also while Telegram cannot be reached.
 
 import (
 	"bufio"
@@ -79,6 +79,11 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 			status, page := getOverHTTP(t, fmt.Sprintf("%s/jobs/%d", baseURL, jobID))
 			if status != http.StatusOK || !strings.Contains(page, "HPC Engineer") {
 				t.Errorf("status = %d, want 200 and the job's title; page:\n%s", status, page)
+			}
+
+			status, page = getOverHTTP(t, baseURL+"/companies")
+			if status != http.StatusOK || !strings.Contains(page, "Check the board") {
+				t.Errorf("/companies: status = %d, want 200 and the add form; page:\n%s", status, page)
 			}
 
 			if err := serve.Process.Signal(test.signal); err != nil {
