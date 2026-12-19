@@ -36,7 +36,9 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
   description, content_hash, first_seen_at, last_seen_at, delisted_at
 - **scores** — job_id, per-category scores, overall, reasoning, fits, gap,
   salary_estimate, model, prompt_version, created_at
-- **applications** — job_id, state, state_changed_at, error
+- **applications** — job_id, state, state_changed_at, error, attempts, reason
+  - reason: why a job is `filtered_out` (`location: US only`), or why a
+    `notified` one had no alert of its own (`same job as 4812`, #68)
   - states: new → kept → detailed → scored → notified, or filtered_out; see
     "Two tracks" below
 - **job_progress** — job_id, progress, set_by (owner | tool): the value that
@@ -91,6 +93,29 @@ later phases)
   (`internal/store/progress.go`): the tables have no CHECK on the values.
 - The old reserved states (`approved`, `applying`, `submitted`, `failed`,
   `skipped`) are used by no code and stay unused.
+
+## One alert per job in several cities (#68)
+
+```
+4812  GPU Engineer   Oslo        8.6 ─┐
+4813  GPU Engineer   Sampleton   7.9 ─┼─▶ one message, built from 4812: "Oslo; Sampleton; Testville"
+4814  GPU engineer   Testville   7.1 ─┘   4812 notified · 4813, 4814 notified, reason "same job as 4812"
+```
+
+- Same job = same company and same title. Titles are compared in lowercase, and
+  punctuation counts as a space: "Full-Stack" = "Full Stack", but "I/II" is not
+  "III". `+` and `#` stay, so C++, C# and C are three jobs. Each posting keeps
+  its own row and its own score.
+- The group = the postings ready for an alert in this run. It counts once for
+  `notify.max_per_run`. The message names each place once, at most 5, then
+  "and N more".
+- The send failed: the whole group waits for the next run. Only the posting
+  that was sent counts a try. After 3 tries the group goes on without it.
+- A new city within 30 days after the alert gets no message: `notified` with
+  the reason. The 30 days count from the last message, so after them a new
+  city gets an alert again. A delisted posting counts too: companies put a job
+  up again under a new ID.
+- `reason IS NULL` on a `notified` row means: it had a message of its own.
 
 ## Like and dislike (#73)
 
