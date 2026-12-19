@@ -34,7 +34,7 @@ func topFitAlert() match.Alert {
 		EmploymentType: "Full-time", // as Lever writes it; the message says "full time"
 		Overall:        8.6,
 		IsTopFit:       true,
-		Scores:         match.AlertScores{TechFit: 9, RoleFit: 9, SeniorityFit: 7, LocationFit: 8},
+		Scores:         match.AlertScores{TechFit: 9, RoleFit: 10, SeniorityFit: 7, LocationFit: 8}, // all different, so a mixed-up one shows
 		Fits:           "MPI, C++, Linux clusters",
 		Gap:            "asks for 5+ years",
 		Summary:        "GPU communication role: MPI and C++, strong match.",
@@ -78,7 +78,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"ExampleChips · Oslo, Norway · full time\n" +
 				"Fits: MPI, C++, Linux clusters\n" +
 				"Gap: asks for 5+ years\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
 			name:  "other alert: score and title, company and place, Gap",
@@ -105,7 +105,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"Senior Software Engineer, GPU Communication\n" +
 				"ExampleChips · Oslo, Norway · full time\n" +
 				"GPU communication role: MPI and C++, strong match.\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
 			name:   "other alert with an old score: its summary",
@@ -125,7 +125,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"Senior Software Engineer, GPU Communication\n" +
 				"ExampleChips · Oslo, Norway · full time\n" +
 				"Fits: MPI, C++, Linux clusters\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
 			name:   "other alert without a gap: Fits, so it still says why",
@@ -151,7 +151,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"ExampleChips\n" +
 				"Fits: MPI, C++, Linux clusters\n" +
 				"Gap: asks for 5+ years\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 
 		// --- a hidden job is marked in both layouts ---
@@ -164,7 +164,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"ExampleChips · Oslo, Norway · full time · hidden job\n" +
 				"Fits: MPI, C++, Linux clusters\n" +
 				"Gap: asks for 5+ years\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
 			name:   "other hidden job",
@@ -202,7 +202,7 @@ func TestBuildMessage_Text(t *testing.T) {
 				"Example Chips · Oslo, Norway · full time\n" +
 				"Fits: MPI, C++\n" +
 				"Gap: asks for 5+ years\n" +
-				"tech 9 · role 9 · level 7 · place 8",
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
 			name:   "a line break in an old summary cannot add a line",
@@ -326,6 +326,9 @@ func TestWithAddressesAsText(t *testing.T) {
 	}
 	if got.buttons != nil || got.isSilent || !slices.Equal(boldTexts(got), []string{alert.Title}) {
 		t.Errorf("buttons %v, silent %v, bold %q; want no buttons, and sound and bold as before", got.buttons, got.isSilent, boldTexts(got))
+	}
+	if !buildMessage(normalAlert()).withAddressesAsText().isSilent {
+		t.Error("a silent alert rings without its buttons, want it silent")
 	}
 }
 
