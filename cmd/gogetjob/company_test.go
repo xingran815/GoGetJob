@@ -217,7 +217,7 @@ func TestRunCompany_AddSaysWhatTheListOfAJSONLDBoardHolds(t *testing.T) {
 			if isWarning := strings.HasPrefix(line, "warning: "); isWarning != tt.isWarning {
 				t.Errorf("line = %q, starts with \"warning: \" = %t, want %t", line, isWarning, tt.isWarning)
 			}
-			wantHowToCorrect := fmt.Sprintf("change ats_slug of company %d in the database", companies[0].ID)
+			wantHowToCorrect := fmt.Sprintf("gogetjob company deactivate %d", companies[0].ID)
 			if hasHowToCorrect := strings.Contains(line, wantHowToCorrect); hasHowToCorrect != tt.isWarning {
 				t.Errorf("line = %q, contains %q = %t, want %t", line, wantHowToCorrect, hasHowToCorrect, tt.isWarning)
 			}

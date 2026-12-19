@@ -25,6 +25,12 @@ type execer interface {
 // the DB never holds a half-saved company. It returns upsert's counts of
 // new and changed jobs.
 //
+// A company that was switched off since its fetch started is not saved
+// either (errSwitchedOff): its jobs would be listed again, and no later poll
+// would read the board to delist them. The check comes last, but nothing can
+// switch the company off in between: the first write holds the database's
+// only write lock until the Commit.
+//
 // If ctx is cancelled before Commit, the transaction is rolled back.
 func saveFetch(ctx context.Context, db *sql.DB, companyID int64, jobs []source.Job, now string) (upsertCounts, error) {
 	tx, err := db.BeginTx(ctx, nil)

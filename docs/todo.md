@@ -44,9 +44,10 @@ Four small changes:
 ## Rate limits (429): investigate when one shows up
 
 Agreed rule for now (simple): a 429 (`source.ErrRateLimited`) is logged, sets
-`last_polled_at`, leaves `consecutive_failures` alone and delists nothing.
-A company stuck behind rate limits shows up as an old `last_success_at`
-(e.g. older than ~2h → flag it in the UI / alert, Phase 3).
+`last_polled_at` and `last_error`, leaves `consecutive_failures` alone and
+delists nothing. A company stuck behind rate limits shows up as an old
+`last_success_at`: after 24 hours the poll logs `poll: board failing for …`
+(#25); the company page (#75) will show it.
 
 Prevention since #29 (stage 1, the lists): one worker pool per ATS (JSON-LD:
 one per site) with at most `poll.workers_per_ats` (2) workers, and a pause of
@@ -190,8 +191,8 @@ Which companies need which client is in the private
      are not job pages (the sitemap of a whole website), and a list page
      that redirects (`/` to `/de/`) and names only the page it lands on;
      the line's `first:` URL is the only hint. Boards added before are
-     not checked (that is for `company check`). There is no `company
-     remove`: a wrong slug is corrected in the database (`ats_slug`).
+     not checked (that is for `company check`). A wrong slug is never
+     changed: `company deactivate <id>`, then add the board again (#25).
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 6 polls = 3
