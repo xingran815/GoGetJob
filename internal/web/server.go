@@ -1,7 +1,8 @@
 // Package web is the web UI behind `gogetjob serve`. NewHandler answers the
 // requests; Serve runs it until it is told to stop. Of the database it
 // changes only the feedback table (issue #73), the progress of a job
-// (issue #72) and the company list (issue #75).
+// (issue #72) and the company list (issue #75). It also changes the files of
+// the owner's profile (issue #76).
 //
 //	GET /jobs/{id}             one job with its newest score (job_page.go)
 //	POST /jobs/{id}/feedback   like or dislike (feedback.go)
@@ -10,6 +11,10 @@
 //	POST /companies/checks     read a new board once (company_add.go)
 //	POST /companies            save it (company_add.go)
 //	POST /companies/{id}/deactivate, /activate   switch it off or on
+//	GET /profile               scoring profile, word lists, alert line (profile_page.go)
+//	POST /profile/{part}/preview   what a change would do (profile_preview.go)
+//	POST /profile/{part}/edit      back to the form with the same text
+//	POST /profile/{part}           save what was previewed
 //	GET /static/style.css      the CSS of every page
 //
 // A page is one file in templates/ that defines "title" and "main";
@@ -52,8 +57,9 @@ var staticFiles embed.FS
 // refused with 403: the web UI has no login, so a page open in the owner's
 // browser could otherwise answer for him.
 //
-// boardReader is for the check of a new board.
-func NewHandler(db *sql.DB, boardReader board.Reader) http.Handler {
+// boardReader is for the check of a new board, profileFiles for the page
+// /profile.
+func NewHandler(db *sql.DB, boardReader board.Reader, profileFiles ProfileFiles) http.Handler {
 	checker := &boardChecker{reader: boardReader}
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
@@ -64,6 +70,9 @@ func NewHandler(db *sql.DB, boardReader board.Reader) http.Handler {
 	mux.Handle("POST /companies", saveCompanyHandler{db: db, checker: checker})
 	mux.Handle("POST /companies/{id}/deactivate", companySwitchHandler{db: db})
 	mux.Handle("POST /companies/{id}/activate", companySwitchHandler{db: db, activate: true})
+	profilePages := newProfileHandler(db, profileFiles)
+	mux.Handle("/profile", profilePages)
+	mux.Handle("/profile/", profilePages)
 	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, staticFiles, "static/style.css")
 	})
@@ -119,6 +128,8 @@ func renderPageWithStatus(w http.ResponseWriter, status int, page *template.Temp
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// No other site may show a page in a frame and lead the owner's clicks to it.
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if _, err := body.WriteTo(w); err != nil {
 		log.Printf("web: write %s: %v", page.Name(), err)

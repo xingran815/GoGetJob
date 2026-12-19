@@ -20,3 +20,15 @@ summary { padding: 0.5rem 0; cursor: pointer; }
 .companies li { padding: 0.75rem 0; border-bottom: 1px solid #8888; }
 .company-form input, .company-form select { display: block; box-sizing: border-box; width: 100%; margin-bottom: 0.5rem; font: inherit; }
 .companies button, .company-form button { padding: 0.5rem 1rem; font: inherit; }
+.saved { padding: 0.25rem 0.5rem; border-left: 3px solid #393; }
+.profile-form textarea, .profile-form input { display: block; box-sizing: border-box; width: 100%; margin-bottom: 0.5rem; font: inherit; }
+.profile-form textarea { font: 0.85rem/1.5 ui-monospace, monospace; }
+.profile-form button { padding: 0.5rem 1rem; font: inherit; }
+.diff { padding: 0; list-style: none; font: 0.85rem/1.5 ui-monospace, monospace; }
+.diff li { white-space: pre-wrap; }
+.diff .added { background: #3932; }
+.diff .removed { background: #d302; }
+.previewed-jobs { padding: 0; list-style: none; }
+.previewed-jobs li { padding: 0.25rem 0; }
+th { padding-right: 1rem; text-align: left; font-weight: normal; }
+td { padding-right: 1rem; }

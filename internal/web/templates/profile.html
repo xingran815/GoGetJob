@@ -1,0 +1,47 @@
+{{define "title"}}Profile{{end}}
+
+{{define "main"}}
+<h1>Profile</h1>
+<p>{{range .Parts}}<a class="tag" href="#{{.Part}}">{{.Title}}</a>
+{{end}}</p>
+<p>Edit, preview, save. The next poll uses what you saved. No job is judged or scored a second time.
+One part at a time: text in the other forms is lost when you preview.</p>
+{{with .Message}}<p class="warning" role="alert">{{.}}</p>{{end}}
+
+{{range .Parts}}
+<h2 id="{{.Part}}">{{.Title}}</h2>
+<p><small>{{.Path}}</small></p>
+{{if .IsSaved}}<p class="saved" role="status">✅ Saved. The next poll uses it.</p>{{end}}
+{{with .Problem}}<p class="warning">The file as it is now: {{.}}</p>{{end}}
+
+{{if and .IsAlertLine .Problem (not .MinOverall)}}
+<p>Fix config.yaml on the VM first, then the line can be changed here.</p>
+{{else}}
+<form class="profile-form" method="post" action="/profile/{{.Part}}/preview">
+  <input type="hidden" name="edited_from" value="{{.EditedFrom}}">
+  {{if .IsAlertLine}}
+  <label for="min-overall">Alert from this overall score on (min_overall, 0 to 10)</label>
+  <input id="min-overall" name="min_overall" value="{{.MinOverall}}" required inputmode="decimal" autocomplete="off">
+  <label for="top-overall">Top fit, its alert rings (top_overall, 0 to 10)</label>
+  <input id="top-overall" name="top_overall" value="{{.TopOverall}}" required inputmode="decimal" autocomplete="off">
+  {{else}}
+  <textarea name="text" rows="16" aria-label="{{.Title}}" autocapitalize="none" autocomplete="off" spellcheck="false">
+{{.Text}}</textarea>
+  {{end}}
+  <button>Preview</button>
+</form>
+
+{{if .Versions}}
+<details>
+<summary>Old versions ({{len .Versions}})</summary>
+<form class="profile-form" method="post" action="/profile/{{.Part}}/preview">
+  <input type="hidden" name="edited_from" value="{{.EditedFrom}}">
+  <ul>
+  {{range .Versions}}<li>replaced {{showTime .ReplacedAt}} <button name="version" value="{{.Name}}">Preview</button></li>
+  {{end}}</ul>
+</form>
+</details>
+{{end}}
+{{end}}
+{{end}}
+{{end}}

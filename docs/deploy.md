@@ -13,6 +13,7 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
   profile/prefilter.yaml   pre-filter word lists (private, not in git)
   profile/score-profile.md the profile jobs are scored against (private)
   data/gogetjob.db    SQLite DB (WAL)
+  data/versions/      old versions of what the page /profile changed (private)
   logs/poll.log       poll output
   poll.sh             what cron calls every 30 min
 ```
@@ -33,8 +34,9 @@ scp gogetjob-linux-arm64 <vm>:gogetjob/bin/gogetjob.new
 ssh <vm> 'cd gogetjob/bin && cp gogetjob gogetjob.prev && mv gogetjob.new gogetjob'
 ```
 
-The pre-filter word lists are private, so they are copied by hand, once
-and after every change (`mkdir` is only needed the first time):
+The pre-filter word lists are private, so they are copied by hand, **only
+the first time**. Afterwards the file on the VM is the original: change it on
+the page `/profile` (see "Profile page" below).
 
 ```bash
 ssh <vm> 'mkdir -p gogetjob/profile'
@@ -99,7 +101,8 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
 - `set -a` exports every variable the file sets, so `gogetjob poll` sees
   the key. The `[ -f .env ]` check keeps a missing file from stopping the
   whole poll.
-- Copy the profile again after every change. A new profile gives a new
+- Copy the profile only the first time; afterwards change it on the page
+  `/profile` (see "Profile page" below). A new profile gives a new
   `prompt_version`; jobs already scored keep their old score.
 - With the key set and the profile missing or empty, `poll` stops at
   start with an error that names the file, and fetches nothing. So copy
@@ -287,7 +290,8 @@ get an alert, so the table stays small.
 ## Web UI (#42)
 
 `gogetjob serve` shows one page per job, `/jobs/<id>`: the address the
-alerts link to, and the company list, `/companies`. It also receives the
+alerts link to, the company list, `/companies`, and the page that changes
+your wishes, `/profile` (see "Profile page" below). It also receives the
 taps on the buttons of the alerts (next section). It has no login: only the
 tailnet may reach it, so it listens on the VM's Tailscale address. `serve`
 refuses to start with `0.0.0.0`, `[::]` or no host.
@@ -391,7 +395,41 @@ needs the two Telegram variables of `poll`.
   ```
 
   It changes nothing by itself: set `notify.min_overall`, `notify.top_overall`
-  and the profile by hand, with these numbers.
+  and the profile on the page `/profile`, with these numbers.
+
+## Profile page (#76)
+
+`/profile` changes the scoring profile, the word lists and the two alert
+thresholds. You see what a change does before you save it. The next poll uses
+it; no restart.
+
+**The files on the VM are the original now.** Copy them to the Mac after a
+change, for a backup and for the tests that read them:
+
+```bash
+scp <vm>:gogetjob/profile/prefilter.yaml <vm>:gogetjob/profile/score-profile.md profile/
+```
+
+**Never copy them the other way**: that would undo, without a question, what
+you changed on the page. The same holds for `config.yaml`.
+
+- The page opens under the host name of `notify.base_url`, the IP address, or
+  a name without a dot. Any other name gets a 403. `serve` reads
+  `notify.base_url` at its start.
+- `serve` changes the files that its flags name (`-prefilter`,
+  `-score-profile`, `-config`), so give it the same ones as `poll`.
+- Every save keeps the old text in `data/versions/<part>/`, named by the UTC
+  time of the save, the last 20 per part. The page brings one back, with a
+  preview. By hand, when `serve` is down:
+
+  ```bash
+  ssh <vm> 'cd gogetjob && ls data/versions/word-lists && cp data/versions/word-lists/<time> profile/prefilter.yaml'
+  ```
+
+  An old version of `config.yaml` is the whole file, in
+  `data/versions/config/`; the page takes only the two thresholds out of it.
+- The cost in the preview of the profile comes from the newest rows of
+  `score_calls` and the list prices in `internal/match/preview.go`.
 
 ## Run only some stages (#57)
 

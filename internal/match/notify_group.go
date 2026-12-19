@@ -101,28 +101,51 @@ func countPostings(groups []jobGroup) int {
 	return count
 }
 
-// joinAlertedJobs takes the groups out whose job had an alert in the last
-// alertedJobSilence: their postings become 'notified' without a message
-// (saveNotified). It returns the groups that still need one, in the same
-// order, and how many postings it joined.
-func joinAlertedJobs(ctx context.Context, db *sql.DB, groups []jobGroup, now time.Time) (toSend []jobGroup, joined int, err error) {
+// alertedGroup is a group whose job had an alert in the last
+// alertedJobSilence: it gets no message.
+type alertedGroup struct {
+	postings     jobGroup
+	alertedJobID int64 // the posting the alert was about
+}
+
+// loadGroupsToSend returns the groups that are ready for a message, the best
+// first and without the cap per run, and those whose job had one already. It
+// writes nothing: the preview of a new alert line (#76) asks it too.
+func loadGroupsToSend(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time) (toSend []jobGroup, alerted []alertedGroup, err error) {
+	jobs, err := loadScoredJobs(ctx, db, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
 	alertedJobs, err := loadAlertedJobs(ctx, db, now.Add(-alertedJobSilence))
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
-	for _, group := range groups {
-		alertedJobID, isAlerted := alertedJobs[group[0].key()]
-		if !isAlerted {
+	for _, group := range groupSameJobs(jobs) {
+		if alertedJobID, isAlerted := alertedJobs[group[0].key()]; isAlerted {
+			alerted = append(alerted, alertedGroup{postings: group, alertedJobID: alertedJobID})
+		} else {
 			toSend = append(toSend, group)
-			continue
 		}
-		joinedNow, err := saveNotified(ctx, db, group, alertedJobID, now.UTC().Format(time.RFC3339))
+	}
+	return toSend, alerted, nil
+}
+
+// countAllowedSends is how many of the groups one run sends: the cap.
+func countAllowedSends(groupCount int, cfg NotifyConfig) int {
+	return min(groupCount, max(0, cfg.MaxPerRun))
+}
+
+// joinAlertedGroups saves the postings of groups as 'notified' without a
+// message (saveNotified), and returns how many it joined.
+func joinAlertedGroups(ctx context.Context, db *sql.DB, groups []alertedGroup, now time.Time) (joined int, err error) {
+	for _, group := range groups {
+		joinedNow, err := saveNotified(ctx, db, group.postings, group.alertedJobID, now.UTC().Format(time.RFC3339))
 		if err != nil {
-			return nil, joined, err
+			return joined, err
 		}
 		joined += joinedNow
 	}
-	return toSend, joined, nil
+	return joined, nil
 }
 
 // loadAlertedJobs returns the jobs that had an alert since the given time,
