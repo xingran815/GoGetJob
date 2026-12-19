@@ -12,12 +12,14 @@ func TestTruncate(t *testing.T) {
 		want     string
 	}{
 		// --- short enough: unchanged ---
-		"shorter text is unchanged":             {"GPU", 4, "GPU"},
-		"text of exactly maxRunes is unchanged": {"GPUs", 4, "GPUs"},
-		"the limit counts runes, not bytes":     {"é€😀", 3, "é€😀"},
-		"empty text stays empty":                {"", 4, ""},
+		"shorter text is unchanged":                               {"GPU", 4, "GPU"},
+		"text of exactly maxRunes is unchanged":                   {"GPUs", 4, "GPUs"},
+		"shorter text with more bytes than maxRunes is unchanged": {"€€", 4, "€€"},
+		"the limit counts runes, not bytes":                       {"é€😀", 3, "é€😀"},
+		"empty text stays empty":                                  {"", 4, ""},
 		// --- too long: the first maxRunes runes, nothing added ---
 		"longer text keeps its first runes":           {"GPU cluster", 4, "GPU "},
+		"maxRunes of 1 keeps one rune":                {"GPU", 1, "G"},
 		"cut after a two-byte rune":                   {"ééé", 2, "éé"},
 		"cut after a three-byte rune":                 {"€€€", 2, "€€"},
 		"cut after a four-byte rune":                  {"😀😀😀", 2, "😀😀"},
