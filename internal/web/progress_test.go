@@ -120,7 +120,9 @@ func TestProgress_ValueOfANewerVersionStaysChosen(t *testing.T) {
 	jobID := addJob(t, db, goodJob())
 	mustExec(t, db, `INSERT INTO job_progress (job_id, progress, set_by) VALUES (?, 'phone_screen', 'owner')`, jobID)
 
-	wantChosenProgress(t, getJobPage(t, db, jobID), "phone_screen")
+	page := getJobPage(t, db, jobID)
+	wantChosenProgress(t, page, "phone_screen")
+	wantTexts(t, page, ">phone_screen</option>")
 }
 
 func TestProgress_FormThatIsNotOursSavesNothing(t *testing.T) {
