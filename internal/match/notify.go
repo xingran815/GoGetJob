@@ -2,7 +2,8 @@ package match
 
 // The notify stage (issue #41): each good job in state 'scored' goes to a
 // Sender once; a send that worked moves the job to 'notified'. The rules
-// and their tests are at the top of notify_test.go.
+// and their tests are at the top of notify_test.go. A job posted in several
+// cities goes out as one alert: notify_group.go.
 
 import (
 	"context"
@@ -11,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +75,7 @@ type Alert struct {
 	Company        string      // companies.name
 	Title          string      // jobs.title
 	Location       string      // jobs.location; "" = unknown
+	OtherLocations []string    // places only other postings of the job have (#68), highest overall first; nil = none
 	EmploymentType string      // jobs.employment_type as the ATS writes it, e.g. "Full-time"; "" = unknown
 	Hidden         bool        // the company hid the job from its public board (jobs.is_listed = 0)
 	Overall        float64     // overall of the job's newest scores row, 0 to 10
@@ -101,7 +102,7 @@ type NotifyConfig struct {
 	Sender     Sender  // who delivers; nil = no sender yet (#43): the stage logs one line and does nothing
 	MinOverall float64 // the lowest overall that gets an alert, e.g. 6.0
 	TopOverall float64 // the lowest overall of a top fit, e.g. 8.0: its alert stands out and rings
-	MaxPerRun  int     // most sends in one run, failed ones included; 0 = none
+	MaxPerRun  int     // most sends in one run, failed ones included, one per job whatever its cities; 0 = none
 	BaseURL    string  // the web UI, e.g. "http://gogetjob.example.test:8080"; "" = alerts carry no job page link
 }
 
@@ -110,11 +111,13 @@ type NotifyConfig struct {
 // give 5.9999999999999991, not 6, and must still reach min_overall 6.
 const overallTolerance = 1e-9
 
-// scoredJob is one good job ready for a send, with its failed sends so far.
+// scoredJob is one good job ready for a send, with its failed sends so far:
+// one posting, so a job posted in four cities is four of them (jobGroup).
 type scoredJob struct {
-	Attempts int   // failed sends so far; always < maxNotifyAttempts
-	ScoresID int64 // the scores row the alert is built from: the job's newest
-	Alert    Alert // what the sender is given
+	CompanyID int64 // jobs.company_id
+	Attempts  int   // failed sends so far; always < maxNotifyAttempts
+	ScoresID  int64 // the scores row the alert is built from: the job's newest
+	Alert     Alert // what the sender is given
 }
 
 // scoredJobCounts are the listed jobs in state 'scored' without progress, in
@@ -128,8 +131,10 @@ type scoredJobCounts struct {
 
 // notifyCounts are the numbers of the summary log line that sendAlerts counts.
 type notifyCounts struct {
-	sent   int
-	failed int
+	sent    int
+	failed  int
+	joined  int // postings saved as 'notified' with the message of another one
+	waiting int // the other postings of a group whose send failed
 }
 
 // newestScoreJoin joins each job to its newest scores row: the one saved
@@ -166,15 +171,13 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 	return counts, nil
 }
 
-// loadScoredJobs returns the ready jobs with the highest overall, at most
-// cfg.MaxPerRun, with their alerts. The best job comes last: the last
-// message in the chat is the first one he sees (#71). A delisted job is left
-// alone: nobody can apply to it. So is a job with progress: he knows it
-// already. A hidden job (is_listed = 0) is loaded like any other.
+// loadScoredJobs returns the ready jobs with their alerts, the highest
+// overall first. A delisted job is left alone: nobody can apply to it. So is
+// a job with progress: he knows it already. A hidden job (is_listed = 0) is
+// loaded like any other.
 func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
-	// max: SQLite reads a negative LIMIT as "no limit".
 	rows, err := db.QueryContext(ctx, `
-		SELECT a.attempts, s.id, `+alertColumns+`
+		SELECT j.company_id, a.attempts, s.id, `+alertColumns+`
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
 		JOIN companies c ON c.id = j.company_id`+newestScoreJoin+`
@@ -183,8 +186,8 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 		  AND `+hasNoProgress+`
 		  AND a.attempts < ?
 		  AND s.overall >= ?
-		ORDER BY s.overall DESC, j.first_seen_at DESC, j.id DESC
-		LIMIT ?`, stateScored, maxNotifyAttempts, cfg.MinOverall-overallTolerance, max(0, cfg.MaxPerRun))
+		ORDER BY s.overall DESC, j.first_seen_at DESC, j.id DESC`,
+		stateScored, maxNotifyAttempts, cfg.MinOverall-overallTolerance)
 	if err != nil {
 		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 	}
@@ -194,7 +197,7 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 	for rows.Next() {
 		var job scoredJob
 		var categoriesJSON string
-		fields := append([]any{&job.Attempts, &job.ScoresID}, alertFields(&job.Alert, &categoriesJSON)...)
+		fields := append([]any{&job.CompanyID, &job.Attempts, &job.ScoresID}, alertFields(&job.Alert, &categoriesJSON)...)
 		if err := rows.Scan(fields...); err != nil {
 			return nil, fmt.Errorf("notify: load scored jobs: scan: %w", err)
 		}
@@ -206,9 +209,6 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 	}
-
-	// The query puts the best first, so that LIMIT keeps the best.
-	slices.Reverse(jobs)
 	return jobs, nil
 }
 
@@ -274,15 +274,16 @@ type sendRecord struct {
 	isSystemic bool          // the error is not this alert's fault: no attempt was counted
 }
 
-// sendAlerts hands each job's alert to sender, one at a time, in the order
+// sendAlerts hands each group's alert to sender, one at a time, in the order
 // given, and saves what each send did. The first line that fits wins:
 //
-//	the send worked              → 'notified' (saveNotified)
-//	the run was cancelled        → row unchanged, the run stops
-//	a systemic error             → row unchanged, the run stops
-//	any other error              → stays 'scored', attempts + 1, error saved
+//	the send worked              → the whole group 'notified' (saveNotified)
+//	the run was cancelled        → rows unchanged, the run stops
+//	a systemic error             → rows unchanged, the run stops
+//	any other error              → the group stays 'scored'; its best posting,
+//	                               the one sent: attempts + 1, error saved
 //
-// A job that got progress since the load is skipped (#72): no send, no row.
+// A job that got progress since the load is taken out of its group (#72).
 //
 // In every line the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
@@ -291,22 +292,22 @@ type sendRecord struct {
 //
 // It returns an error only when the run must stop (also after a database
 // error); the counts are returned in every case.
-func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender, changedAt string) (notifyCounts, error) {
+func sendAlerts(ctx context.Context, db *sql.DB, groups []jobGroup, sender Sender, changedAt string) (notifyCounts, error) {
 	var counts notifyCounts
-	for _, job := range jobs {
-		alert := job.Alert
+	for _, group := range groups {
 		if err := ctx.Err(); err != nil {
 			return counts, fmt.Errorf("notify: stopped: %w", err)
 		}
 		// Again, because the sends before this one can take a minute.
-		hasProgress, err := loadHasProgress(ctx, db, alert.JobID)
+		group, err := dropJobsWithProgress(ctx, db, group)
 		if err != nil {
 			return counts, err
 		}
-		if hasProgress {
-			log.Printf("match: notify skipped job=%d: it got progress since the load", alert.JobID)
+		if len(group) == 0 {
 			continue
 		}
+		job := group[0] // the best posting: the one that is sent
+		alert := group.buildAlert()
 
 		start := time.Now() // only for the duration: stored times come from the run's clock
 		facts, sendErr := sender.Send(ctx, alert)
@@ -318,16 +319,14 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		case sendErr == nil:
 			// The alert is out: save it even when the run is being
 			// cancelled, or the next run sends it again.
-			saved, err := saveNotified(context.WithoutCancel(ctx), db, alert.JobID, changedAt)
+			joined, err := saveNotified(context.WithoutCancel(ctx), db, group, alert.JobID, changedAt)
 			if err != nil {
 				// Join: the alert is out, so record it anyway; the next run
 				// sends it again, and the record shows the double send.
 				return counts, errors.Join(err, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
 			}
-			if !saved {
-				log.Printf("match: notify sent job=%d, but its state changed since the load: not saved as notified", alert.JobID)
-			}
 			counts.sent++
+			counts.joined += joined
 			if err := saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt); err != nil {
 				return counts, err
 			}
@@ -349,6 +348,7 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 				return counts, errors.Join(err, saveAlertSend(ctx, db, job, record, changedAt))
 			}
 			counts.failed++
+			counts.waiting += len(group) - 1
 			log.Printf("match: notify failed job=%d attempt=%d of %d: %v", alert.JobID, job.Attempts+1, maxNotifyAttempts, sendErr)
 			if err := saveAlertSend(ctx, db, job, record, changedAt); err != nil {
 				return counts, err
@@ -356,6 +356,24 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		}
 	}
 	return counts, nil
+}
+
+// dropJobsWithProgress returns the group without the jobs that have progress
+// now; empty when all have. A log line names each job it drops.
+func dropJobsWithProgress(ctx context.Context, db *sql.DB, group jobGroup) (jobGroup, error) {
+	var kept jobGroup
+	for _, job := range group {
+		hasProgress, err := loadHasProgress(ctx, db, job.Alert.JobID)
+		if err != nil {
+			return nil, err
+		}
+		if hasProgress {
+			log.Printf("match: notify skipped job=%d: it got progress since the load", job.Alert.JobID)
+			continue
+		}
+		kept = append(kept, job)
+	}
+	return kept, nil
 }
 
 // loadHasProgress reports whether the job has progress now (hasNoProgress).
@@ -367,25 +385,57 @@ func loadHasProgress(ctx context.Context, db *sql.DB, jobID int64) (hasProgress 
 	return hasProgress, nil
 }
 
-// saveNotified moves a job whose alert went out to 'notified': attempts,
-// error and last_failed_at cleared. Called only after the send worked: at
-// least once. saved is false when the job is no longer 'scored' (it
-// changed since the load): then nothing is written.
-func saveNotified(ctx context.Context, db *sql.DB, jobID int64, changedAt string) (saved bool, err error) {
-	// "AND state = stateScored": never overwrite a state set since the load.
-	result, err := db.ExecContext(ctx, `
-		UPDATE applications
-		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL, last_failed_at = NULL
-		WHERE job_id = ? AND state = ?`,
-		stateNotified, changedAt, jobID, stateScored)
+// saveNotified moves the postings of a job whose alert went out to
+// 'notified': attempts, error and last_failed_at cleared. alertedJobID is the
+// posting the message was about; every other one gets the reason "same job as
+// <alertedJobID>" and is counted in joined. Called only after the send
+// worked: at least once. All in one transaction: the whole group or nothing.
+//
+// A posting that is no longer 'scored' (it changed since the load) is left as
+// it is, and a log line says so.
+func saveNotified(ctx context.Context, db *sql.DB, group jobGroup, alertedJobID int64, changedAt string) (joined int, err error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+		return 0, fmt.Errorf("notify: save job %d as notified: begin: %w", alertedJobID, err)
 	}
-	movedRows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+	defer tx.Rollback() // does nothing after a successful Commit
+
+	var logLines []string // printed after Commit
+	for _, job := range group {
+		jobID := job.Alert.JobID
+		reason := "" // NULL: it had a message of its own (loadAlertedJobs)
+		if jobID != alertedJobID {
+			reason = fmt.Sprintf("same job as %d", alertedJobID)
+		}
+		// "AND state = stateScored": never overwrite a state set since the load.
+		result, err := tx.ExecContext(ctx, `
+			UPDATE applications
+			SET state = ?, state_changed_at = ?, reason = ?, attempts = 0, error = NULL, last_failed_at = NULL
+			WHERE job_id = ? AND state = ?`,
+			stateNotified, changedAt, nullIfEmpty(reason), jobID, stateScored)
+		if err != nil {
+			return 0, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+		}
+		movedRows, err := result.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("notify: save job %d as notified: %w", jobID, err)
+		}
+		switch {
+		case movedRows == 0:
+			logLines = append(logLines, fmt.Sprintf("match: notify alert of job=%d is out, but the state changed since the load: job=%d not saved as notified", alertedJobID, jobID))
+		case reason != "":
+			joined++
+			logLines = append(logLines, fmt.Sprintf("match: notify joined job=%d: %s", jobID, reason))
+		}
 	}
-	return movedRows == 1, nil
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("notify: save job %d as notified: commit: %w", alertedJobID, err)
+	}
+
+	for _, line := range logLines {
+		log.Print(line)
+	}
+	return joined, nil
 }
 
 // saveSendFailure records one failed send on the job's row: attempts + 1,

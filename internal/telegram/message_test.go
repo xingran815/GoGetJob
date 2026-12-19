@@ -10,6 +10,8 @@ package telegram
 //   - Every alert has like and dislike (#73) in a row of their own.
 //   - Plain text: "<b>" and "*" in a job's text arrive unchanged.
 //   - An empty field leaves its part out; a line with no parts is left out.
+//   - A job posted in several cities (#68) names the first 5 places, the rest
+//     as "and N more".
 //   - A newline in a job's text cannot add a line.
 //   - A text field longer than its max…Length is cut and ends with "…",
 //     so the addresses always fit.
@@ -154,6 +156,69 @@ func TestBuildMessage_Text(t *testing.T) {
 				"Fits: MPI, C++, Linux clusters\n" +
 				"Gap: asks for 5+ years\n" +
 				"tech 9 · role 10 · level 7 · place 8",
+		},
+
+		// --- one job in several cities (#68) ---
+		{
+			name:  "top fit in four cities",
+			alert: topFitAlert(),
+			change: func(alert *match.Alert) {
+				alert.OtherLocations = []string{"Exampleby, Norway", "Sampleton", "Testville, Sweden"}
+			},
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips · Oslo, Norway; Exampleby, Norway; Sampleton; Testville, Sweden · full time\n" +
+				"Fits: MPI, C++, Linux clusters\n" +
+				"Gap: asks for 5+ years\n" +
+				"tech 9 · role 10 · level 7 · place 8",
+		},
+		{
+			name:  "other alert in five cities: all five",
+			alert: normalAlert(),
+			change: func(alert *match.Alert) {
+				alert.OtherLocations = []string{"Oslo", "Exampleby", "Sampleton", "Testville"}
+			},
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands; Oslo; Exampleby; Sampleton; Testville\n" +
+				"Gap: web services, not GPU or HPC",
+		},
+		{
+			name:  "seven cities: five and a number",
+			alert: normalAlert(),
+			change: func(alert *match.Alert) {
+				alert.OtherLocations = []string{"Oslo", "Exampleby", "Sampleton", "Testville", "Mockburg", "Demoford"}
+			},
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands; Oslo; Exampleby; Sampleton; Testville and 2 more\n" +
+				"Gap: web services, not GPU or HPC",
+		},
+		{
+			name:  "two places in the best posting's location count as two",
+			alert: normalAlert(),
+			change: func(alert *match.Alert) {
+				alert.Location, alert.OtherLocations = "Oslo; Hybrid", []string{"Exampleby", "Sampleton", "Testville", "Mockburg"}
+			},
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Oslo; Hybrid; Exampleby; Sampleton; Testville and 1 more\n" +
+				"Gap: web services, not GPU or HPC",
+		},
+		{
+			name:   "one posting with six places: its location as it is",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Location = "Oslo; Exampleby; Sampleton; Testville; Mockburg; Demoford" },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Oslo; Exampleby; Sampleton; Testville; Mockburg; Demoford\n" +
+				"Gap: web services, not GPU or HPC",
+		},
+		{
+			name:  "the best posting has no place: the others are named",
+			alert: normalAlert(),
+			change: func(alert *match.Alert) {
+				alert.Location, alert.OtherLocations = "", []string{"Oslo\nNorway", " "}
+			},
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Oslo Norway\n" +
+				"Gap: web services, not GPU or HPC",
 		},
 
 		// --- a hidden job is marked in both layouts ---
@@ -400,6 +465,7 @@ func TestBuildMessage_LongTextKeepsTheAddresses(t *testing.T) {
 	alert.Company = strings.Repeat("c", 5000)
 	alert.Title = strings.Repeat("t", 5000)
 	alert.Location = strings.Repeat("l", 5000)
+	alert.OtherLocations = slices.Repeat([]string{alert.Location}, 9)
 	alert.EmploymentType = strings.Repeat("e", 5000)
 	alert.Fits = strings.Repeat("f", 5000)
 	alert.Gap = strings.Repeat("g", 5000)

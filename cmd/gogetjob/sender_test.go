@@ -12,7 +12,7 @@ package main
 //   - Only one set → an error that names the missing one; poll stops at
 //     the start. The token is never in the error.
 //   - One poll run with the Telegram sender sends one message for a good
-//     job; Telegram being down fails the poll and counts no try.
+//     job, also when it is posted in four cities (#68); Telegram being down fails the poll and counts no try.
 //   - No alert_sends row and no log line holds the bot token or the chat
 //     ID (#59), whether the send worked, failed for the alert or failed for
 //     every job.
@@ -24,6 +24,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"gogetjob/internal/match"
+	"gogetjob/internal/source"
 	"gogetjob/internal/telegram"
 )
 
@@ -145,6 +147,50 @@ func TestRunPoll_TelegramSendsOneMessagePerGoodJob(t *testing.T) {
 	}
 	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateNotified {
 		t.Errorf("state = %q, want %q", row.State, stateNotified)
+	}
+}
+
+// One job in four cities, from the board to the message (#68). All four get
+// the same score, so the order of the places is open.
+func TestRunPoll_TelegramSendsOneMessageForAJobInFourCities(t *testing.T) {
+	db := newTestDB(t)
+	addCompany(t, db, "exampleco")
+	cities := []string{"Oslo", "Exampleby", "Sampleton", "Testville"}
+	var postings []source.Job
+	for i, city := range cities {
+		posting := keptJob
+		posting.SourceJobID, posting.Location = fmt.Sprint(i), city
+		postings = append(postings, posting)
+	}
+	fake := newFakeSource()
+	fake.setJobs("exampleco", postings...)
+	sender, transport := newTelegramSender(t, http.StatusOK, `{"ok":true,"result":{"message_id":1}}`)
+	scoreConfig := testScoreConfig()
+	scoreConfig.MaxPerRun, scoreConfig.MaxPerDay = len(cities), len(cities)
+	captureLog(t)
+
+	err := runPoll(context.Background(), db, newTestPoller(db, fake), writeWordLists(t, wordLists), testDetailConfig(fake),
+		scoreConfig, testNotifyConfig(sender))
+
+	if err != nil {
+		t.Fatalf("runPoll: %v", err)
+	}
+	texts := sentTexts(t, transport)
+	if len(texts) != 1 {
+		t.Fatalf("Telegram got %d messages, want 1:\n%q", len(texts), texts)
+	}
+	placeLine := strings.Split(texts[0], "\n")[2]
+	for _, city := range cities {
+		if !strings.Contains(placeLine, city) {
+			t.Errorf("the line with the places lacks %s: %s", city, placeLine)
+		}
+	}
+	var notified, withReason int
+	if err := db.QueryRow(`SELECT COUNT(*), COUNT(reason) FROM applications WHERE state = 'notified'`).Scan(&notified, &withReason); err != nil {
+		t.Fatal(err)
+	}
+	if notified != 4 || withReason != 3 {
+		t.Errorf("%d postings notified, %d with a reason; want 4 and 3", notified, withReason)
 	}
 }
 
