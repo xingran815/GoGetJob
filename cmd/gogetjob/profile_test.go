@@ -35,6 +35,7 @@ func TestParsePrefilter_ErrorNamesTheLine(t *testing.T) {
 		{"bracket that never closes", "boost: [b]\ntitle_drop: [a\nlocation:\n  keep: [c]\n", "line 2: "},
 		{"mistake inside a long list", "boost: [b]\ntitle_drop: [\n  recruiter,\n  @sales,\n  intern\n]\n", "lines 2 to 4: "},
 		{"quote that never closes", "boost: [b]\ntitle_drop: [\"a]\nlocation:\n  keep: [c]\n", "line 2: "},
+		{"bracket that never closes, very long list", "boost: [b]\ntitle_drop: [\n" + strings.Repeat("  zorb,\n", 2000), "lines 1 to 200"},
 		{"tab", "title_drop:\n  - a\n\tboost: [b]\n", "line 3: "},
 		{"last line broken, no line break", "title_drop: [a]\nboost", "line 2: "},
 	}
@@ -79,6 +80,30 @@ func editOnPage(t *testing.T, handler http.Handler, file *settings.File, part st
 	}
 	if saved := postProfileForm(handler, "/profile/"+part, saveForm); saved.Code != http.StatusSeeOther {
 		t.Fatalf("save of %s: status %d; page:\n%s", part, saved.Code, saved.Body)
+	}
+}
+
+// Each part has its own folder: an old word list must never be offered as an
+// old scoring profile.
+func TestNewProfileFiles_OldVersionsAreNextToTheDatabase(t *testing.T) {
+	folder := t.TempDir()
+	inFolder := func(name string) string { return filepath.Join(folder, name) }
+	files := newProfileFiles(inFolder("data/test.db"), inFolder("config.yaml"), inFolder("prefilter.yaml"), inFolder("score-profile.md"))
+	for wantFolder, file := range map[string]*settings.File{
+		"data/versions/score-profile": files.ScoreProfile,
+		"data/versions/word-lists":    files.WordLists,
+		"data/versions/config":        files.Config,
+	} {
+		if err := os.MkdirAll(inFolder(wantFolder), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(inFolder(wantFolder), "20261212T080000.000Z"), []byte(wantFolder), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		names, err := file.Versions()
+		if err != nil || len(names) != 1 {
+			t.Errorf("%s: versions = %q, %v; want the one in %s", file.Path(), names, err, wantFolder)
+		}
 	}
 }
 

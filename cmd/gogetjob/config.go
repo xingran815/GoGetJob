@@ -184,6 +184,7 @@ const maxBrokenPart = 500
 // findBrokenLines returns where the YAML in data breaks. last is the line where
 // the parser gives up with parseErr. first is where the broken part begins: the
 // line of a bracket or a quote that is still open there, else the same line.
+// In a list longer than maxBrokenPart it is 1.
 func findBrokenLines(data []byte, parseErr error) (first, last int) {
 	lines := bytes.SplitAfter(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
 	parseTop := func(lineCount int) error {
@@ -205,10 +206,7 @@ func findBrokenLines(data []byte, parseErr error) (first, last int) {
 			return first, last
 		}
 	}
-	if first == 1 {
-		return first, last
-	}
-	return last, last // a very long list: its start is not worth the wait
+	return 1, last // no start found nearby: it can be anywhere before
 }
 
 // loadPollConfig reads the poll settings from the YAML file at path, and
