@@ -51,6 +51,9 @@ func countFeedback(t *testing.T, db *sql.DB) int {
 
 func TestFeedback_PressIsSavedAndShown(t *testing.T) {
 	db, _ := newTestDB(t)
+	otherJob := goodJob()
+	otherJob.company = "Other Examplo"
+	addJob(t, db, otherJob) // so that the id of our job is not 1
 	jobID := addJob(t, db, goodJob())
 	path := fmt.Sprintf("/jobs/%d", jobID)
 	page := getJobPage(t, db, jobID)

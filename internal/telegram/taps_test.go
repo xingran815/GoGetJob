@@ -55,7 +55,7 @@ type fakeTapServer struct {
 	polls        []map[string]any // the bodies of the getUpdates calls
 	edits        []map[string]any // ... of the editMessageReplyMarkup calls
 	answers      []map[string]any // ... of the answerCallbackQuery calls
-	editRefusal  string           // not "" = every edit gets a 400 with this description
+	refusal      string           // not "" = every edit and answer gets a 400 with this description
 }
 
 func newFakeTapServer(t *testing.T) *fakeTapServer {
@@ -97,19 +97,23 @@ func (f *fakeTapServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.edits = append(f.edits, body)
-		if f.editRefusal != "" {
-			answerError(http.StatusBadRequest, f.editRefusal)(w, r)
-			return
-		}
-		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		f.acceptOrRefuse(w, r)
 	case "/bot" + testToken + "/answerCallbackQuery":
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.answers = append(f.answers, body)
-		_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+		f.acceptOrRefuse(w, r)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (f *fakeTapServer) acceptOrRefuse(w http.ResponseWriter, r *http.Request) {
+	if f.refusal != "" {
+		answerError(http.StatusBadRequest, f.refusal)(w, r)
+		return
+	}
+	_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 }
 
 // add puts one update into the queue.
@@ -413,10 +417,10 @@ func TestTaps_WhatDoesNotCountSavesNothingAndBlocksNothing(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db, fake := newTapTestDB(t), newFakeTapServer(t)
 			logged := captureTapLog(t)
-			fake.add(test.update)
-			fake.add(tap("tap-9", "dislike:2"))
-
 			stop := startReceiver(t, db, fake)
+			fake.add(test.update)
+			fake.confirmedAll(t) // alone: it must not come again and again
+			fake.add(tap("tap-9", "dislike:2"))
 			fake.confirmedAll(t)
 			stop()
 
@@ -424,8 +428,12 @@ func TestTaps_WhatDoesNotCountSavesNothingAndBlocksNothing(t *testing.T) {
 			if len(fake.edits) != 1 {
 				t.Errorf("%d messages edited, want 1: the one of the good tap", len(fake.edits))
 			}
-			if gotAnswer := len(fake.answers) == 2; gotAnswer != test.wantAnswer {
-				t.Errorf("answers = %v, want one for the bad tap: %v", fake.answers, test.wantAnswer)
+			wantAnswers := []map[string]any{{"callback_query_id": "tap-9", "text": "Saved"}}
+			if test.wantAnswer {
+				wantAnswers = append([]map[string]any{{"callback_query_id": "tap-1", "text": "Not saved: this button does not work"}}, wantAnswers...)
+			}
+			if !reflect.DeepEqual(fake.answers, wantAnswers) {
+				t.Errorf("answers = %v, want %v", fake.answers, wantAnswers)
 			}
 			if gotLog := strings.Contains(logged.String(), "tap ignored"); gotLog != (test.wantLog != "") || !strings.Contains(logged.String(), test.wantLog) {
 				t.Errorf("log = %q, want %q in it", logged, test.wantLog)
@@ -558,19 +566,21 @@ func TestTaps_RequestForTapsIsALongPoll(t *testing.T) {
 }
 
 // The tap is saved; only the message does not show it.
-func TestTaps_RefusedEditKeepsTheTap(t *testing.T) {
+func TestTaps_RefusalAfterTheSaveKeepsTheTap(t *testing.T) {
 	tests := []struct {
 		refusal string
 		wantLog bool
 	}{
 		{"Bad Request: message to edit not found", true},
+		// Both are normal when a tap comes again after a restart.
 		{"Bad Request: message is not modified: specified new message content is exactly the same", false},
+		{"Bad Request: query is too old and response timeout expired or query ID is invalid", false},
 	}
 	for _, test := range tests {
 		t.Run(test.refusal, func(t *testing.T) {
 			db, fake := newTapTestDB(t), newFakeTapServer(t)
 			logged := captureTapLog(t)
-			fake.editRefusal = test.refusal
+			fake.refusal = test.refusal
 			fake.add(tap("tap-1", "like:1"))
 
 			if err := newTestReceiver(db, fake.url).receiveTaps(t.Context()); err != nil {
@@ -581,10 +591,34 @@ func TestTaps_RefusedEditKeepsTheTap(t *testing.T) {
 			if len(fake.answers) != 1 {
 				t.Errorf("answers = %v, want one: the phone must not wait", fake.answers)
 			}
-			if gotLog := strings.Contains(logged.String(), test.refusal); gotLog != test.wantLog {
-				t.Errorf("log = %q, want the refusal in it: %v", logged, test.wantLog)
+			// Each of the two is normal for one of the requests only.
+			wantLines := 1
+			if test.wantLog {
+				wantLines = 2
+			}
+			if lines := strings.Count(logged.String(), test.refusal); lines != wantLines {
+				t.Errorf("the refusal is in the log %d times, want %d:\n%s", lines, wantLines, logged)
 			}
 		})
+	}
+}
+
+// Telegram can send a tap on an old message without the message's content.
+// An edit would then take the links away.
+func TestTaps_MessageWithoutItsButtonsIsNotEdited(t *testing.T) {
+	db, fake := newTapTestDB(t), newFakeTapServer(t)
+	captureTapLog(t)
+	update := tap("tap-1", "like:1")
+	delete(update["callback_query"].(map[string]any)["message"].(map[string]any), "reply_markup")
+	fake.add(update)
+
+	if err := newTestReceiver(db, fake.url).receiveTaps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	wantFeedbackRows(t, db, "job 1 like tap-1")
+	if len(fake.edits) != 0 || len(fake.answers) != 1 {
+		t.Errorf("edits %v, answers %v; want no edit, and the note that it is saved", fake.edits, fake.answers)
 	}
 }
 
@@ -604,9 +638,10 @@ func TestTaps_TelegramDownIsTriedAgainWithGrowingPauses(t *testing.T) {
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
 		var pauses []time.Duration
+		var longestWait time.Duration // of one request for an answer
 		lastEnd := time.Now()
 		receiver := NewTapReceiver(nil, testToken, testChatID)
-		receiver.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		receiver.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			pauses = append(pauses, time.Since(lastEnd))
 			defer func() { lastEnd = time.Now() }()
 			switch call := len(pauses); call {
@@ -620,14 +655,16 @@ func TestTaps_TelegramDownIsTriedAgainWithGrowingPauses(t *testing.T) {
 				return answerOf(http.StatusTooManyRequests, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 35","parameters":{"retry_after":35}}`)
 			case 14:
 				return answerOf(http.StatusConflict, `{"ok":false,"error_code":409,"description":"Conflict: terminated by other getUpdates request"}`)
-			case 15: // no answer at all: the long poll's own deadline ends it
+			case 15: // no answer at all: the request's own deadline ends it
+				start := time.Now()
 				<-r.Context().Done()
+				longestWait = time.Since(start)
 				return nil, r.Context().Err()
 			default:
 				cancel()
 				return nil, r.Context().Err()
 			}
-		})}
+		})
 
 		receiver.Run(ctx)
 
@@ -643,6 +680,10 @@ func TestTaps_TelegramDownIsTriedAgainWithGrowingPauses(t *testing.T) {
 			"4s", "8s"} // and they go on growing
 		if !slices.Equal(got, want) {
 			t.Errorf("pauses:\n got  %q\n want %q", got, want)
+		}
+		// Telegram answers after 50 s when there is no tap: that is no error.
+		if longestWait != time.Minute {
+			t.Errorf("a request waits %s for its answer, want 1m0s: 10 s longer than the long poll", longestWait)
 		}
 	})
 	for _, want := range []string{"made-up network error; trying again in 1s", "status 502", "retry after 35", "trying again in 35s",
@@ -671,5 +712,20 @@ func TestTaps_StopEndsTheLongPollWithoutALogLine(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "trying again") {
 		t.Errorf("a stop is logged as an error: %s", logged)
+	}
+}
+
+// The errors of a missing variable: TestNewSenderFromEnv.
+func TestNewTapReceiverFromEnv_AsksTelegramWithTheTwoVariables(t *testing.T) {
+	t.Setenv(TokenEnv, testToken)
+	t.Setenv(ChatIDEnv, testChatID)
+
+	receiver, err := NewTapReceiverFromEnv(nil)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receiver.baseURL != "https://api.telegram.org" || receiver.token != testToken || receiver.chatID != testChatID {
+		t.Errorf("address %q, token %q, chat %q; want Telegram's address and the two values", receiver.baseURL, receiver.token, receiver.chatID)
 	}
 }

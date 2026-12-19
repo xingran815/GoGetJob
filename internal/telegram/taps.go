@@ -231,8 +231,15 @@ func (r *TapReceiver) handleTap(ctx context.Context, data json.RawMessage) error
 // stay, the rows of like and dislike are new. A failure is only logged: the
 // tap is saved.
 func (r *TapReceiver) redrawButtons(ctx context.Context, tap callbackQuery, jobID int64, newest *store.Feedback) {
+	oldRows := tap.Message.ReplyMarkup.InlineKeyboard
+	if len(oldRows) == 0 {
+		// Telegram can leave the content of an old message out. An edit
+		// replaces all buttons, so it would take the links away.
+		log.Printf("telegram: show the answer job=%d: Telegram did not send the message's buttons, so they stay as they are", jobID)
+		return
+	}
 	var rows [][]messageButton
-	for _, row := range tap.Message.ReplyMarkup.InlineKeyboard {
+	for _, row := range oldRows {
 		if len(row) > 0 && row[0].URL != "" {
 			rows = append(rows, row)
 		}
