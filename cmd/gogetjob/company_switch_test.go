@@ -43,7 +43,7 @@ func TestRunCompany_DeactivateAndActivateSayWhatTheyChanged(t *testing.T) {
 
 	steps := []struct{ command, want string }{
 		{"deactivate", "deactivated company 1: exampleco (greenhouse/exampleco), jobs delisted: 2\n"},
-		{"deactivate", "company 1: exampleco (greenhouse/exampleco) is already off, nothing changed\n"},
+		{"deactivate", "company 1: exampleco (greenhouse/exampleco) is already off, jobs delisted: 0\n"},
 		{"activate", "activated company 1: exampleco (greenhouse/exampleco), the next poll reads its board\n"},
 		{"activate", "company 1: exampleco (greenhouse/exampleco) is already on, nothing changed\n"},
 	}

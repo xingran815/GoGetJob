@@ -3,14 +3,15 @@ package store
 // Tests for switching a company off and on (issue #25). Rules:
 //
 //   - DeactivateCompany sets active to 0 and delists the company's listed
-//     jobs (delisted_at = now), both or neither.
+//     jobs (delisted_at = now), both or neither. A company that is off
+//     already gets its listed jobs delisted too (switched off by hand).
 //   - It deletes nothing and leaves everything else alone: a job delisted
 //     earlier keeps its time; applications, scores and the jobs of other
 //     companies do not change.
 //   - ActivateCompany sets active to 1, consecutive_failures to 0 and
 //     last_error to NULL. It changes no job.
-//   - A company that is already in the wanted state: no error, nothing is
-//     written, HasChanged is false.
+//   - A company that is already in the wanted state: no error, HasChanged
+//     is false. Nothing is written, except the delisting above.
 //   - An unknown id is ErrUnknownCompany.
 //
 // All companies and jobs are made up.
@@ -122,6 +123,32 @@ func TestDeactivateCompany_DelistsItsListedJobsAndTouchesNothingElse(t *testing.
 	}
 	if after := dump(t, db, applicationsAndScores); after != before {
 		t.Errorf("applications and scores changed:\n before\n%s after\n%s", before, after)
+	}
+}
+
+// Before `company deactivate` existed, a board was switched off by hand
+// (UPDATE companies SET active = 0), and its jobs stayed listed. The
+// command must still delist them, or they keep getting detail requests,
+// scoring calls and alerts.
+func TestDeactivateCompany_SwitchedOffByHandStillDelistsItsJobs(t *testing.T) {
+	db := openTestDB(t)
+	addCompaniesWithJobs(t, db)
+	mustExec(t, db, `UPDATE companies SET active = 0 WHERE id = 1`) // by hand: jobs 11 and 12 stay listed
+
+	result, err := DeactivateCompany(context.Background(), db, 1, switchedOffAt)
+	if err != nil {
+		t.Fatalf("DeactivateCompany: %v", err)
+	}
+
+	if result.HasChanged || result.DelistedJobs != 2 {
+		t.Errorf("HasChanged = %t, DelistedJobs = %d, want false (it was off already) and 2", result.HasChanged, result.DelistedJobs)
+	}
+	wantJobs := "11 2026-12-05T12:00:00Z\n" +
+		"12 2026-12-05T12:00:00Z\n" +
+		"13 2026-12-02T00:00:00Z\n" + // delisted before: keeps its time
+		"21 <nil>\n" // another company's job
+	if jobs := dump(t, db, `SELECT id, delisted_at FROM jobs ORDER BY id`); jobs != wantJobs {
+		t.Errorf("jobs and their delisted_at:\n%swant:\n%s", jobs, wantJobs)
 	}
 }
 

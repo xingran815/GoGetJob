@@ -96,7 +96,7 @@ func switchCompany(ctx context.Context, db *sql.DB, args []string, out io.Writer
 	case !result.HasChanged && result.Company.Active:
 		fmt.Fprintf(out, "%s is already on, nothing changed\n", company)
 	case !result.HasChanged:
-		fmt.Fprintf(out, "%s is already off, nothing changed\n", company)
+		fmt.Fprintf(out, "%s is already off, jobs delisted: %d\n", company, result.DelistedJobs)
 	case result.Company.Active:
 		fmt.Fprintf(out, "activated %s, the next poll reads its board\n", company)
 	default:
