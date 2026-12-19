@@ -126,6 +126,13 @@ notify:
   # <base_url>/jobs/<id>. Not set: alerts carry no link.
   # base_url: http://gogetjob.example.test:8080
 
+serve:
+  # Where the web UI (gogetjob serve) listens: one address and a port. On
+  # the VM: its Tailscale address, so only the tailnet reaches it. The web
+  # UI has no login, so an address without a host, 0.0.0.0 and [::] (every
+  # network of the machine) stop the start. Default: 127.0.0.1:8080.
+  # addr: 127.0.0.1:8080
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

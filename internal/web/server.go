@@ -1,0 +1,115 @@
+// Package web is the web UI behind `gogetjob serve`. NewHandler answers the
+// requests; Serve runs it until it is told to stop. It only reads the
+// database (issue #42).
+//
+//	GET /jobs/{id}          one job with its newest score (job_page.go)
+//	GET /static/style.css   the CSS of every page
+//
+// A page is one file in templates/ that defines "title" and "main";
+// templates/layout.html is the frame around both. Text from a job or the
+// model is hostile: html/template escapes it, so never use template.HTML.
+package web
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"html/template"
+	"log"
+	"net"
+	"net/http"
+	"time"
+)
+
+// Limits of the server. stopTimeout is longer than writeTimeout, so a
+// request that is open at the stop can finish.
+const (
+	readTimeout  = 10 * time.Second // to read one request
+	writeTimeout = 20 * time.Second // to answer it; a busy database waits up to 5 s (store.Open)
+	idleTimeout  = 2 * time.Minute  // a connection without a request
+	stopTimeout  = 30 * time.Second // for the open requests after the stop
+)
+
+//go:embed templates/*.html
+var templateFiles embed.FS
+
+//go:embed static/style.css
+var staticFiles embed.FS
+
+// NewHandler returns the handler for every address of the web UI. Each
+// address it does not know is a 404.
+func NewHandler(db *sql.DB) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
+	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, staticFiles, "static/style.css")
+	})
+	return mux
+}
+
+// Serve answers requests on listener until ctx ends. Then it takes no new
+// request, lets the open ones finish and returns nil. It closes listener.
+func Serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
+	server := &http.Server{
+		Handler:      handler,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: writeTimeout,
+		IdleTimeout:  idleTimeout,
+	}
+	serveErr := make(chan error, 1) // room for one: the goroutine never waits
+	go func() { serveErr <- server.Serve(listener) }()
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
+
+	// WithoutCancel: ctx has ended, but the open requests get stopTimeout.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	if err := server.Shutdown(stopCtx); err != nil {
+		return fmt.Errorf("serve: stop: %w", err)
+	}
+	return nil
+}
+
+// parsePage reads the template of one page, e.g. "job.html", together with
+// the layout. It panics on a broken template: a mistake in the binary.
+func parsePage(fileName string) *template.Template {
+	functions := template.FuncMap{"showTime": showTime}
+	return template.Must(template.New(fileName).Funcs(functions).
+		ParseFS(templateFiles, "templates/layout.html", "templates/"+fileName))
+}
+
+// renderPage writes page, filled with data, as the answer.
+func renderPage(w http.ResponseWriter, page *template.Template, data any) {
+	// Into memory first: an error halfway must give a 500, not half a page.
+	var body bytes.Buffer
+	if err := page.ExecuteTemplate(&body, "layout", data); err != nil {
+		answerServerError(w, fmt.Errorf("render %s: %w", page.Name(), err))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if _, err := body.WriteTo(w); err != nil {
+		log.Printf("web: write %s: %v", page.Name(), err)
+	}
+}
+
+// answerServerError logs err and answers 500 without it.
+func answerServerError(w http.ResponseWriter, err error) {
+	log.Printf("web: %v", err)
+	http.Error(w, "something went wrong, see the log of gogetjob serve", http.StatusInternalServerError)
+}
+
+// showTime writes a stored time for a reader: "2026-12-01T08:30:00Z" →
+// "2026-12-01 08:30 UTC". A text that is not RFC 3339 stays as it is.
+func showTime(stored string) string {
+	parsed, err := time.Parse(time.RFC3339, stored)
+	if err != nil {
+		return stored
+	}
+	return parsed.UTC().Format("2006-01-02 15:04 UTC")
+}
