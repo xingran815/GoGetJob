@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 )
 
@@ -114,5 +115,49 @@ func TestAddCompany_JSONLD(t *testing.T) {
 	db := openTestDB(t)
 	if _, err := AddCompany(context.Background(), db, "Example Compute", "jsonld", "https://jobs.example.com/sitemap.xml#/job/"); err != nil {
 		t.Fatalf("AddCompany jsonld: %v", err)
+	}
+}
+
+func TestFindCompany(t *testing.T) {
+	db := openTestDB(t)
+	addCompaniesWithJobs(t, db)
+	mustExec(t, db, `UPDATE companies SET active = 0 WHERE id = 1`)
+
+	company, err := FindCompany(context.Background(), db, "personio", "acme")
+	if err != nil || company == nil || company.ID != 1 || company.Active {
+		t.Errorf("FindCompany = %+v, %v; want company 1, which is off", company, err)
+	}
+	if company, err := FindCompany(context.Background(), db, "lever", "acme"); err != nil || company != nil {
+		t.Errorf("the slug on another ATS: %+v, %v; want nil", company, err)
+	}
+}
+
+// Company 1 of addCompaniesWithJobs has jobs 11, 12 (listed) and 13
+// (delisted), company 2 has job 21.
+func TestLoadCompanyCounts(t *testing.T) {
+	db := openTestDB(t)
+	addCompaniesWithJobs(t, db)
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (3, 'Gamma', 'lever', 'gamma')`)
+	// Job 11: a failed send, then two that arrived. Job 12: only a failed one.
+	// Job 13: an alert before it was delisted.
+	mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, error, duration_ms)
+		SELECT value ->> 0, '2026-12-01T00:00:00Z', (SELECT MIN(id) FROM scores), 'text', value ->> 1, 1
+		FROM json_each('[[11,"status 500"],[11,null],[11,null],[12,"status 500"],[13,null]]')`)
+	// Job 11: a dislike, then a like. Job 13: a like, then a dislike. Job 21: two likes.
+	mustExec(t, db, `INSERT INTO feedback (job_id, verdict)
+		VALUES (11, 'dislike'), (11, 'like'), (13, 'like'), (13, 'dislike'), (21, 'like'), (21, 'like')`)
+
+	counts, err := LoadCompanyCounts(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int64]CompanyCounts{
+		1: {OpenJobs: 2, AlertedJobs: 2, LikedJobs: 1},
+		2: {OpenJobs: 1, AlertedJobs: 0, LikedJobs: 1},
+		3: {},
+	}
+	if !maps.Equal(counts, want) {
+		t.Errorf("counts = %+v, want %+v", counts, want)
 	}
 }

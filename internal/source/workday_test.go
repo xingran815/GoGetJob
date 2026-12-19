@@ -1656,3 +1656,20 @@ func TestWorkday_PostedOnIgnoresCaseAndOuterSpaces(t *testing.T) {
 		}
 	}
 }
+
+// The check of a new board (#75): one request, whatever the board's size.
+func TestWorkday_CountJobsSendsOneRequest(t *testing.T) {
+	client, log := newTestWorkday(t, wdWholeBoard(wdIDs("JR", 300), ""), "japan")
+	jobCount, err := client.CountJobs(context.Background(), "acme/wd1/AcmeCareers")
+	if err != nil || jobCount != 300 {
+		t.Errorf("CountJobs = %d, %v; want 300", jobCount, err)
+	}
+	if log.count() != 1 {
+		t.Errorf("%d requests, want 1", log.count())
+	}
+
+	limited, log := newTestWorkday(t, wdStatus(http.StatusTooManyRequests))
+	if _, err := limited.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); !errors.Is(err, ErrRateLimited) || log.count() != 1 {
+		t.Errorf("a 429: err = %v after %d requests, want ErrRateLimited after 1", err, log.count())
+	}
+}

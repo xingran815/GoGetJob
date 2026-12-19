@@ -55,6 +55,15 @@ type SlugChecker interface {
 	CheckSlug(slug string) error
 }
 
+// JobCounter is an optional extra of a Source whose Fetch reads a board in
+// many requests (Workday, SmartRecruiters). The check of a new board asks
+// it instead of Fetch. A Source without it needs only one or two requests.
+type JobCounter interface {
+	// CountJobs returns how many jobs the board named slug says it has,
+	// from the first page of its list. Its errors are those of Fetch.
+	CountJobs(ctx context.Context, slug string) (int, error)
+}
+
 // SlowSource is an optional extra of a Source: an ATS whose board needs
 // many requests (Workday) or one slow, large answer (Lever) names its own
 // deadline for one Fetch. The poller uses it instead of the poll's fetch
