@@ -131,7 +131,7 @@ func addScore(t *testing.T, db *sql.DB, jobID int64, score testScore) {
 func getPath(t *testing.T, db *sql.DB, path string) (status int, body string) {
 	t.Helper()
 	answer := httptest.NewRecorder()
-	NewHandler(db, []string{testHost}).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, path, nil))
+	NewHandler(db, []string{testHost}, nil, 0).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, path, nil))
 	return answer.Code, answer.Body.String()
 }
 
@@ -420,7 +420,7 @@ func TestHandler_ServesTheCSSThePageNames(t *testing.T) {
 	wantTexts(t, getJobPage(t, db, addJob(t, db, goodJob())), `href="/static/style.css"`)
 
 	answer := httptest.NewRecorder()
-	NewHandler(db, []string{testHost}).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
+	NewHandler(db, []string{testHost}, nil, 0).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
 
 	if contentType := answer.Header().Get("Content-Type"); answer.Code != http.StatusOK || !strings.HasPrefix(contentType, "text/css") {
 		t.Errorf("status = %d, content type = %q, want 200 and text/css", answer.Code, contentType)
@@ -442,7 +442,7 @@ func TestJobPage_TheLinkInAnAlertOpensIt(t *testing.T) {
 	jobID := addJob(t, db, goodJob())
 	addScore(t, db, jobID, scoreOf(t, goodAnswer(), 7.8))
 	server := httptest.NewUnstartedServer(nil)
-	server.Config.Handler = NewHandler(db, []string{server.Listener.Addr().String()})
+	server.Config.Handler = NewHandler(db, []string{server.Listener.Addr().String()}, nil, 0)
 	server.Start()
 	defer server.Close()
 
