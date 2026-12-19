@@ -16,14 +16,15 @@ var ErrUnknownCompany = errors.New("unknown company")
 // active flag, and how many of its jobs were delisted.
 type CompanySwitch struct {
 	Company      Company // the company after the switch
-	HasChanged   bool    // false: it was already in the wanted state, nothing was written
+	HasChanged   bool    // false: the active flag was already as wanted; DeactivateCompany may still have delisted jobs
 	DelistedJobs int64   // jobs DeactivateCompany delisted; ActivateCompany changes no job
 }
 
 // DeactivateCompany switches a company off: the poll no longer reads its
 // board, and its listed jobs are delisted at now, in one transaction.
-// Nothing is deleted. A company that is already off is not an error; an
-// unknown id is ErrUnknownCompany.
+// Nothing is deleted. A company that is already off is not an error, and
+// its listed jobs are delisted too: a board switched off by hand (before
+// this command) left them listed. An unknown id is ErrUnknownCompany.
 //
 // Why delist: the detail, scoring and notify stages look only at
 // jobs.delisted_at. Jobs left listed would still get requests, scoring
@@ -43,15 +44,15 @@ func DeactivateCompany(ctx context.Context, db *sql.DB, companyID int64, now tim
 	if err != nil {
 		return CompanySwitch{}, fmt.Errorf("deactivate company %d: %w", companyID, err)
 	}
-	var delistedJobs int64
-	if switched > 0 {
-		delistedJobs, err = changedRows(tx.ExecContext(ctx, `
-			UPDATE jobs SET delisted_at = ?
-			WHERE company_id = ? AND delisted_at IS NULL`,
-			now.UTC().Format(time.RFC3339), companyID))
-		if err != nil {
-			return CompanySwitch{}, fmt.Errorf("deactivate company %d: delist its jobs: %w", companyID, err)
-		}
+	// Delist even when the company was off already (switched = 0): a board
+	// switched off by hand with SQL left its jobs listed. "delisted_at IS
+	// NULL" skips jobs delisted earlier, so they keep their first time.
+	delistedJobs, err := changedRows(tx.ExecContext(ctx, `
+		UPDATE jobs SET delisted_at = ?
+		WHERE company_id = ? AND delisted_at IS NULL`,
+		now.UTC().Format(time.RFC3339), companyID))
+	if err != nil {
+		return CompanySwitch{}, fmt.Errorf("deactivate company %d: delist its jobs: %w", companyID, err)
 	}
 	company, err := loadCompany(ctx, tx, companyID)
 	if err != nil {
