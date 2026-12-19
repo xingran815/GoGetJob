@@ -16,7 +16,7 @@ var ErrUnknownCompany = errors.New("unknown company")
 // active flag, and how many of its jobs were delisted.
 type CompanySwitch struct {
 	Company      Company // the company after the switch
-	HasChanged   bool    // false: it was already in the wanted state, nothing was written
+	HasChanged   bool    // false: the active flag was already as wanted; DeactivateCompany may still have delisted jobs
 	DelistedJobs int64   // jobs DeactivateCompany delisted; ActivateCompany changes no job
 }
 
@@ -44,8 +44,9 @@ func DeactivateCompany(ctx context.Context, db *sql.DB, companyID int64, now tim
 	if err != nil {
 		return CompanySwitch{}, fmt.Errorf("deactivate company %d: %w", companyID, err)
 	}
-	// Also when the company was off already (switched = 0). A job delisted
-	// before keeps its time: "delisted_at IS NULL".
+	// Delist even when the company was off already (switched = 0): a board
+	// switched off by hand with SQL left its jobs listed. "delisted_at IS
+	// NULL" skips jobs delisted earlier, so they keep their first time.
 	delistedJobs, err := changedRows(tx.ExecContext(ctx, `
 		UPDATE jobs SET delisted_at = ?
 		WHERE company_id = ? AND delisted_at IS NULL`,
