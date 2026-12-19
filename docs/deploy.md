@@ -280,7 +280,9 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
    ```
 
    Both name the same port. Not set, `serve` listens on `127.0.0.1:8080`,
-   which the phone cannot reach.
+   which the phone cannot reach. `serve` answers only these two names (and
+   `localhost` on `127.0.0.1`): opened through any other name, a page is
+   `421 Misdirected Request`. Its first log lines list the names.
 3. **The unit**, as `/etc/systemd/system/gogetjob-serve.service`; put the
    VM's user in place of `<user>`:
 

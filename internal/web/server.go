@@ -8,6 +8,10 @@
 // A page is one file in templates/ that defines "title" and "main";
 // templates/layout.html is the frame around both. Text from a job or the
 // model is hostile: html/template escapes it, so never use template.HTML.
+//
+// There is no login. Only the tailnet reaches the server, and a request is
+// answered only when its Host header is a name the owner configured
+// (onlyAllowedHosts), so no website can read a page through DNS rebinding.
 package web
 
 import (
@@ -20,6 +24,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -39,14 +44,38 @@ var templateFiles embed.FS
 var staticFiles embed.FS
 
 // NewHandler returns the handler for every address of the web UI. Each
-// address it does not know is a 404.
-func NewHandler(db *sql.DB) http.Handler {
+// address it does not know is a 404. allowedHosts are the Host headers it
+// answers, e.g. "100.64.0.7:8080"; every other one gets 421.
+func NewHandler(db *sql.DB, allowedHosts []string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
 	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, staticFiles, "static/style.css")
 	})
-	return mux
+	return onlyAllowedHosts(allowedHosts, mux)
+}
+
+// onlyAllowedHosts passes a request on to next only when its Host header is
+// one of allowedHosts, ignoring case. Any other one gets 421 Misdirected
+// Request. Rules: TestHandler_AnswersOnlyAllowedHosts in server_test.go.
+//
+// Why: a website can point its own name at this server's address (DNS
+// rebinding). The browser then lets the website's script read our pages,
+// but every request carries the website's name as Host, so it gets 421.
+func onlyAllowedHosts(allowedHosts []string, next http.Handler) http.Handler {
+	isAllowed := make(map[string]bool, len(allowedHosts))
+	for _, host := range allowedHosts {
+		isAllowed[strings.ToLower(host)] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowed[strings.ToLower(r.Host)] {
+			log.Printf("web: refused host=%q path=%q: not serve.addr or the host of notify.base_url", r.Host, r.URL.Path)
+			http.Error(w, "unknown host name: open the page through the address of serve.addr or notify.base_url",
+				http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Serve answers requests on listener until ctx ends. Then it takes no new
