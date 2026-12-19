@@ -216,6 +216,17 @@ func TestPreviewAlertLine_LastSevenDays(t *testing.T) {
 	add(6, "Engineer D", 5.2, "scored", "", 3) // the same job in another city
 	add(7, "Engineer E", 5.5, "scored", "", 9) // too long ago
 	add(8, "Engineer C", 5.5, "scored", "", 1) // a new city of a job alerted before
+	// The notify stage leaves these alone, so no line gives them an alert.
+	add(9, "Engineer F", 9, "scored", "", 2)
+	setProgress(t, db, 9, store.ProgressApplied)
+	add(10, "Engineer G", 9, "scored", "", 2)
+	add(11, "Engineer H", 9, "scored", "", 2)
+	if _, err := db.Exec(`UPDATE applications SET attempts = 3 WHERE job_id = 10`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE jobs SET delisted_at = '2026-12-12T00:00:00Z' WHERE id = 11`); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, test := range []struct {
 		minOverall, topOverall float64
@@ -225,9 +236,9 @@ func TestPreviewAlertLine_LastSevenDays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if preview.LastDays != test.want || preview.LastDaysTop != test.wantTop {
+		if preview.AlertsLastDays != test.want || preview.TopFitsLastDays != test.wantTop {
 			t.Errorf("line %g, top %g: %d alerts, %d top fits; want %d, %d",
-				test.minOverall, test.topOverall, preview.LastDays, preview.LastDaysTop, test.want, test.wantTop)
+				test.minOverall, test.topOverall, preview.AlertsLastDays, preview.TopFitsLastDays, test.want, test.wantTop)
 		}
 	}
 }

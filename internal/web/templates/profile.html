@@ -4,7 +4,8 @@
 <h1>Profile</h1>
 <p>{{range .Parts}}<a class="tag" href="#{{.Part}}">{{.Title}}</a>
 {{end}}</p>
-<p>Edit, preview, save. The next poll uses what you saved. No job is judged or scored a second time.</p>
+<p>Edit, preview, save. The next poll uses what you saved. No job is judged or scored a second time.
+One part at a time: text in the other forms is lost when you preview.</p>
 {{with .Message}}<p class="warning" role="alert">{{.}}</p>{{end}}
 
 {{range .Parts}}
@@ -29,7 +30,6 @@
   {{end}}
   <button>Preview</button>
 </form>
-{{end}}
 
 {{if .Versions}}
 <details>
@@ -41,6 +41,7 @@
   {{end}}</ul>
 </form>
 </details>
+{{end}}
 {{end}}
 {{end}}
 {{end}}

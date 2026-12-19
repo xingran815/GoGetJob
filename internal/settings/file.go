@@ -153,23 +153,26 @@ func VersionTime(name string) (time.Time, error) {
 	return time.Parse(versionNameLayout, name)
 }
 
-// keepVersion stores text as the version of now. When the name is taken, by a
-// save in the same millisecond, it takes the next free one.
+// keepVersion stores text as the version of now. It is always the newest one:
+// when a version of now or later exists (two saves in the same millisecond, or
+// a clock that was set back), it takes the first name after that.
 func (file *File) keepVersion(text string, now time.Time) error {
 	if err := os.MkdirAll(file.versionsDir, 0o700); err != nil {
 		return err
 	}
-	for {
-		versionPath := filepath.Join(file.versionsDir, now.UTC().Format(versionNameLayout))
-		_, err := os.Lstat(versionPath)
-		if errors.Is(err, fs.ErrNotExist) {
-			return replaceFile(versionPath, text)
-		}
+	names, err := file.Versions()
+	if err != nil {
+		return err
+	}
+	name := now.UTC().Format(versionNameLayout)
+	if len(names) > 0 && name <= names[0] {
+		newest, err := VersionTime(names[0])
 		if err != nil {
 			return err
 		}
-		now = now.Add(time.Millisecond)
+		name = newest.Add(time.Millisecond).Format(versionNameLayout)
 	}
+	return replaceFile(filepath.Join(file.versionsDir, name), text)
 }
 
 // deleteOldVersions keeps the newest keptVersions versions.

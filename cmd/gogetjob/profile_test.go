@@ -33,6 +33,8 @@ func TestParsePrefilter_ErrorNamesTheLine(t *testing.T) {
 		{"wrong indentation", "# words\ntitle_drop:\n  - a\n b\n", "line 4: "},
 		{"first line broken", "title_drop: boost: [a]\n", "line 1: mapping values are not allowed"},
 		{"bracket that never closes", "boost: [b]\ntitle_drop: [a\nlocation:\n  keep: [c]\n", "line 2: "},
+		{"mistake inside a long list", "boost: [b]\ntitle_drop: [\n  recruiter,\n  @sales,\n  intern\n]\n", "lines 2 to 4: "},
+		{"quote that never closes", "boost: [b]\ntitle_drop: [\"a]\nlocation:\n  keep: [c]\n", "line 2: "},
 		{"tab", "title_drop:\n  - a\n\tboost: [b]\n", "line 3: "},
 		{"last line broken, no line break", "title_drop: [a]\nboost", "line 2: "},
 	}

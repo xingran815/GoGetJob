@@ -132,6 +132,12 @@ func TestFile_Keeps20Versions(t *testing.T) {
 	if newest != "text 24" || oldest != "text 5" {
 		t.Errorf("newest = %q, oldest = %q; want text 24 and text 5", newest, oldest)
 	}
+
+	mustSave(t, file, "text 26", testNow) // the clock was set back
+	names = mustListVersions(t, file)
+	if newest, _ := file.ReadVersion(names[0]); newest != "text 25" || len(names) != 20 {
+		t.Errorf("after a clock set back: %d versions, the newest %q; want 20 and text 25", len(names), newest)
+	}
 }
 
 func TestFile_MissingFileIsCreated(t *testing.T) {
