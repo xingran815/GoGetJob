@@ -252,7 +252,8 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 //	stuck    good jobs with maxNotifyAttempts failed sends: no send
 //
 // Jobs left over after a stop are in no counter: the returned error says why.
-// Nor is a job that got progress during the run: a log line says so.
+// A job that got progress during the run is only in checked, and a log line
+// says so.
 func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time) error {
 	if cfg.Sender == nil {
 		log.Print("match: notify skipped: no sender configured")

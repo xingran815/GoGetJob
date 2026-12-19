@@ -302,8 +302,9 @@ type sendRecord struct {
 // So one job whose text Telegram refuses holds back no other job, and a
 // broken chat still makes no job stuck.
 //
-// A job that got progress since the load is skipped (#72). In every line
-// the send also gets its alert_sends row (saveAlertSend,
+// A job that got progress since the load is skipped (#72): no send, no row.
+//
+// In every line the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
 // the attempts need is saved already. No send starts after a stop, so a
 // stop makes no row for the jobs after it.
