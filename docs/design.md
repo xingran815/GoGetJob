@@ -62,7 +62,7 @@ old row, add the new one.
 
 ```
 state      new ─▶ kept ─▶ detailed ─▶ scored ─▶ notified        applications.state
-(the tool)  └─▶ filtered_out
+(the tool)  └───────┴─▶ filtered_out
 
 progress   – ─▶ documents ready ─▶ applied ─▶ interviewing ─▶ offer      job_progress
 (the owner,            └──────────────┴────────────┴─▶ rejected / withdrawn
@@ -83,8 +83,8 @@ later phases)
 - The tool uses `store.AdvanceProgress`. It only moves forward, only to
   documents ready or applied, and never away from a value the owner set by
   hand, also when that is "–". Else it gets an error and nothing is saved.
-- A note without a new value is a history row too, but does not count as
-  setting the value.
+- A note without a new value is a history row too. It keeps the value the job
+  has, also when the page was opened long ago, and does not count as setting it.
 - A job with progress gets no alert. It stays `scored`, and the numbers of
   the `match: notify` log line leave it out. Back at "–", it can get one.
 - A new value is one more line in `progressList`

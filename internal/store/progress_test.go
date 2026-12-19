@@ -4,7 +4,8 @@ package store
 //
 //   - The owner sets any value on any job, in any order, also back to none.
 //   - Every change is one history row: from, to, when, by whom, note. The
-//     same value again is a row only when it brings a note.
+//     same value again is a row only when it brings a note. A note alone
+//     keeps the value the job has.
 //   - The tool moves a job forward only, only to the values it may set, and
 //     never away from a value the owner set. A note does not set a value.
 //   - An unknown value or job saves nothing. A new value needs one line in
@@ -99,6 +100,25 @@ func TestSetProgress_SameValueIsSavedOnlyWithANote(t *testing.T) {
 	wantProgress(t, db, 1, ProgressApplied,
 		ProgressChange{From: ProgressApplied, To: ProgressApplied, ChangedAt: changedAtSaved, ChangedBy: ChangedByOwner, Note: "call on Tuesday"},
 		ProgressChange{From: ProgressNone, To: ProgressApplied, ChangedAt: changedAtSaved, ChangedBy: ChangedByOwner, Note: "by mail"})
+}
+
+func TestAddProgressNote_KeepsTheValue(t *testing.T) {
+	db := openTestDB(t)
+	addJobs(t, db, 1)
+	mustSetProgress(t, db, 1, ProgressOffer, "")
+
+	for _, note := range []string{"call on Tuesday", ""} { // "" adds nothing
+		if err := AddProgressNote(t.Context(), db, 1, note, changedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wantProgress(t, db, 1, ProgressOffer,
+		ProgressChange{From: ProgressOffer, To: ProgressOffer, ChangedAt: changedAtSaved, ChangedBy: ChangedByOwner, Note: "call on Tuesday"},
+		ProgressChange{From: ProgressNone, To: ProgressOffer, ChangedAt: changedAtSaved, ChangedBy: ChangedByOwner})
+	if err := AddProgressNote(t.Context(), db, 99, "note", changedAt); !errors.Is(err, ErrUnknownJob) {
+		t.Errorf("job 99: err = %v, want ErrUnknownJob", err)
+	}
 }
 
 // ---------------------------------------------------------------------------

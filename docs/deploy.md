@@ -250,6 +250,8 @@ the token.
 - Set `notify.top_overall` in `config.yaml` only after the new binary is
   there: an older one stops every poll on a key it does not know. Before a
   rollback, delete the key.
+- A job with progress, e.g. applied, gets no alert (#72). A binary from before
+  #72 does not know the progress: after a rollback it can alert such a job.
 
 ## Alert record and debug run (#59)
 

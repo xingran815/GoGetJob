@@ -30,9 +30,9 @@ const (
 
 // progressValue is one value the tool knows.
 type progressValue struct {
-	Progress    Progress
-	Label       string // how a reader sees it
-	IsSetByTool bool   // AdvanceProgress may set it; the owner may set every value
+	Progress   Progress
+	Label      string // how a reader sees it
+	ToolMaySet bool   // AdvanceProgress may set it; the owner may set every value
 }
 
 // progressList holds every value, in the order of the menu; forward means
@@ -102,47 +102,42 @@ var (
 // The same value again is saved only with a note. An unknown value is
 // ErrUnknownProgress, an unknown job ErrUnknownJob.
 func SetProgress(ctx context.Context, db *sql.DB, jobID int64, to Progress, note string, now time.Time) error {
+	if to.position() < 0 {
+		return fmt.Errorf("set progress of job %d: %w %q", jobID, ErrUnknownProgress, to)
+	}
 	return changeProgress(ctx, db, jobID, to, ChangedByOwner, note, now)
 }
 
+// AddProgressNote saves a note of the owner and keeps the value the job has,
+// whatever it is by now. "" adds nothing. An unknown job is ErrUnknownJob.
+func AddProgressNote(ctx context.Context, db *sql.DB, jobID int64, note string, now time.Time) error {
+	return changeProgress(ctx, db, jobID, keepProgress, ChangedByOwner, note, now)
+}
+
 // AdvanceProgress is how the tool itself sets a progress (Phases 4 and 5).
-// It only moves a job forward, only to a value with IsSetByTool, and never
+// It only moves a job forward, only to a value with ToolMaySet, and never
 // away from a value the owner set by hand, also when that is none. Else the
 // error is ErrProgressRefused. Errors of SetProgress apply too.
 func AdvanceProgress(ctx context.Context, db *sql.DB, jobID int64, to Progress, note string, now time.Time) error {
+	if to.position() < 0 {
+		return fmt.Errorf("advance progress of job %d: %w %q", jobID, ErrUnknownProgress, to)
+	}
 	return changeProgress(ctx, db, jobID, to, ChangedByTool, note, now)
 }
+
+// keepProgress tells changeProgress to keep the value the job has.
+const keepProgress Progress = ""
 
 // changeProgress saves one change in one transaction: the value that counts
 // and its history row.
 func changeProgress(ctx context.Context, db *sql.DB, jobID int64, to Progress, changedBy, note string, now time.Time) error {
-	if to.position() < 0 {
-		return fmt.Errorf("change progress of job %d: %w %q", jobID, ErrUnknownProgress, to)
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("change progress of job %d: %w", jobID, err)
 	}
 	defer tx.Rollback() // undoes everything on an early return; no-op after Commit
 
-	// 1. The start value, for a job without a row. First this write, then the
-	// read: a transaction that starts with a read fails at its first write
-	// when another process has saved something in between.
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO job_progress (job_id, progress, set_by)
-		SELECT id, ?, ? FROM jobs WHERE id = ?
-		ON CONFLICT (job_id) DO NOTHING`,
-		ProgressNone, ChangedByTool, jobID); err != nil {
-		return fmt.Errorf("change progress of job %d: %w", jobID, err)
-	}
-
-	// 2. Is the change allowed, and is it one?
-	var from Progress
-	var setBy string
-	err = tx.QueryRowContext(ctx, `SELECT progress, set_by FROM job_progress WHERE job_id = ?`, jobID).Scan(&from, &setBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("change progress of job %d: %w", jobID, ErrUnknownJob)
-	}
+	from, setBy, err := lockProgress(ctx, tx, jobID)
 	if err != nil {
 		return fmt.Errorf("change progress of job %d: %w", jobID, err)
 	}
@@ -151,23 +146,15 @@ func changeProgress(ctx context.Context, db *sql.DB, jobID int64, to Progress, c
 			return fmt.Errorf("change progress of job %d: %w", jobID, err)
 		}
 	}
+	if to == keepProgress {
+		to = from
+	}
 	if to == from && note == "" {
 		return nil
 	}
 
-	// 3. Save. A note alone leaves set_by as it is.
-	if to != from {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE job_progress
-			SET progress = ?, set_by = ?
-			WHERE job_id = ?`, to, changedBy, jobID); err != nil {
-			return fmt.Errorf("change progress of job %d: %w", jobID, err)
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO progress_changes (job_id, from_progress, to_progress, changed_at, changed_by, note)
-		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''))`,
-		jobID, from, to, now.UTC().Format(time.RFC3339), changedBy, note); err != nil {
+	change := ProgressChange{From: from, To: to, ChangedAt: now.UTC().Format(time.RFC3339), ChangedBy: changedBy, Note: note}
+	if err := saveProgressChange(ctx, tx, jobID, change); err != nil {
 		return fmt.Errorf("change progress of job %d: %w", jobID, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -176,18 +163,56 @@ func changeProgress(ctx context.Context, db *sql.DB, jobID int64, to Progress, c
 	return nil
 }
 
+// lockProgress returns the value of job jobID and who set it. Until tx ends,
+// no other process can change it.
+func lockProgress(ctx context.Context, tx *sql.Tx, jobID int64) (progress Progress, setBy string, err error) {
+	// First a write, then the read: a transaction that starts with a read
+	// fails at its first write when another process has saved something in
+	// between. The write gives a job without a row the start value.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO job_progress (job_id, progress, set_by)
+		SELECT id, ?, ? FROM jobs WHERE id = ?
+		ON CONFLICT (job_id) DO NOTHING`,
+		ProgressNone, ChangedByTool, jobID); err != nil {
+		return "", "", err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT progress, set_by FROM job_progress WHERE job_id = ?`, jobID).Scan(&progress, &setBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrUnknownJob
+	}
+	return progress, setBy, err
+}
+
 // checkToolMayChange holds the rules of AdvanceProgress for a job that is at
 // from, set by setBy.
 func checkToolMayChange(from Progress, setBy string, to Progress) error {
 	switch {
 	case setBy == ChangedByOwner:
 		return fmt.Errorf("%w: the owner set %q by hand", ErrProgressRefused, from)
-	case !progressList[to.position()].IsSetByTool:
+	case !progressList[to.position()].ToolMaySet:
 		return fmt.Errorf("%w: only the owner sets %q", ErrProgressRefused, to)
 	case from.position() < 0, to.position() <= from.position(): // < 0: a newer version of the tool saved it
 		return fmt.Errorf("%w: %q to %q is not forward", ErrProgressRefused, from, to)
 	}
 	return nil
+}
+
+// saveProgressChange writes change to both tables. A note alone leaves set_by
+// as it is.
+func saveProgressChange(ctx context.Context, tx *sql.Tx, jobID int64, change ProgressChange) error {
+	if change.To != change.From {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE job_progress
+			SET progress = ?, set_by = ?
+			WHERE job_id = ?`, change.To, change.ChangedBy, jobID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO progress_changes (job_id, from_progress, to_progress, changed_at, changed_by, note)
+		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''))`,
+		jobID, change.From, change.To, change.ChangedAt, change.ChangedBy, change.Note)
+	return err
 }
 
 // LoadProgressChanges returns the history of job jobID, the change saved
