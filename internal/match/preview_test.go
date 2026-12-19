@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,40 @@ func TestPreviewWordLists_NamesTheJobsTheFilterThenDrops(t *testing.T) {
 	}
 	if dropped != len(preview.Dropped)+preview.DroppedByOld {
 		t.Errorf("the run dropped %d jobs, the preview says %d and %d (job %d)", dropped, len(preview.Dropped), preview.DroppedByOld, recruiter)
+	}
+}
+
+// Every kind of word counts, not only those for the title.
+func TestPreviewWordLists_JudgesAsTheFilterDoes(t *testing.T) {
+	job := testJob{title: "GPU Engineer", location: str("Zorbia"), departments: str(`["Zorb Team"]`), employmentType: str("Zorb Contract"), state: "new"}
+	tests := []struct {
+		name       string
+		change     func(lists *testWords)
+		wantReason string
+	}{
+		{"department", func(lists *testWords) { lists.DepartmentDrop = []string{"zorb team"} }, "department: "},
+		{"location", func(lists *testWords) { lists.Location.Drop = []string{"zorbia"} }, "location: "},
+		{"employment type", func(lists *testWords) { lists.EmploymentTypeDrop = []string{"Zorb Contract"} }, "employment_type: "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db := newTestDB(t)
+			jobID := addJob(t, db, addCompany(t, db), 1, job)
+			newLists := words
+			test.change(&newLists)
+
+			preview := mustPreviewWordLists(t, db, words, newLists)
+			if err := callStage(t.Context(), db, newLists, notifyNow); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(preview.Dropped) != 1 || !strings.HasPrefix(preview.Dropped[0].Reason, test.wantReason) {
+				t.Fatalf("Dropped = %+v, want the job with %q", preview.Dropped, test.wantReason)
+			}
+			if row := getStage(t, db, jobID); row.State != "filtered_out" || row.Reason.String != preview.Dropped[0].Reason {
+				t.Errorf("after the run: %s (%s), want filtered_out (%s)", row.State, row.Reason.String, preview.Dropped[0].Reason)
+			}
+		})
 	}
 }
 
@@ -210,12 +245,13 @@ func TestPreviewAlertLine_LastSevenDays(t *testing.T) {
 	}
 	add(1, "Engineer A", 9, "notified", "", 2)
 	add(2, "Engineer A", 8.5, "notified", "same job as 1", 2) // had no message of its own
-	add(3, "Engineer B", 6.5, "notified", "", 6)
-	add(4, "Engineer C", 9, "notified", "", 8) // too long ago
-	add(5, "Engineer D", 5.5, "scored", "", 3) // below the old line
-	add(6, "Engineer D", 5.2, "scored", "", 3) // the same job in another city
-	add(7, "Engineer E", 5.5, "scored", "", 9) // too long ago
-	add(8, "Engineer C", 5.5, "scored", "", 1) // a new city of a job alerted before
+	add(3, "Engineer B", 6.5, "notified", "", 7)
+	add(12, "Engineer I", 9, "notified", "same job as 99", 2) // joined an alert that is not here
+	add(4, "Engineer C", 9, "notified", "", 8)                // too long ago
+	add(5, "Engineer D", 5.5, "scored", "", 3)                // below the old line
+	add(6, "Engineer D", 5.2, "scored", "", 3)                // the same job in another city
+	add(7, "Engineer E", 5.5, "scored", "", 9)                // too long ago
+	add(8, "Engineer C", 5.5, "scored", "", 1)                // a new city of a job alerted before
 	// The notify stage leaves these alone, so no line gives them an alert.
 	add(9, "Engineer F", 9, "scored", "", 2)
 	setProgress(t, db, 9, store.ProgressApplied)
@@ -262,6 +298,10 @@ func TestEstimateRescoreCost(t *testing.T) {
 	addScoredJob(t, db, company, 2, notifyJob{state: "notified"})
 	addScoredJob(t, db, company, 3, notifyJob{state: "notified", delisted: true})
 	addScoredJob(t, db, company, 4, notifyJob{}) // no alert yet
+	joined := addScoredJob(t, db, company, 5, notifyJob{state: "notified"})
+	if _, err := db.Exec(`UPDATE applications SET reason = 'same job as 1' WHERE job_id = ?`, joined); err != nil {
+		t.Fatal(err)
+	}
 	wantCost := func(what string, want RescoreCost) {
 		t.Helper()
 		got, err := EstimateRescoreCost(t.Context(), db)
@@ -283,6 +323,10 @@ func TestEstimateRescoreCost(t *testing.T) {
 	addScoreCall(t, db, "claude-opus-5-5", 9000, 0, 0, 9000, true)   // a debug run
 	perJob := (3000*2 + 2000*2.50 + 2000*0.10 + 2000*10) / 1_000_000 // the averages times the prices
 	wantCost("two calls", RescoreCost{Jobs: 2, PerJob: perJob, Model: "claude-sonnet-5-5", IsKnown: true})
+
+	addScoreCall(t, db, "claude-opus-5-5", 11000, 1000, 2000, 1000, false) // now the last model
+	perJob = (10000*4 + 500*5 + 1000*0.20 + 5000*20) / 1_000_000           // with the first call
+	wantCost("the other model", RescoreCost{Jobs: 2, PerJob: perJob, Model: "claude-opus-5-5", IsKnown: true})
 
 	addScoreCall(t, db, "made-up-model", 1, 1, 1, 1, false)
 	wantCost("unknown price", RescoreCost{Jobs: 2, Model: "made-up-model"})

@@ -358,6 +358,10 @@ func TestProfilePage_SaveOverAChangedFileIsRefused(t *testing.T) {
 			wantRefused(t, test.post("/profile/"+edit.part+"/preview", form), http.StatusConflict, "the file changed after you opened it")
 			test.wantFile(edit.fileName, fromOtherTab)
 
+			now, err := test.files.file(edit.part).Read()
+			if err != nil || !strings.Contains(answer.Body.String(), `name="edited_from" value="`+now.Fingerprint+`"`) {
+				t.Errorf("err = %v; the form does not start from the file as it is now, so the next preview is refused too", err)
+			}
 			typed := edit.changes.Get("text") + edit.changes.Get("min_overall")
 			if !strings.Contains(html.UnescapeString(answer.Body.String()), typed) {
 				t.Errorf("the typed text %q is lost", typed)
@@ -395,6 +399,9 @@ func TestProfilePage_ForeignRequestIsRefused(t *testing.T) {
 		{"save under a foreign name", http.MethodPost, "/profile/word-lists", "evil.example.test:8080", map[string]string{"Origin": "http://evil.example.test:8080"}, http.StatusMisdirectedRequest}, // onlyAllowedHosts answers first
 		{"page under the IP address", http.MethodGet, "/profile", "100.64.0.7:8080", nil, http.StatusOK},
 		{"page under an IPv6 address", http.MethodGet, "/profile", "[::1]:8080", nil, http.StatusOK},
+		{"page under our name in capitals", http.MethodGet, "/profile", "JOBS.example.test:8080", nil, http.StatusOK},
+		{"page under a name that ends like ours", http.MethodGet, "/profile", "evil" + testOwnHost, nil, http.StatusForbidden},
+		{"page under no name", http.MethodGet, "/profile", "", nil, http.StatusForbidden},
 		{"page under a short name", http.MethodGet, "/profile", "localhost:8080", nil, http.StatusOK},
 		{"unknown part", http.MethodPost, "/profile/env", testOwnHost, nil, http.StatusNotFound},
 		{"unknown part, preview", http.MethodPost, "/profile/.env/preview", testOwnHost, nil, http.StatusNotFound},
@@ -503,5 +510,92 @@ func TestProfilePage_PreviewNamesTheJobs(t *testing.T) {
 	answer := test.post("/profile/word-lists/preview", form)
 	if strings.Contains(answer.Body.String(), "<Engineer>") {
 		t.Error("a title from the board is not escaped")
+	}
+}
+
+// The two columns "now" and "new", row by row. Every number differs, so a
+// swapped one is seen.
+func TestProfilePage_PreviewShowsTheNumbersOfTheAlertLine(t *testing.T) {
+	test := newProfileTest(t)
+	today := time.Now().UTC().Format(time.RFC3339)
+	for n := range 14 { // 9, 5.5, 5.5, 7, then ten times 5
+		job := goodJob()
+		job.company = fmt.Sprintf("Company %d", n)
+		overall := 5.0
+		switch n {
+		case 0:
+			overall = 9
+		case 1, 2:
+			overall = 5.5
+		case 3:
+			overall = 7
+		}
+		score := scoreOf(t, goodAnswer(), overall)
+		score.createdAt = today
+		addScore(t, test.db, addJob(t, test.db, job), score)
+	}
+
+	page, _ := test.preview(partAlertLine, test.editForm(partAlertLine, url.Values{"min_overall": {"4"}, "top_overall": {"5.2"}}))
+
+	wantTexts(t, page,
+		"alert from (min_overall)</th><td>6</td><td>4</td>",
+		"top fit from (top_overall)</th><td>8</td><td>5.2</td>",
+		"alerts for the jobs of the last 7 days</th><td>2</td><td>14</td>",
+		"top fits of them</th><td>1</td><td>4</td>",
+		"waiting jobs that reach the line</th><td>2</td><td>14</td>",
+		"sent by the next poll</th><td>2</td><td>10</td>",
+		"at most 10 alerts (max_per_run)")
+}
+
+func TestProfilePage_PreviewShowsTheCost(t *testing.T) {
+	test := newProfileTest(t)
+	for _, company := range []string{"Company A", "Company B"} {
+		job := goodJob()
+		job.company = company
+		mustExec(t, test.db, `UPDATE applications SET state = 'notified' WHERE job_id = ?`, addJob(t, test.db, job))
+	}
+	mustExec(t, test.db, `
+		INSERT INTO score_calls (job_id, called_at, prompt_version, user_message, requested_model, effort, max_tokens,
+		                         input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, duration_ms, is_debug)
+		VALUES (1, '2026-12-12T00:00:00Z', 'v', 'm', 'claude-opus-5-5', 'low', 1, 5000, 0, 0, 1500, 1, 0)`)
+
+	page, _ := test.preview(partScoreProfile, test.editForm(partScoreProfile, url.Values{"text": {"I like MPI.\n"}}))
+
+	wantTexts(t, page, "2 open jobs had an alert", "about <strong>$0.10</strong> ($0.050 per job", "calls to claude-opus-5-5")
+}
+
+func TestProfilePage_PreviewNamesTheDroppedJobsItWouldKeep(t *testing.T) {
+	test := newProfileTest(t)
+	job := goodJob()
+	job.title = "Zorb Recruiter"
+	jobID := addJob(t, test.db, job)
+	mustExec(t, test.db, `UPDATE applications SET state = 'filtered_out' WHERE job_id = ?`, jobID)
+
+	page, _ := test.preview(partWordLists, test.editForm(partWordLists, url.Values{"text": {"title_drop: [sales]\n"}}))
+
+	wantTexts(t, page, "Would drop 0 jobs", "Would keep 1 dropped job<", fmt.Sprintf(`<a href="/jobs/%d">Zorb Recruiter</a>`, jobID))
+	wantNoTexts(t, page, "location.keep changed")
+}
+
+// An alerted job with progress has both marks; a very long list is cut, and
+// the page says how many it leaves out.
+func TestProfilePage_PreviewMarksTheJobsAndCutsALongList(t *testing.T) {
+	test := newProfileTest(t)
+	for n := range maxShownJobs + 2 {
+		job := goodJob()
+		job.company, job.title = fmt.Sprintf("Company %d", n), "Zorb Engineer"
+		jobID := addJob(t, test.db, job)
+		if n == 0 {
+			mustExec(t, test.db, `UPDATE applications SET state = 'notified' WHERE job_id = ?`, jobID)
+			mustExec(t, test.db, `INSERT INTO job_progress (job_id, progress, set_by) VALUES (?, 'applied', 'owner')`, jobID)
+		}
+	}
+
+	page, _ := test.preview(partWordLists, test.editForm(partWordLists, url.Values{"text": {"title_drop: [recruiter, zorb]\n"}}))
+
+	wantTexts(t, page, "Would drop 302 jobs: 301 scored, 1 alerted, 1 with progress",
+		`<span class="tag">alerted</span>`, `<span class="tag">`+store.ProgressApplied.Label()+`</span>`, "2 more")
+	if shown := strings.Count(page, `<a href="/jobs/`); shown != maxShownJobs {
+		t.Errorf("the page names %d jobs, want %d", shown, maxShownJobs)
 	}
 }

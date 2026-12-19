@@ -200,3 +200,29 @@ func TestFile_ReaderNeverSeesHalfAFile(t *testing.T) {
 	close(stop)
 	<-saverIsDone
 }
+
+// Two tabs save at the same moment: one wins, the other is told.
+func TestFile_OnlyOneOfManySavesAtOnceWorks(t *testing.T) {
+	file := newTestFile(t, "old")
+	content, err := file.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const saveCount = 20
+	results := make(chan error, saveCount)
+	for n := range saveCount {
+		go func() { results <- file.Save(fmt.Sprintf("text %d", n), content.Fingerprint, testNow) }()
+	}
+	worked := 0
+	for range saveCount {
+		switch err := <-results; {
+		case err == nil:
+			worked++
+		case !errors.Is(err, ErrChangedMeanwhile):
+			t.Errorf("err = %v, want ErrChangedMeanwhile", err)
+		}
+	}
+	if names := mustListVersions(t, file); worked != 1 || len(names) != 1 {
+		t.Errorf("%d saves worked, %d old versions; want 1 and 1", worked, len(names))
+	}
+}
