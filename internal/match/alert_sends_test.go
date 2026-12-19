@@ -174,7 +174,7 @@ func TestAlertSends_SoundAndButtonsAreRecorded(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
 			job := addScoredJob(t, db, addScoreCompany(t, db), 1, notifyJob{overall: 8})
-			captureLog(t)
+			logOutput := captureLog(t)
 
 			err := RunNotify(context.Background(), db, NotifyConfig{Sender: factsSender{tt.facts}, MaxPerRun: 1}, notifyNow)
 
@@ -185,6 +185,9 @@ func TestAlertSends_SoundAndButtonsAreRecorded(t *testing.T) {
 			if got.IsSilent != tt.want.IsSilent || got.Buttons != tt.want.Buttons || got.ButtonsRefused != tt.want.ButtonsRefused {
 				t.Errorf("is_silent %v, buttons %v, buttons_refused %v; want %v, %v, %v",
 					got.IsSilent, got.Buttons, got.ButtonsRefused, tt.want.IsSilent, tt.want.Buttons, tt.want.ButtonsRefused)
+			}
+			if isLogged := strings.Contains(logOutput.String(), "buttons refused job=1"); isLogged != tt.want.ButtonsRefused.Valid {
+				t.Errorf("refused buttons in the log = %v, want %v\nlog:\n%s", isLogged, tt.want.ButtonsRefused.Valid, logOutput)
 			}
 		})
 	}

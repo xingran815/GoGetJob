@@ -6,8 +6,9 @@ package main
 //
 //   - -job N is required, N a job id above 0; no other argument.
 //   - It prints the message Telegram would get (telegram.DescribeAlert),
-//     with notify.top_overall, and the scores row id, and changes no table. It sends no request,
-//     even with the Telegram variables set (smoke_notify_test.go).
+//     built with notify.top_overall and notify.base_url, and the scores row
+//     id, and changes no table. It sends no request, even with the Telegram
+//     variables set (smoke_notify_test.go).
 //   - A job without a scores row is an error.
 //
 // What the debug run prints in detail: internal/match/alert_sends_test.go.
@@ -92,7 +93,7 @@ func TestRunNotifyDebug_UsesTheConfig(t *testing.T) {
 		t.Fatalf("runNotifyDebug: %v", err)
 	}
 
-	for _, want := range []string{"8.5  HPC Engineer\n", "(silent)", fmt.Sprintf("[ Details ] http://gogetjob.example.test:8080/jobs/%d\n", jobID)} {
+	for _, want := range []string{"8.5  HPC Engineer\n", "(silent, ", fmt.Sprintf("[ Details ] http://gogetjob.example.test:8080/jobs/%d\n", jobID)} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, &out)
 		}

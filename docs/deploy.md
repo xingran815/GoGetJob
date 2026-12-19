@@ -228,7 +228,8 @@ the token.
   text): only that job fails; the next polls try it again, 3 tries in all.
 - Telegram refuses a button (any other 400, e.g. because the host name in
   `notify.base_url` has no dot): the alert goes out once more, with the
-  addresses as text. `alert_sends.buttons_refused` says why (#71).
+  addresses as text. The log line `match: notify buttons refused` and
+  `alert_sends.buttons_refused` say why (#71).
 - Only a top fit rings (`notify.top_overall`, default 8.0). The best job of a
   run is sent last, so it is the last message in the chat (#71).
 - Set `notify.top_overall` in `config.yaml` only after the new binary is
@@ -284,7 +285,7 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
 
    ```yaml
    notify:
-     base_url: http://gogetjob.example.test:8080   # the VM's Tailscale name, as the phone reaches it
+     base_url: http://gogetjob.example.test:8080   # the VM's full Tailscale name (with dots), as the phone reaches it
    serve:
      addr: 100.64.0.7:8080                         # the VM's Tailscale address
    ```

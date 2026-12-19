@@ -157,9 +157,9 @@ func TestMigrate006_FreshDatabaseAppliesEveryFileInNameOrder(t *testing.T) {
 }
 
 // 006 on a database that already has 007 (like the VM): Migrate applies
-// 006 after 007, then the later files. Every row keeps its values; the old scores row gets
-// NULL and zeros in the new columns; applications.last_failed_at (from 007)
-// is still there with its value.
+// 006 after 007, then the later files. Every row keeps its values; the old
+// scores row gets NULL and zeros in the new columns;
+// applications.last_failed_at (from 007) is still there with its value.
 func TestMigrate006_AfterMigration007(t *testing.T) {
 	db := openDBWithout006(t)
 	addScoredJob(t, db)
