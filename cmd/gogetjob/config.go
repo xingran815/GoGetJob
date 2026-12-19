@@ -66,6 +66,7 @@ const defaultServeAddr = "127.0.0.1:8080"
 //	    location_fit: 0.15
 //	notify:
 //	  min_overall: 6.0
+//	  top_overall: 8.0
 //	  max_per_run: 10
 //	  base_url: http://gogetjob.example.test:8080
 //	serve:
@@ -107,6 +108,7 @@ type fileConfig struct {
 	} `yaml:"score"`
 	Notify struct {
 		MinOverall *float64 `yaml:"min_overall"` // a pointer: nil = key not set, 0 = every scored job
+		TopOverall *float64 `yaml:"top_overall"` // a pointer: nil = key not set, 0 = every alert is a top fit
 		MaxPerRun  *int     `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no sends
 		BaseURL    string   `yaml:"base_url"`    // the web UI as the phone reaches it, e.g. "http://gogetjob.example.test:8080"; "" = no job page link
 	} `yaml:"notify"`
@@ -433,7 +435,8 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 	return cfg, nil
 }
 
-// Range of overall (computeOverall): notify.min_overall must be in it.
+// Range of overall (computeOverall): notify.min_overall and
+// notify.top_overall must be in it.
 const (
 	lowestOverall  = 0
 	highestOverall = 10
@@ -443,27 +446,41 @@ const (
 // path. A missing file or a missing key gives the default:
 //
 //	notify.min_overall  match.DefaultNotifyMinOverall
+//	notify.top_overall  match.DefaultNotifyTopOverall
 //	notify.max_per_run  match.DefaultNotifyMaxPerRun
 //	notify.base_url     "" (alerts carry no job page link)
 //
-// A mistake is an error here, before any send: min_overall outside 0 to
-// 10 (no job, or every job, would get an alert), a negative max_per_run,
-// or a base_url that is not an http(s) address with a host. The caller
-// fills in cfg.Sender.
+// A mistake is an error here, before any send: min_overall or top_overall
+// outside 0 to 10 (no job, or every job, would reach it), a negative
+// max_per_run, or a base_url that is not an http(s) address with a host.
+// The caller fills in cfg.Sender.
 func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
 	fc, err := readFileConfig(path)
 	if err != nil {
 		return cfg, err
 	}
 
-	// 1. The threshold. IsNaN: ".nan" in YAML passes every comparison.
+	// 1. The two thresholds.
 	cfg.MinOverall = match.DefaultNotifyMinOverall
 	if fc.Notify.MinOverall != nil {
 		cfg.MinOverall = *fc.Notify.MinOverall
 	}
-	if math.IsNaN(cfg.MinOverall) || cfg.MinOverall < lowestOverall || cfg.MinOverall > highestOverall {
-		return cfg, fmt.Errorf("config %s: notify.min_overall: must be in %d to %d, the range of overall, got %g",
-			path, lowestOverall, highestOverall, cfg.MinOverall)
+	cfg.TopOverall = match.DefaultNotifyTopOverall
+	if fc.Notify.TopOverall != nil {
+		cfg.TopOverall = *fc.Notify.TopOverall
+	}
+	for _, threshold := range []struct {
+		key   string
+		value float64
+	}{
+		{"min_overall", cfg.MinOverall},
+		{"top_overall", cfg.TopOverall},
+	} {
+		// IsNaN: ".nan" in YAML passes every comparison.
+		if math.IsNaN(threshold.value) || threshold.value < lowestOverall || threshold.value > highestOverall {
+			return cfg, fmt.Errorf("config %s: notify.%s: must be in %d to %d, the range of overall, got %g",
+				path, threshold.key, lowestOverall, highestOverall, threshold.value)
+		}
 	}
 
 	// 2. The cap. nil = key not set; 0 = no sends, not the default.

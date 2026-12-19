@@ -48,4 +48,13 @@ employment_type: full_time, contract, intern or part_time; unknown when the job 
 salary: the pay exactly as the job text states it, with source "job_text".
 If the job text names no pay, text is null and source is "none". Never estimate a salary.
 
-summary: one or two lines for a phone alert: what the job is, where, and the main reason it fits or not.
+summary: one or two lines: what the job is, where, and the main reason it fits or not.
+
+fits and gap: the reason in a few words, for a phone alert that already shows the title, the company and the place.
+- fits: what speaks for the job: skills of the user that the job asks for, and wishes of the user that it meets.
+- gap: what speaks against it: what the job asks for and the user does not have, or what the user wants and it
+  does not offer.
+- The most important thing first. At most 60 characters each: a few words with commas, not a sentence.
+- Do not repeat the title, the company or the place, and do not write "Fits:" or "Gap:" in front.
+- Give an empty text when there is nothing to say.
+- Examples: fits "MPI, C++, Linux clusters"; gap "web services, not GPU or HPC"; gap "asks for 5+ years".

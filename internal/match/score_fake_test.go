@@ -81,7 +81,9 @@ type testScoreResult struct {
 	LocationVerdict string         `json:"location_verdict"` // "eligible", "unclear" or "not_eligible"
 	EmploymentType  string         `json:"employment_type"`  // "full_time", "contract", "intern", "part_time" or "unknown"
 	Salary          testSalary     `json:"salary"`
-	Summary         string         `json:"summary"` // 1 or 2 lines for the alert
+	Summary         string         `json:"summary"` // 1 or 2 lines about the job
+	Fits            string         `json:"fits"`    // a few words for the alert (#71)
+	Gap             string         `json:"gap"`     // a few words for the alert (#71)
 }
 
 // testCategories are the four categories the model scores.
@@ -161,6 +163,8 @@ func goodScoreResult() testScoreResult {
 		EmploymentType:  "full_time",
 		Salary:          testSalary{Text: nil, Source: "none"},
 		Summary:         "GPU cluster role in Example City.",
+		Fits:            "GPU clusters, network tuning",
+		Gap:             "asks for 5+ years",
 	}
 }
 

@@ -5,8 +5,8 @@ package main
 // Rules these tests check:
 //
 //   - -job N is required, N a job id above 0; no other argument.
-//   - It prints the message text Telegram would get (telegram.FormatAlert)
-//     and the scores row id, and changes no table. It sends no request,
+//   - It prints the message Telegram would get (telegram.DescribeAlert),
+//     with notify.top_overall, and the scores row id, and changes no table. It sends no request,
 //     even with the Telegram variables set (smoke_notify_test.go).
 //   - A job without a scores row is an error.
 //
@@ -64,7 +64,7 @@ func TestRunNotifyDebug_PrintsTheTextAndChangesNoTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runNotifyDebug: %v", err)
 	}
-	for _, want := range []string{"8.5 · ", "HPC Engineer", "Made-up summary.", fmt.Sprintf("scores row:     %d", scoresID)} {
+	for _, want := range []string{"🟢 TOP FIT 8.5\n", "HPC Engineer", "Made-up summary.", "[ Open posting ] ", "(rings, ", fmt.Sprintf("scores row:     %d", scoresID)} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, &out)
 		}

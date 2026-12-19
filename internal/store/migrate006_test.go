@@ -20,7 +20,10 @@ import (
 	"testing"
 )
 
-const migration006 = "migrations/006_score_result.sql"
+const (
+	migration006 = "migrations/006_score_result.sql"
+	migration007 = "migrations/007_last_failed_at.sql"
+)
 
 // embeddedMigrations lists every embedded migration file, in name order.
 func embeddedMigrations(t *testing.T) []string {
@@ -33,9 +36,8 @@ func embeddedMigrations(t *testing.T) []string {
 	return names
 }
 
-// openDBWithout006 returns a database like the VM's before this change:
-// every embedded migration except 006 is applied and recorded in
-// schema_migrations, also 007 and any later file.
+// openDBWithout006 returns a database like the VM's before 006: 001 to 005
+// and 007 are applied and recorded in schema_migrations.
 func openDBWithout006(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := Open(filepath.Join(t.TempDir(), "old.db"))
@@ -45,9 +47,8 @@ func openDBWithout006(t *testing.T) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 
 	mustExec(t, db, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)`)
-	appliedLater := false // a file after 006 was applied, as on the VM
 	for _, name := range embeddedMigrations(t) {
-		if name == migration006 {
+		if name == migration006 || name > migration007 {
 			continue
 		}
 		body, err := migrationFiles.ReadFile(name)
@@ -56,10 +57,9 @@ func openDBWithout006(t *testing.T) *sql.DB {
 		}
 		mustExec(t, db, string(body))
 		mustExec(t, db, `INSERT INTO schema_migrations (name) VALUES (?)`, name)
-		appliedLater = appliedLater || name > migration006
 	}
-	if !appliedLater {
-		t.Fatal("test setup: no migration after 006 was applied; this helper must build a database that already has 007")
+	if !slices.Contains(appliedMigrations(t, db), migration007) {
+		t.Fatalf("test setup: %s was not applied; this helper must build a database that already has it", migration007)
 	}
 	return db
 }
@@ -157,7 +157,7 @@ func TestMigrate006_FreshDatabaseAppliesEveryFileInNameOrder(t *testing.T) {
 }
 
 // 006 on a database that already has 007 (like the VM): Migrate applies
-// only 006, after 007. Every row keeps its values; the old scores row gets
+// 006 after 007, then the later files. Every row keeps its values; the old scores row gets
 // NULL and zeros in the new columns; applications.last_failed_at (from 007)
 // is still there with its value.
 func TestMigrate006_AfterMigration007(t *testing.T) {
@@ -176,8 +176,13 @@ func TestMigrate006_AfterMigration007(t *testing.T) {
 		t.Fatalf("Migrate (006 after 007): %v", err)
 	}
 
-	t.Run("only 006 is applied, as the last one", func(t *testing.T) {
+	t.Run("006 is applied after 007, then the later files in name order", func(t *testing.T) {
 		want := append(slices.Clone(appliedBefore), migration006)
+		for _, name := range embeddedMigrations(t) {
+			if name > migration007 {
+				want = append(want, name)
+			}
+		}
 		if got := appliedMigrations(t, db); !slices.Equal(got, want) {
 			t.Errorf("migrations applied, in order:\n got  %q\n want %q", got, want)
 		}

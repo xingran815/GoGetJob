@@ -1,5 +1,5 @@
 // Package telegram sends job alerts to the owner's phone through a Telegram
-// bot (issue #43). The notify stage (#41, match.RunNotify) decides which job
+// bot (issues #43 and #71). The notify stage (#41, match.RunNotify) decides which job
 // gets an alert; this package only turns one match.Alert into a message and
 // sends it.
 package telegram
@@ -21,77 +21,189 @@ const maxMessageLength = 4096
 const cutMark = "…"
 
 // The longest each text field may be, in the same units as
-// maxMessageLength. Together they stay far below it, so a long summary or
-// title is cut, not the link lines at the end of the message. URLs are
-// never cut: a cut URL is a broken link.
+// maxMessageLength. Together they stay far below it, so a long title or
+// reason is cut, not the addresses at the end of a message without buttons
+// (withAddressesAsText). URLs are never cut: a cut URL is a broken link.
 const (
 	maxCompanyLength        = 200
 	maxTitleLength          = 300
 	maxLocationLength       = 200
 	maxEmploymentTypeLength = 100
+	maxReasonLength         = 300  // Fits and Gap: the scorer writes a few words, at most about 60 characters
 	maxSummaryLength        = 1000 // the scorer writes 1–2 lines, about 200
 )
 
-// partSeparator joins the parts of one line, e.g. "8.8 · Acme · Engineer".
+// partSeparator joins the parts of one line, e.g. "Acme · Oslo, Norway".
 const partSeparator = " · "
 
 // hiddenTag marks a job the company took off its public board
 // (jobs.is_listed = 0). It is still open; see docs/design.md.
 const hiddenTag = "hidden job"
 
-// FormatAlert writes the message for one alert, as plain text (no
-// parse_mode), so "<b>" or "*" in a job's text arrive as they are:
+// topFitMarker starts the message of a top fit (Alert.IsTopFit).
+const topFitMarker = "🟢 TOP FIT"
+
+// message is one alert as Telegram gets it.
+type message struct {
+	text     string          // plain text (no parse_mode), so "<b>" or "*" in a job's text arrive as they are
+	entities []messageEntity // the bold title of a top fit; nil = nothing is bold
+	buttons  []button        // one row below the text; nil = no buttons
+	isSilent bool            // the phone makes no sound
+}
+
+// messageEntity gives a part of the text a format. Offset and Length count
+// as Telegram does (utf16Length).
+type messageEntity struct {
+	Type   string `json:"type"` // always "bold"
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+}
+
+// button opens an address when it is pressed.
+type button struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
+// buildMessage lays out one alert (#71). A top fit stands out and rings;
+// every other alert is shorter and silent:
 //
-//	8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters
-//	Amsterdam, Netherlands · full time · hidden job
-//	GPU cluster infra role: InfiniBand + NCCL tuning, strong match.
-//	tech 9 · role 9 · seniority 7 · location 10
-//	http://gogetjob.example:8080/jobs/4812
-//	Posting: https://jobs.example.com/4812
+//	🟢 TOP FIT 8.6                                  6.5  Senior Backend Engineer
+//	Senior Software Engineer, GPU Communication    ExampleSoft · Amsterdam, Netherlands
+//	ExampleChips · Oslo, Norway · full time        Gap: web services, not GPU or HPC
+//	Fits: MPI, C++, Linux clusters                 [ Open posting ] [ Details ]
+//	Gap: asks for 5+ years
+//	tech 9 · role 9 · level 7 · place 9
+//	[ Open posting ] [ Details ]
 //
 // An empty field leaves its part out; a line with no parts is left out.
 // Each field is put on one line, so a newline in a job's title cannot add a
-// line that looks like one of ours (e.g. a fake "Posting:" link). A text
-// field longer than its max…Length is cut; the whole message is cut at
-// maxMessageLength only if the URLs alone are huge.
-func FormatAlert(alert match.Alert) string {
-	var lines []string
-
-	// 1. Score, company, title: what to look at first.
-	lines = append(lines, joinParts(
-		fmt.Sprintf("%.1f", alert.Overall),
-		toShortLine(alert.Company, maxCompanyLength),
-		toShortLine(alert.Title, maxTitleLength),
-	))
-
-	// 2. Where and how: each part only when known.
+// line that looks like one of ours. A text field longer than its max…Length
+// is cut.
+func buildMessage(alert match.Alert) message {
+	title := toShortLine(alert.Title, maxTitleLength)
+	company := toShortLine(alert.Company, maxCompanyLength)
+	location := toShortLine(alert.Location, maxLocationLength)
 	hidden := ""
 	if alert.Hidden {
 		hidden = hiddenTag
 	}
-	lines = append(lines, joinParts(
-		toShortLine(alert.Location, maxLocationLength),
-		toShortLine(toPlainWords(alert.EmploymentType), maxEmploymentTypeLength),
-		hidden,
-	))
 
-	// 3. Why: the scorer's reason, then the four category scores.
-	lines = append(lines, toShortLine(alert.Summary, maxSummaryLength))
-	scores := alert.Scores
-	lines = append(lines, joinParts(
-		fmt.Sprintf("tech %d", scores.TechFit),
-		fmt.Sprintf("role %d", scores.RoleFit),
-		fmt.Sprintf("seniority %d", scores.SeniorityFit),
-		fmt.Sprintf("location %d", scores.LocationFit),
-	))
-
-	// 4. Links: our page first, then the company's posting.
-	lines = append(lines, toOneLine(alert.JobPageURL))
-	if posting := toOneLine(alert.PostingURL); posting != "" {
-		lines = append(lines, "Posting: "+posting)
+	if !alert.IsTopFit {
+		return message{
+			text: joinLines(
+				fmt.Sprintf("%.1f  %s", alert.Overall, title),
+				joinParts(company, location, hidden),
+				shortReason(alert),
+			),
+			buttons:  addressButtons(alert),
+			isSilent: true,
+		}
 	}
 
-	return cutToLength(strings.Join(dropEmpty(lines), "\n"), maxMessageLength)
+	heading := fmt.Sprintf("%s %.1f", topFitMarker, alert.Overall)
+	employmentType := toShortLine(toPlainWords(alert.EmploymentType), maxEmploymentTypeLength)
+	scores := alert.Scores
+	topFit := message{
+		text: joinLines(
+			heading,
+			title,
+			joinParts(company, location, employmentType, hidden),
+			fullReason(alert),
+			joinParts(
+				fmt.Sprintf("tech %d", scores.TechFit),
+				fmt.Sprintf("role %d", scores.RoleFit),
+				fmt.Sprintf("level %d", scores.SeniorityFit),
+				fmt.Sprintf("place %d", scores.LocationFit),
+			),
+		),
+		buttons: addressButtons(alert),
+	}
+	if title != "" {
+		topFit.entities = []messageEntity{{Type: "bold", Offset: utf16Length(heading + "\n"), Length: utf16Length(title)}}
+	}
+	return topFit
+}
+
+// fullReason is the reason of a top fit: the lines "Fits: …" and "Gap: …",
+// or the summary when the score has neither (it was made before #71).
+func fullReason(alert match.Alert) string {
+	reason := joinLines(
+		labelLine("Fits", toShortLine(alert.Fits, maxReasonLength)),
+		labelLine("Gap", toShortLine(alert.Gap, maxReasonLength)),
+	)
+	if reason == "" {
+		return toShortLine(alert.Summary, maxSummaryLength)
+	}
+	return reason
+}
+
+// shortReason is the one-line reason of every other alert: what is
+// missing. Without a gap it is fullReason: "Fits: …" or the summary.
+func shortReason(alert match.Alert) string {
+	if gap := toShortLine(alert.Gap, maxReasonLength); gap != "" {
+		return labelLine("Gap", gap)
+	}
+	return fullReason(alert)
+}
+
+// addressButtons are the buttons of an alert: the company's posting, and
+// our job page when notify.base_url is set.
+func addressButtons(alert match.Alert) []button {
+	var buttons []button
+	for _, candidate := range []button{
+		{Text: "Open posting", URL: toOneLine(alert.PostingURL)},
+		{Text: "Details", URL: toOneLine(alert.JobPageURL)},
+	} {
+		if candidate.URL != "" {
+			buttons = append(buttons, candidate)
+		}
+	}
+	return buttons
+}
+
+// withAddressesAsText returns the message with a line "Open posting: <URL>"
+// per button instead of the buttons, for when Telegram refuses them. The
+// text is cut at maxMessageLength only if the URLs alone are huge.
+func (m message) withAddressesAsText() message {
+	for _, button := range m.buttons {
+		m.text = joinLines(m.text, labelLine(button.Text, button.URL))
+	}
+	m.text = cutToLength(m.text, maxMessageLength)
+	m.buttons = nil
+	return m
+}
+
+// DescribeAlert shows the message of one alert as text, for `gogetjob
+// notify -job N`: the text Telegram gets, the buttons with their addresses,
+// and what the text cannot show:
+//
+//	[ Open posting ] https://jobs.example.com/4812
+//
+//	(rings, the title is bold)
+func DescribeAlert(alert match.Alert) string {
+	message := buildMessage(alert)
+	description := message.text
+	for _, button := range message.buttons {
+		description += fmt.Sprintf("\n[ %s ] %s", button.Text, button.URL)
+	}
+	if message.isSilent {
+		return description + "\n\n(silent)"
+	}
+	return description + "\n\n(rings, the title is bold)"
+}
+
+// labelLine is "label: text", or "" when text is "".
+func labelLine(label, text string) string {
+	if text == "" {
+		return ""
+	}
+	return label + ": " + text
+}
+
+// joinLines puts each text that is not "" on a line of its own.
+func joinLines(texts ...string) string {
+	return strings.Join(dropEmpty(texts), "\n")
 }
 
 // joinParts joins the non-empty parts with partSeparator:
