@@ -25,7 +25,9 @@ import (
 	"time"
 )
 
-var switchedOffAt = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+// switchedOffAt is 12:00 UTC on a machine whose clock runs one hour ahead:
+// delisted_at must be stored in UTC.
+var switchedOffAt = time.Date(2026, 12, 5, 13, 0, 0, 0, time.FixedZone("UTC+1", 60*60))
 
 // addCompaniesWithJobs stores two active companies:
 //
