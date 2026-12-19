@@ -185,7 +185,7 @@ func queryAsText(t *testing.T, db *sql.DB, query string) []string {
 
 func TestFeedbackQuery_CountsTheNewestAnswerPerAlert(t *testing.T) {
 	db := openTestDB(t)
-	addJobs(t, db, 9)
+	addJobs(t, db, 11)
 	addAlert := func(jobID int64, overall float64, sendError any) {
 		t.Helper()
 		mustExec(t, db, `INSERT INTO scores (job_id, overall, categories, reasoning, model, prompt_version) VALUES (?, ?, '{}', 'r', 'm', 'p')`, jobID, overall)
@@ -198,8 +198,8 @@ func TestFeedbackQuery_CountsTheNewestAnswerPerAlert(t *testing.T) {
 	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictLike})
 	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike})
 	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike, Reason: "wrong level"})
-	// Job 2: alerted twice (a crash), one answer. It counts once.
-	addAlert(2, 8.5, nil)
+	// Job 2: alerted twice, one answer. It counts once, with the newest alert.
+	addAlert(2, 7.1, nil)
 	addAlert(2, 8.5, nil)
 	mustSaveFeedback(t, db, Feedback{JobID: 2, Verdict: VerdictLike})
 	// Job 3: 5.9999999999999991 is how 6.0 can come out of the weights.
@@ -212,20 +212,26 @@ func TestFeedbackQuery_CountsTheNewestAnswerPerAlert(t *testing.T) {
 	mustSaveFeedback(t, db, Feedback{JobID: 5, Verdict: VerdictDislike})
 	// Job 6: no answer yet.
 	addAlert(6, 7.2, nil)
-	// Job 7: the alert never arrived. Job 8: no alert at all. Job 9: nothing.
+	// Job 7: the alert never arrived. Job 8: no alert at all.
 	addAlert(7, 7.3, "telegram: made-up error")
 	mustSaveFeedback(t, db, Feedback{JobID: 7, Verdict: VerdictLike})
 	mustSaveFeedback(t, db, Feedback{JobID: 8, Verdict: VerdictLike})
+	// Jobs 9 to 11: the other three reasons of Telegram.
+	for i, reason := range []string{"wrong work", "wrong place", "other"} {
+		jobID := int64(9 + i)
+		addAlert(jobID, 9.1, nil)
+		mustSaveFeedback(t, db, Feedback{JobID: jobID, Verdict: VerdictDislike, Reason: reason})
+	}
 
 	got := runQueryFile(t, db, "feedback.sql")
 
 	want := [][]string{
 		// alerts|answered|liked|liked_percent
-		{"6|5|2|40"},
+		{"9|8|2|25"},
 		// score_from|alerts|answered|liked|liked_percent
-		{"8.5|2|2|1|50", "7.0|1|0|0|", "6.0|3|3|1|33"},
+		{"9.0|3|3|0|0", "8.5|2|2|1|50", "7.0|1|0|0|", "6.0|3|3|1|33"},
 		// reason|disliked
-		{"no reason given|1", "own words|1", "wrong level|1"},
+		{"no reason given|1", "other|1", "own words|1", "wrong level|1", "wrong place|1", "wrong work|1"},
 		// job_id|reason
 		{"4|too much travel"},
 		// liked|disliked, jobs without an alert

@@ -103,6 +103,9 @@ func TestBinary_ServeWithOnlyOneTelegramVariableDoesNotStart(t *testing.T) {
 	if want := telegram.ChatIDEnv + " is missing"; err == nil || !strings.Contains(string(output), want) {
 		t.Errorf("serve: %v, want an error that says %q; output:\n%s", err, want, output)
 	}
+	if strings.Contains(string(output), "listening") {
+		t.Errorf("serve has started:\n%s", output)
+	}
 }
 
 func getOverHTTP(t *testing.T, url string) (status int, body string) {
