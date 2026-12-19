@@ -26,15 +26,16 @@ const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
 //go:embed score_v1.md
 var scorePrompt string
 
-// scorePromptPrefix starts every prompt_version. "v4" is the version of what
+// scorePromptPrefix starts every prompt_version. "v5" is the version of what
 // every call asks: score_v1.md and scoreSchema. Raise it by hand when you
 // edit one of them.
 //
 //	v1  score_v1.md, summary as the last field
 //	v2  the same text, employment_type as the last field (#64)
 //	v3  deal_breaker in each red flag, rules for it and for seniority_fit 0 to 2 (#63)
-//	v4  fits and gap, two short texts for the alert (#71)
-const scorePromptPrefix = "score-v4-"
+//	v4  not used here: #70 (PR #77) has made calls with it
+//	v5  fits and gap, two short texts for the alert (#71)
+const scorePromptPrefix = "score-v5-"
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -170,7 +171,7 @@ func readScoreProfile(path string) (string, error) {
 }
 
 // promptVersion is the value for scores.prompt_version, e.g.
-// "score-v4-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// "score-v5-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
 // profile's SHA-256. Editing the profile changes it by itself.
 func promptVersion(profile string) string {
 	sum := sha256.Sum256([]byte(profile))
