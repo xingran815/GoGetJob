@@ -360,6 +360,12 @@ func TestRunPoll_FailedSaveStillPrefiltersTheOtherCompanies(t *testing.T) {
 		}
 	})
 
+	t.Run("the error says how to skip the company", func(t *testing.T) {
+		if err == nil || !strings.Contains(err.Error(), "gogetjob company deactivate <id>") {
+			t.Errorf("err = %v, want it to name `gogetjob company deactivate <id>`", err)
+		}
+	})
+
 	t.Run("the failed company has no jobs", func(t *testing.T) {
 		var jobCount int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE company_id = ?`, brokenCo).Scan(&jobCount); err != nil {

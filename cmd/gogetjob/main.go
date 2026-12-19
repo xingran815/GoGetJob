@@ -8,7 +8,8 @@
 //	                   calls (debugging)
 //	gogetjob notify    notify -job N: print the alert one job would get;
 //	                   sends nothing (debugging)
-//	gogetjob company   add / list companies (until the web UI does it)
+//	gogetjob company   add / list companies, switch one off or on
+//	                   (until the web UI does it)
 //	gogetjob serve     web UI on serve.addr (systemd, always on, Tailscale
 //	                   only); reads the database, never migrates it
 package main

@@ -64,7 +64,9 @@ go run ./cmd/gogetjob notify -job N         # debug: print the alert job N would
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
                                                         # jsonld slug: the https list URL, a sitemap or a careers page
-go run ./cmd/gogetjob company list
+go run ./cmd/gogetjob company list       # with the ids and each board's last error
+go run ./cmd/gogetjob company deactivate <id>   # the poll skips the board; its listed jobs are delisted at once
+go run ./cmd/gogetjob company activate <id>     # the poll reads the board again; the next good fetch lists its jobs again
 go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>; Ctrl-C stops it
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
@@ -103,6 +105,8 @@ git config core.hooksPath .githooks
 - Delisting rule: a job missing from a **successful** fetch gets `delisted_at`.
   A failed fetch never delists anything. So `Source.Fetch` must return
   `(nil, err)` on any failure and `(empty, nil)` for an empty board.
+  Second case: `company deactivate` delists all listed jobs of the company
+  it switches off.
 - Request limits (#29, #30, #32, #35): one worker pool per ATS, detail
   requests one at a time, a 429 stops only its host for the run. The
   numbers: `docs/design.md`, "Request limits". Every `Source` calls
