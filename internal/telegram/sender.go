@@ -131,7 +131,8 @@ func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
 // never costs an alert. A refused request delivered nothing, so there is no
 // double alert.
 //
-// Only a rejected text is this alert's error; every other failure wraps
+// A rejected text is this alert's error; a 400 that may be the text or the
+// chat wraps match.ErrNotifyUnclear; every other failure wraps
 // match.ErrNotifySystemic (see sortAnswer), so an outage never uses up the
 // tries of the best jobs. When ctx ends during the request, the error wraps
 // it too: the stage checks ctx.Err() itself.
@@ -214,40 +215,52 @@ func withoutURL(err error) error {
 }
 
 // textRejections are the parts of a 400's description that say the text
-// itself is wrong: "Bad Request: message is too long". Only these are one
-// alert's fault. Every other 400 is about the chat ("chat not found",
-// "group chat was upgraded to a supergroup chat", "not enough rights ..."):
-// it would hit every alert, so it must not use up the jobs' tries.
+// itself is wrong: "Bad Request: message is too long". Only these are
+// surely one alert's fault. chatProblems surely blame the chat; any other
+// 400 is unclear (badRequestError).
 var textRejections = []string{
 	"message is too long",
 	"message text is empty",
 	"text must be non-empty",
 }
 
+// chatProblems are the 400 descriptions that blame the chat, not the alert:
+// every alert would get them, so they are systemic. Another 400 is unclear
+// (badRequestError).
+var chatProblems = []string{
+	"chat not found",
+	"group chat was upgraded to a supergroup chat",
+	"not enough rights",
+}
+
 // badRequestError is a 400 that blames neither the text (textRejections)
-// nor the chat ID ("chat not found"). With buttons in the request it may be
+// nor the chat (chatProblems). With buttons in the request it may be
 // about them ("inline keyboard button URL '…' is invalid"): Send then tries
 // once more without. It does not look for such words: a new wording must
-// not cost an alert.
+// not cost an alert. Refused without buttons too, it is unclear whether the
+// alert's text or the chat is at fault (match.ErrNotifyUnclear).
 type badRequestError struct {
 	description string // Telegram's, e.g. "Bad Request: BUTTON_URL_INVALID"
 }
 
 // Error says what to check when the buttons were not the reason.
 func (e *badRequestError) Error() string {
-	return fmt.Sprintf("bad request (400: %s), check %s, or this job's text if every poll stops at this job", e.description, ChatIDEnv)
+	return fmt.Sprintf("bad request (400: %s): this job's text, or the chat if the next job gets it too (check %s)", e.description, ChatIDEnv)
 }
 
 // sortAnswer reads Telegram's answer: the sent message's id when it
-// worked, else it puts the failure on one of two piles (the rule of the
+// worked, else it puts the failure on one of three piles (the rule of the
 // notify stage's Sender, #41):
 //
 //	400 with a textRejections description → this alert only: Telegram
 //	                                        rejected its text
+//	any other 400 but chatProblems       → unclear (badRequestError, wraps
+//	                                        match.ErrNotifyUnclear): this alert's
+//	                                        text or the chat; the stage lets the
+//	                                        next send decide
 //	anything else                         → systemic (wraps match.ErrNotifySystemic):
-//	                                        any other 400 (badRequestError),
-//	                                        401, 403, 404, 429, 5xx, an answer
-//	                                        that is not JSON
+//	                                        chatProblems, 401, 403, 404, 429,
+//	                                        5xx, an answer that is not JSON
 func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
@@ -262,12 +275,12 @@ func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	switch status := resp.StatusCode; {
 	case status == http.StatusOK && decodeErr == nil && answer.OK:
 		return messageIDOf(answer.Result), nil
-	case status == http.StatusBadRequest && strings.Contains(answer.Description, "chat not found"):
-		return 0, fmt.Errorf("chat not found (400), check %s: %w", ChatIDEnv, match.ErrNotifySystemic)
+	case status == http.StatusBadRequest && containsAny(answer.Description, chatProblems):
+		return 0, fmt.Errorf("the chat refused the message (400: %s), check %s: %w", answer.Description, ChatIDEnv, match.ErrNotifySystemic)
 	case status == http.StatusBadRequest && isTextRejected(answer.Description):
 		return 0, fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
 	case status == http.StatusBadRequest:
-		return 0, fmt.Errorf("%w: %w", &badRequestError{description: answer.Description}, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("%w: %w", &badRequestError{description: answer.Description}, match.ErrNotifyUnclear)
 	case status == http.StatusTooManyRequests:
 		return 0, fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
 	case status == http.StatusUnauthorized:
@@ -297,8 +310,13 @@ func messageIDOf(result json.RawMessage) int64 {
 // isTextRejected reports whether a 400's description is one of
 // textRejections.
 func isTextRejected(description string) bool {
-	for _, rejection := range textRejections {
-		if strings.Contains(description, rejection) {
+	return containsAny(description, textRejections)
+}
+
+// containsAny reports whether description contains one of phrases.
+func containsAny(description string, phrases []string) bool {
+	for _, phrase := range phrases {
+		if strings.Contains(description, phrase) {
 			return true
 		}
 	}

@@ -32,6 +32,11 @@ const (
 // change no row. A Sender wraps it: fmt.Errorf("%w: ...", match.ErrNotifySystemic).
 var ErrNotifySystemic = errors.New("send failure that every job would hit, stop the run")
 
+// ErrNotifyUnclear means the send was refused, and the refusal does not say
+// whether this alert or the chat is at fault (Telegram: an unknown 400).
+// The next send decides (sendAlerts). A Sender wraps it like ErrNotifySystemic.
+var ErrNotifyUnclear = errors.New("send refused, unclear whether by this alert or the chat")
+
 // Sender delivers one alert. The Telegram client is the real one (#43);
 // the tests use a fake (notify_fake_test.go). The rules for its error:
 //
@@ -40,6 +45,8 @@ var ErrNotifySystemic = errors.New("send failure that every job would hit, stop 
 //	                           5xx, 429, bad token, bot blocked, chat not found.
 //	caused by this alert     → any other error: attempts + 1, its text saved in
 //	                           applications.error. E.g. "message too long".
+//	unclear                  → wraps ErrNotifyUnclear: the next send decides
+//	                           which of the two lines above it is.
 //
 // So an outage never makes the best jobs stuck (3 failed sends, no reset).
 // Send returns within a bounded time (its HTTP client has a timeout), and
@@ -267,10 +274,23 @@ type sendRecord struct {
 // sendAlerts hands each job's alert to sender, one at a time, in the order
 // given, and saves what each send did. The first line that fits wins:
 //
-//	the send worked              → 'notified' (saveNotified)
+//	the send worked              → 'notified' (saveSentAlert)
 //	the run was cancelled        → row unchanged, the run stops
 //	a systemic error             → row unchanged, the run stops
+//	an unclear refusal           → see below
 //	any other error              → stays 'scored', attempts + 1, error saved
+//
+// An unclear refusal (ErrNotifyUnclear) is the job's fault when the chat is
+// shown to work: a send of this run reached it (worked, or failed for its
+// own reason), before or right after the refusal.
+//
+//	a send before it reached the chat    → attempts + 1, the run goes on
+//	else the next send reached the chat  → attempts + 1, the run goes on
+//	else (next refused too, systemic,    → the chat is the likely reason: the
+//	cancelled, or there is no next send)   refused row unchanged, the run stops
+//
+// So one job whose text Telegram refuses holds back no other job, and a
+// broken chat still makes no job stuck.
 //
 // In every line the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
@@ -281,10 +301,13 @@ type sendRecord struct {
 // error); the counts are returned in every case.
 func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender, changedAt string) (notifyCounts, error) {
 	var counts notifyCounts
+	var refused *refusedSend // the send before this one, refused for an unclear reason; this send decides it
+	chatWorks := false       // a send of this run reached the chat
 	for _, job := range jobs {
 		alert := job.Alert
 		if err := ctx.Err(); err != nil {
-			return counts, fmt.Errorf("notify: stopped: %w", err)
+			stopErr := fmt.Errorf("notify: stopped: %w", err)
+			return counts, errors.Join(stopErr, refused.saveAsNotItsFault(ctx, db, changedAt))
 		}
 
 		start := time.Now() // only for the duration: stored times come from the run's clock
@@ -293,48 +316,118 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		if facts.ButtonsRefused != "" {
 			log.Printf("match: notify buttons refused job=%d, tried again with the addresses as text: %s", alert.JobID, facts.ButtonsRefused)
 		}
+		isCancelled := ctx.Err() != nil && sendErr != nil
+		isUnclear := !isCancelled && errors.Is(sendErr, ErrNotifyUnclear)
+		reachedChat := sendErr == nil || (!isCancelled && !isUnclear && !errors.Is(sendErr, ErrNotifySystemic))
+
+		// 1. Decide the refused send before. Its error is joined to this
+		// send's below, so a failed save never skips saving this send.
+		var refusedErr error
+		switch {
+		case refused != nil && reachedChat:
+			refusedErr = refused.saveAsItsFault(ctx, db, &counts, changedAt)
+		case refused != nil && isUnclear:
+			// Two refusals in a row and no send that reached the chat: the chat.
+			record.isSystemic = true
+			stopErr := fmt.Errorf("notify: stopped: jobs %d and %d refused in a row, check the chat: %w", refused.job.Alert.JobID, alert.JobID, sendErr)
+			return counts, errors.Join(stopErr, refused.saveAsNotItsFault(ctx, db, changedAt), saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
+		case refused != nil:
+			refusedErr = refused.saveAsNotItsFault(ctx, db, changedAt) // this send stops the run below
+		}
+		refused = nil
+		chatWorks = chatWorks || reachedChat
+
+		// 2. This send.
+		var err error
 		switch {
 		case sendErr == nil:
-			// The alert is out: save it even when the run is being
-			// cancelled, or the next run sends it again.
-			saved, err := saveNotified(context.WithoutCancel(ctx), db, alert.JobID, changedAt)
-			if err != nil {
-				// Join: the alert is out, so record it anyway; the next run
-				// sends it again, and the record shows the double send.
-				return counts, errors.Join(err, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
-			}
-			if !saved {
-				log.Printf("match: notify sent job=%d, but its state changed since the load: not saved as notified", alert.JobID)
-			}
-			counts.sent++
-			if err := saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt); err != nil {
-				return counts, err
-			}
-		case ctx.Err() != nil:
+			err = saveSentAlert(ctx, db, job, record, &counts, changedAt)
+		case isCancelled:
 			// The run was cancelled during the send (cron kill, Ctrl-C), so the
 			// send failed: not this job's fault, no attempt is counted. The
 			// request went out: WithoutCancel records it even now.
 			record.isSystemic = true
 			stopErr := fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, ctx.Err())
-			return counts, errors.Join(stopErr, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
+			err = errors.Join(stopErr, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
 		case errors.Is(sendErr, ErrNotifySystemic):
 			// Every job would fail the same way: nothing is this job's fault.
 			// Join: a failed record must not hide why the run stops.
 			record.isSystemic = true
 			stopErr := fmt.Errorf("notify: stopped at job %d: %w", alert.JobID, sendErr)
-			return counts, errors.Join(stopErr, saveAlertSend(ctx, db, job, record, changedAt))
+			err = errors.Join(stopErr, saveAlertSend(ctx, db, job, record, changedAt))
+		case isUnclear && !chatWorks:
+			refused = &refusedSend{job: job, record: record} // the next send decides
 		default:
-			if err := saveSendFailure(ctx, db, alert.JobID, sendErr, changedAt); err != nil {
-				return counts, errors.Join(err, saveAlertSend(ctx, db, job, record, changedAt))
-			}
-			counts.failed++
-			log.Printf("match: notify failed job=%d attempt=%d of %d: %v", alert.JobID, job.Attempts+1, maxNotifyAttempts, sendErr)
-			if err := saveAlertSend(ctx, db, job, record, changedAt); err != nil {
-				return counts, err
-			}
+			// Its own failure, or an unclear refusal after a send that
+			// reached the chat.
+			err = saveJobSendFailure(ctx, db, job, record, &counts, changedAt)
+		}
+		if err := errors.Join(refusedErr, err); err != nil {
+			return counts, err
 		}
 	}
+
+	// 3. The last job was refused and no send reached the chat: unclear.
+	if refused != nil {
+		stopErr := fmt.Errorf("notify: stopped at job %d, refused and no send reached the chat: %w", refused.job.Alert.JobID, refused.record.err)
+		return counts, errors.Join(stopErr, refused.saveAsNotItsFault(ctx, db, changedAt))
+	}
 	return counts, nil
+}
+
+// saveSentAlert saves a send that worked: 'notified' (saveNotified), then
+// the alert_sends row. The alert is out, so both are saved even when the
+// run is being cancelled; else the next run sends it again.
+func saveSentAlert(ctx context.Context, db *sql.DB, job scoredJob, record sendRecord, counts *notifyCounts, changedAt string) error {
+	saved, err := saveNotified(context.WithoutCancel(ctx), db, job.Alert.JobID, changedAt)
+	if err != nil {
+		// Join: the alert is out, so record it anyway; the next run
+		// sends it again, and the record shows the double send.
+		return errors.Join(err, saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt))
+	}
+	if !saved {
+		log.Printf("match: notify sent job=%d, but its state changed since the load: not saved as notified", job.Alert.JobID)
+	}
+	counts.sent++
+	return saveAlertSend(context.WithoutCancel(ctx), db, job, record, changedAt)
+}
+
+// refusedSend is a send refused for an unclear reason (ErrNotifyUnclear)
+// whose outcome waits for the next send. Nothing of it is saved yet.
+type refusedSend struct {
+	job    scoredJob
+	record sendRecord
+}
+
+// saveAsItsFault saves the refusal as the job's own failure: the next send
+// reached the chat, so the job's text is the likely reason. The refused
+// request went out, so it is saved even when the run is being cancelled.
+func (r *refusedSend) saveAsItsFault(ctx context.Context, db *sql.DB, counts *notifyCounts, changedAt string) error {
+	return saveJobSendFailure(context.WithoutCancel(ctx), db, r.job, r.record, counts, changedAt)
+}
+
+// saveAsNotItsFault saves only the send's alert_sends row, with
+// is_systemic = 1: the chat is the likely reason, so the job's row stays as
+// it is. A nil r saves nothing.
+func (r *refusedSend) saveAsNotItsFault(ctx context.Context, db *sql.DB, changedAt string) error {
+	if r == nil {
+		return nil
+	}
+	r.record.isSystemic = true
+	return saveAlertSend(context.WithoutCancel(ctx), db, r.job, r.record, changedAt)
+}
+
+// saveJobSendFailure saves a send that failed for this job's own reason:
+// attempts + 1 and the error (saveSendFailure), one log line, the
+// alert_sends row.
+func saveJobSendFailure(ctx context.Context, db *sql.DB, job scoredJob, record sendRecord, counts *notifyCounts, changedAt string) error {
+	jobID := job.Alert.JobID
+	if err := saveSendFailure(ctx, db, jobID, record.err, changedAt); err != nil {
+		return errors.Join(err, saveAlertSend(ctx, db, job, record, changedAt))
+	}
+	counts.failed++
+	log.Printf("match: notify failed job=%d attempt=%d of %d: %v", jobID, job.Attempts+1, maxNotifyAttempts, record.err)
+	return saveAlertSend(ctx, db, job, record, changedAt)
 }
 
 // saveNotified moves a job whose alert went out to 'notified': attempts,

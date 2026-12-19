@@ -217,15 +217,21 @@ the token.
   poll and counts no try; the next poll tries again. The token is never in
   a log line.
   - bad token (401) or malformed token (404): check `TELEGRAM_BOT_TOKEN`
-  - "chat not found", or any other 400 about the chat (e.g. the group became
-    a supergroup): check `TELEGRAM_CHAT_ID`. But if every poll stops at the
-    same job with a 400, that job's text is the cause, not the chat: the
-    job ID is in the log line.
+  - "chat not found", "not enough rights", or the group became a
+    supergroup (400): check `TELEGRAM_CHAT_ID`
+  - another 400 while no send of the run reached the chat ("refused in a
+    row, check the chat", or "refused and no send reached the chat"):
+    most likely the chat; no job is blamed
   - bot blocked (403): unblock the bot in Telegram
   - rate limit (429): nothing to do; the error says how long to wait, when Telegram says
   - network or Telegram down (timeout, 5xx): nothing to do
 - Telegram rejects one alert's text (400 "message is too long" or an empty
   text): only that job fails; the next polls try it again, 3 tries in all.
+- Telegram refuses one alert with another 400, also without buttons, and
+  a send of the same run reached the chat (before it, or right after it):
+  that job's text is the likely cause, so it counts as a failed try for
+  that job (3 in all) and the run goes on. If it is the only job of the
+  run, the run stops and the job is tried again next poll.
 - Telegram refuses a button (any other 400, e.g. because the host name in
   `notify.base_url` has no dot): the alert goes out once more, with the
   addresses as text. The log line `match: notify buttons refused` and

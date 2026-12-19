@@ -11,10 +11,14 @@ package telegram
 //     text. Only the second answer decides how the send ended.
 //   - For this alert only: a 400 that says the text is wrong ("message is
 //     too long", an empty text).
+//   - Unclear (wraps match.ErrNotifyUnclear: the stage lets the next send
+//     decide): any other 400, refused without buttons too. It may be this
+//     alert's text or a chat problem nobody has seen yet.
 //   - Systemic (wraps match.ErrNotifySystemic: the stage stops, no try is
 //     counted): every other failure. 429 (the error says retry_after), 401,
-//     403, 404, any other 400 (e.g. "chat not found"), a 5xx, an answer that
-//     is not JSON, a timeout, no connection, a bad character in the token.
+//     403, 404, a 400 that blames the chat ("chat not found", "not enough
+//     rights", a group upgraded to a supergroup), a 5xx, an answer that is
+//     not JSON, a timeout, no connection, a bad character in the token.
 //   - The token is never in an error string or a log line; neither the
 //     token nor the chat ID is in the facts Send returns.
 //   - Send returns its facts also with an error (#59): text, sound and
@@ -262,10 +266,12 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 		second       http.HandlerFunc
 		wantStatus   int
 		wantSystemic bool
+		wantUnclear  bool
 	}{
-		{"the chat is the problem", answerError(http.StatusBadRequest, "Bad Request: not enough rights"), http.StatusBadRequest, true},
-		{"the text is too long with the addresses", answerError(http.StatusBadRequest, "Bad Request: message is too long"), http.StatusBadRequest, false},
-		{"Telegram is down", answerError(http.StatusInternalServerError, "Internal Server Error"), http.StatusInternalServerError, true},
+		{"the chat is the problem", answerError(http.StatusBadRequest, "Bad Request: not enough rights"), http.StatusBadRequest, true, false},
+		{"another unknown 400", answerError(http.StatusBadRequest, "Bad Request: some new reason"), http.StatusBadRequest, false, true},
+		{"the text is too long with the addresses", answerError(http.StatusBadRequest, "Bad Request: message is too long"), http.StatusBadRequest, false, false},
+		{"Telegram is down", answerError(http.StatusInternalServerError, "Internal Server Error"), http.StatusInternalServerError, true, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -273,8 +279,8 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 
 			facts, err := sender.Send(context.Background(), topFitAlert())
 
-			if err == nil || errors.Is(err, match.ErrNotifySystemic) != test.wantSystemic {
-				t.Errorf("err = %v, want one with systemic = %v", err, test.wantSystemic)
+			if err == nil || errors.Is(err, match.ErrNotifySystemic) != test.wantSystemic || errors.Is(err, match.ErrNotifyUnclear) != test.wantUnclear {
+				t.Errorf("err = %v, want one with systemic = %v, unclear = %v", err, test.wantSystemic, test.wantUnclear)
 			}
 			if n := len(fake.sent()); n != 2 {
 				t.Errorf("requests = %d, want 2: no third one", n)
@@ -287,12 +293,12 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 }
 
 func TestSend_SameRefusalWithoutButtonsDoesNotBlameTheButtons(t *testing.T) {
-	sender, fake := newFakeTelegram(t, answerError(http.StatusBadRequest, "Bad Request: group chat was upgraded to a supergroup chat"))
+	sender, fake := newFakeTelegram(t, answerError(http.StatusBadRequest, "Bad Request: some new reason"))
 
 	facts, err := sender.Send(context.Background(), topFitAlert())
 
-	if !errors.Is(err, match.ErrNotifySystemic) || len(fake.sent()) != 2 {
-		t.Errorf("err = %v after %d requests, want a systemic error after 2", err, len(fake.sent()))
+	if !errors.Is(err, match.ErrNotifyUnclear) || errors.Is(err, match.ErrNotifySystemic) || len(fake.sent()) != 2 {
+		t.Errorf("err = %v after %d requests, want an unclear (not systemic) error after 2", err, len(fake.sent()))
 	}
 	if facts.ButtonsRefused != "" {
 		t.Errorf("ButtonsRefused = %q, want it empty: Telegram said the same without buttons", facts.ButtonsRefused)
@@ -336,6 +342,7 @@ var failures = []struct {
 	name         string
 	handler      http.HandlerFunc
 	wantSystemic bool
+	wantUnclear  bool   // wraps match.ErrNotifyUnclear: the next send decides
 	wantInError  string // a part of the error text the owner needs
 }{
 	// --- this alert only: Telegram rejected its text ---
@@ -396,10 +403,10 @@ var failures = []struct {
 		wantInError:  "not enough rights",
 	},
 	{
-		name:         "unknown 400 also points at the job's text",
-		handler:      answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: some new reason"}`),
-		wantSystemic: true,
-		wantInError:  "this job's text",
+		name:        "unknown 400 is unclear and points at the job's text",
+		handler:     answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: some new reason"}`),
+		wantUnclear: true,
+		wantInError: "this job's text",
 	},
 	{
 		name:         "403 bot blocked by the owner is systemic",
@@ -446,6 +453,9 @@ func TestSend_Failures(t *testing.T) {
 			}
 			if got := errors.Is(err, match.ErrNotifySystemic); got != test.wantSystemic {
 				t.Errorf("systemic = %v, want %v: %v", got, test.wantSystemic, err)
+			}
+			if got := errors.Is(err, match.ErrNotifyUnclear); got != test.wantUnclear {
+				t.Errorf("unclear = %v, want %v: %v", got, test.wantUnclear, err)
 			}
 			if !strings.Contains(err.Error(), test.wantInError) {
 				t.Errorf("error %q does not say %q", err, test.wantInError)

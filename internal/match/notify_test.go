@@ -19,6 +19,12 @@ package match
 //     saved; the run goes on; tried again next run. attempts >= 3 → no
 //     send, counted as stuck.
 //   - Systemic send error → no send after it; that job's row is unchanged.
+//   - Unclear refusal (an unknown 400: the job's text or the chat) → the
+//     job's fault when a send of the run reached the chat (worked, or
+//     failed for its own reason), before it or right after it: attempts + 1,
+//     the run goes on. Else (next refused too, systemic, cancelled, or no
+//     next send) the chat is the likely reason: rows unchanged, alert_sends
+//     is_systemic 1, the run stops.
 //   - A cancelled run (not in #41's list) → no send after the cancel, no
 //     job gets attempts + 1. The sender returns the cancel as an error for
 //     its job (#43), so the stage must see that the run itself stopped. A
@@ -441,6 +447,199 @@ func TestNotify_SystemicErrorStopsTheRun(t *testing.T) {
 			wantScoreState(t, fmt.Sprintf("job %d", id), getScoreStateRow(t, db, id), notifiedRow(notifyLaterRun))
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Unclear refusal: the next send decides who is at fault
+// ---------------------------------------------------------------------------
+
+// wantRefusedRow checks a job whose one send got the unclear refusal and
+// was blamed: still 'scored', attempts 1, the refusal saved as its error.
+func wantRefusedRow(t *testing.T, db *sql.DB, what string, id int64, before scoreStateRow) {
+	t.Helper()
+	got := getScoreStateRow(t, db, id)
+	if !got.Error.Valid || !strings.Contains(got.Error.String, "some new reason") {
+		t.Errorf("%s: error = %v, want the refusal's text", what, got.Error)
+	}
+	got.Error = sql.NullString{} // checked above; compare the rest
+	want := before
+	want.Attempts = 1
+	wantScoreState(t, what, got, want)
+}
+
+// wantSendIsSystemic checks the is_systemic flag of a job's only alert_sends row.
+func wantSendIsSystemic(t *testing.T, db *sql.DB, what string, id int64, wantSystemic bool) {
+	t.Helper()
+	sends := getAlertSends(t, db, id)
+	if len(sends) != 1 || sends[0].IsSystemic != wantSystemic {
+		t.Errorf("%s: alert_sends %+v, want one row with is_systemic %v", what, sends, wantSystemic)
+	}
+}
+
+// Job 1 (7.0) is refused; job 2 (8.0) is sent after it and works. So the
+// chat is fine and job 1's text is the likely reason: job 1 is blamed and
+// the better jobs still go out.
+func TestNotify_UnclearRefusalThenAWorkingSendBlamesTheRefusedJob(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	refused := addScoredJob(t, db, company, 1, notifyJob{overall: 7})
+	better := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
+	best := addScoredJob(t, db, company, 3, notifyJob{overall: 9})
+	sender := newFakeSender()
+	sender.failUnclear(refused)
+	before := getScoreStateRow(t, db, refused)
+	logOutput := captureLog(t)
+
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+	wantSendsInOrder(t, sender, refused, better, best)
+	wantRefusedRow(t, db, "job 1", refused, before)
+	wantSendIsSystemic(t, db, "job 1", refused, false)
+	wantNotifySummary(t, logOutput, notifySummary{sent: 2, failed: 1})
+	for _, id := range []int64{better, best} {
+		wantScoreState(t, fmt.Sprintf("job %d", id), getScoreStateRow(t, db, id), notifiedRow(notifyNow))
+	}
+}
+
+// Job 2's own failure ("message too long") says the chat works too, so
+// job 1 is blamed as well.
+func TestNotify_UnclearRefusalThenAJobErrorBlamesBoth(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	refused := addScoredJob(t, db, company, 1, notifyJob{overall: 7})
+	tooLong := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
+	best := addScoredJob(t, db, company, 3, notifyJob{overall: 9})
+	sender := newFakeSender()
+	sender.failUnclear(refused)
+	sender.failWith(tooLong, errors.New("message too long (made up)"))
+	before := getScoreStateRow(t, db, refused)
+	captureLog(t)
+
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+	wantSendsInOrder(t, sender, refused, tooLong, best)
+	wantRefusedRow(t, db, "job 1", refused, before)
+	if got := getScoreStateRow(t, db, tooLong); got.Attempts != 1 {
+		t.Errorf("job 2: attempts = %d, want 1", got.Attempts)
+	}
+	wantSendIsSystemic(t, db, "job 2", tooLong, false)
+	wantScoreState(t, "job 3", getScoreStateRow(t, db, best), notifiedRow(notifyNow))
+}
+
+// Job 1 is refused, then job 2 is refused too, or hits a systemic error:
+// the chat is the likely reason. The run stops, no job is blamed, and the
+// next run tries the same jobs again.
+func TestNotify_UnclearRefusalThenAChatProblemStopsTheRunAndBlamesNoJob(t *testing.T) {
+	tests := []struct {
+		name      string
+		breakJob2 func(sender *fakeSender, id int64)
+	}{
+		{"job 2 refused too", (*fakeSender).failUnclear},
+		{"job 2 hits a systemic error", (*fakeSender).failSystemic},
+		{"the run is cancelled during job 2's send", nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db := newTestDB(t)
+			company := addScoreCompany(t, db)
+			ids := []int64{
+				addScoredJob(t, db, company, 1, notifyJob{overall: 7}),
+				addScoredJob(t, db, company, 2, notifyJob{overall: 8}),
+				addScoredJob(t, db, company, 3, notifyJob{overall: 9}),
+			}
+			sender := newFakeSender()
+			sender.failUnclear(ids[0])
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if test.breakJob2 != nil {
+				test.breakJob2(sender, ids[1])
+			} else {
+				sender.duringSend = func(_ context.Context, alert testAlert) {
+					if alert.JobID == ids[1] {
+						cancel()
+					}
+				}
+			}
+			before := getScoreStateRows(t, db, ids)
+			captureLog(t)
+
+			err := callNotifyStage(ctx, db, sender, defaultNotifyConfig(), notifyNow)
+
+			if err == nil {
+				t.Error("notify stage returned nil, want an error: the poll must show that it stopped")
+			}
+			wantSendsInOrder(t, sender, ids[0], ids[1])
+			for i, id := range ids {
+				wantScoreState(t, fmt.Sprintf("job %d", id), getScoreStateRow(t, db, id), before[i])
+			}
+			wantSendIsSystemic(t, db, "job 1", ids[0], true)
+			wantSendIsSystemic(t, db, "job 2", ids[1], true)
+		})
+	}
+}
+
+// The best job is sent last. Job 1 went out before it, so the chat works
+// and job 2's text is the likely reason: it is blamed, the run ends
+// without an error. (Else a refused best job would stop every run.)
+func TestNotify_UnclearRefusalAfterAWorkingSendBlamesTheRefusedJob(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	works := addScoredJob(t, db, company, 1, notifyJob{overall: 7})
+	refused := addScoredJob(t, db, company, 2, notifyJob{overall: 9})
+	sender := newFakeSender()
+	sender.failUnclear(refused)
+	before := getScoreStateRow(t, db, refused)
+	captureLog(t)
+
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+	wantSendsInOrder(t, sender, works, refused)
+	wantScoreState(t, "job 1", getScoreStateRow(t, db, works), notifiedRow(notifyNow))
+	wantRefusedRow(t, db, "job 2", refused, before)
+	wantSendIsSystemic(t, db, "job 2", refused, false)
+}
+
+// Two refused jobs next to each other, after a send that worked: both are
+// blamed, and the better job after them still goes out.
+func TestNotify_TwoUnclearRefusalsAfterAWorkingSendBlameBoth(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	works := addScoredJob(t, db, company, 1, notifyJob{overall: 7})
+	refusedA := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
+	refusedB := addScoredJob(t, db, company, 3, notifyJob{overall: 8.5})
+	best := addScoredJob(t, db, company, 4, notifyJob{overall: 9})
+	sender := newFakeSender()
+	sender.failUnclear(refusedA)
+	sender.failUnclear(refusedB)
+	before := getScoreStateRows(t, db, []int64{refusedA, refusedB})
+	captureLog(t)
+
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+	wantSendsInOrder(t, sender, works, refusedA, refusedB, best)
+	wantRefusedRow(t, db, "job 2", refusedA, before[0])
+	wantRefusedRow(t, db, "job 3", refusedB, before[1])
+	wantScoreState(t, "job 4", getScoreStateRow(t, db, best), notifiedRow(notifyNow))
+}
+
+// The only job of the run is refused: no send shows whether the chat
+// works. The run stops as for a systemic error; the row is unchanged.
+func TestNotify_UnclearRefusalOfTheOnlyJobStopsTheRun(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	refused := addScoredJob(t, db, company, 1, notifyJob{overall: 9})
+	sender := newFakeSender()
+	sender.failUnclear(refused)
+	before := getScoreStateRow(t, db, refused)
+	captureLog(t)
+
+	err := callNotifyStage(context.Background(), db, sender, defaultNotifyConfig(), notifyNow)
+
+	if err == nil {
+		t.Error("notify stage returned nil, want an error that names the job")
+	}
+	wantScoreState(t, "job 1", getScoreStateRow(t, db, refused), before)
+	wantSendIsSystemic(t, db, "job 1", refused, true)
 }
 
 // A cancelled run (cron kill, Ctrl-C) says nothing about the jobs. The
