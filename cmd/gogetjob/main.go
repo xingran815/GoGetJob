@@ -10,8 +10,9 @@
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
 //	                   (until the web UI does it)
-//	gogetjob serve     web UI on serve.addr (systemd, always on, Tailscale
-//	                   only); reads the database, never migrates it
+//	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
+//	                   the Telegram alerts (systemd, always on, Tailscale
+//	                   only); never migrates the database
 package main
 
 import (

@@ -1,7 +1,8 @@
 package main
 
-// Smoke test of the binary for issue #42: `gogetjob serve` listens on
-// serve.addr, answers with a job page, and exits 0 on Ctrl-C and SIGTERM.
+// Smoke tests of the binary for issues #42 and #73: `gogetjob serve` listens
+// on serve.addr, answers with a job page, and exits 0 on Ctrl-C and SIGTERM,
+// also while Telegram cannot be reached.
 
 import (
 	"bufio"
@@ -11,11 +12,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"gogetjob/internal/store"
+	"gogetjob/internal/telegram"
 )
 
 func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
@@ -34,12 +37,23 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, signal := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
-		t.Run(signal.String(), func(t *testing.T) {
+	telegramVariables := []string{telegram.TokenEnv + "=" + testBotToken, telegram.ChatIDEnv + "=" + testChatID}
+	tests := []struct {
+		name    string
+		signal  os.Signal
+		env     []string // on top of the binary's environment
+		wantLog string   // the page must work after this line too
+	}{
+		{"no Telegram variables, Ctrl-C", os.Interrupt, nil, "no Telegram taps"},
+		// Every request of the binary ends at the proxy, which refuses it.
+		{"Telegram cannot be reached, SIGTERM", syscall.SIGTERM, telegramVariables, "trying again in 1s"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), smokeRunTimeout)
 			defer cancel()
 			serve := exec.CommandContext(ctx, gogetjob.path, "-db", dbPath, "-config", configPath, "serve")
-			serve.Dir, serve.Env = gogetjob.workDir, gogetjob.env
+			serve.Dir, serve.Env = gogetjob.workDir, append(slices.Clone(gogetjob.env), test.env...)
 			logPipe, err := serve.StderrPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -53,20 +67,44 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 				t.Fatalf("serve ended before it listened: %v; log: %q", err, firstLine)
 			}
 			_, baseURL, _ := strings.Cut(strings.TrimSpace(firstLine), "listening on ")
+			for line := ""; !strings.Contains(line, test.wantLog); {
+				if line, err = serveLog.ReadString('\n'); err != nil {
+					t.Fatalf("serve ended without the log line %q", test.wantLog)
+				}
+				if strings.Contains(line, "TEST-token") {
+					t.Errorf("the token is in the log: %s", line)
+				}
+			}
 
 			status, page := getOverHTTP(t, fmt.Sprintf("%s/jobs/%d", baseURL, jobID))
 			if status != http.StatusOK || !strings.Contains(page, "HPC Engineer") {
 				t.Errorf("status = %d, want 200 and the job's title; page:\n%s", status, page)
 			}
 
-			if err := serve.Process.Signal(signal); err != nil {
+			if err := serve.Process.Signal(test.signal); err != nil {
 				t.Fatal(err)
 			}
 			logRest, _ := io.ReadAll(serveLog) // before Wait, which closes the pipe
 			if err := serve.Wait(); err != nil {
-				t.Errorf("serve after %v: %v, want exit 0; log:\n%s", signal, err, logRest)
+				t.Errorf("serve after %v: %v, want exit 0; log:\n%s", test.signal, err, logRest)
 			}
 		})
+	}
+}
+
+// As poll: a half-done setup must not look like a tap receiver that works.
+func TestBinary_ServeWithOnlyOneTelegramVariableDoesNotStart(t *testing.T) {
+	workDir := t.TempDir()
+	gogetjob := buildGogetjob(t, workDir, startCountingProxy(t).url)
+	gogetjob.env = append(slices.Clone(gogetjob.env), telegram.TokenEnv+"="+testBotToken)
+
+	output, err := gogetjob.run(t, "-db", workDir+"/test.db", "-config", workDir+"/no-config.yaml", "serve")
+
+	if want := telegram.ChatIDEnv + " is missing"; err == nil || !strings.Contains(string(output), want) {
+		t.Errorf("serve: %v, want an error that says %q; output:\n%s", err, want, output)
+	}
+	if strings.Contains(string(output), "listening") {
+		t.Errorf("serve has started:\n%s", output)
 	}
 }
 

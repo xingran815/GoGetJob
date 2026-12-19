@@ -7,8 +7,9 @@ package telegram
 //     the message of buildMessage: text, bold title (entities), sound,
 //     buttons; no parse_mode; no link preview.
 //   - Refused buttons (#71): a 400 that blames neither the text nor the
-//     chat ID. The alert then goes out once more, with the addresses as
-//     text. Only the second answer decides how the send ended.
+//     chat ID. The alert then goes out again with the addresses as text,
+//     and if that is refused too, also without like and dislike (#73). Only
+//     the last answer decides how the send ended.
 //   - For this alert only: a 400 that says the text is wrong ("message is
 //     too long", an empty text).
 //   - Systemic (wraps match.ErrNotifySystemic: the stage stops, no try is
@@ -158,10 +159,16 @@ func TestSend_BodyOfATopFit(t *testing.T) {
 		"chat_id":  testChatID,
 		"text":     buildMessage(alert).text,
 		"entities": []any{map[string]any{"type": "bold", "offset": 15.0, "length": float64(len(alert.Title))}},
-		"reply_markup": map[string]any{"inline_keyboard": []any{[]any{
-			map[string]any{"text": "Open posting", "url": alert.PostingURL},
-			map[string]any{"text": "Details", "url": alert.JobPageURL},
-		}}},
+		"reply_markup": map[string]any{"inline_keyboard": []any{
+			[]any{
+				map[string]any{"text": "Open posting", "url": alert.PostingURL},
+				map[string]any{"text": "Details", "url": alert.JobPageURL},
+			},
+			[]any{
+				map[string]any{"text": "👍 Like", "callback_data": "like:4812"},
+				map[string]any{"text": "👎 Not for me", "callback_data": "dislike:4812"},
+			},
+		}},
 		"disable_notification": false, // it rings
 		"link_preview_options": map[string]any{"is_disabled": true},
 	}
@@ -174,8 +181,12 @@ func TestSend_BodyOfAnotherAlertIsSilentAndHasNoEmptyFields(t *testing.T) {
 	alert := normalAlert()
 	alert.PostingURL, alert.JobPageURL = "", ""
 	want := map[string]any{
-		"chat_id":              testChatID,
-		"text":                 buildMessage(alert).text,
+		"chat_id": testChatID,
+		"text":    buildMessage(alert).text,
+		"reply_markup": map[string]any{"inline_keyboard": []any{[]any{ // no empty row for the addresses
+			map[string]any{"text": "👍 Like", "callback_data": "like:4813"},
+			map[string]any{"text": "👎 Not for me", "callback_data": "dislike:4813"},
+		}}},
 		"disable_notification": true,
 		"link_preview_options": map[string]any{"is_disabled": true},
 	}
@@ -205,11 +216,12 @@ func answerError(status int, description string) http.HandlerFunc {
 	return answerWith(status, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q}`, status, description))
 }
 
-// refuseButtons answers a request that has buttons with a 400 that says
-// refusal, and every other one with next.
-func refuseButtons(refusal string, next http.HandlerFunc) func(body map[string]any) http.HandlerFunc {
+// refuseButtons answers a request that has a button with key ("url" or
+// "callback_data") with a 400 that says refusal, and every other one with
+// next.
+func refuseButtons(key, refusal string, next http.HandlerFunc) func(body map[string]any) http.HandlerFunc {
 	return func(body map[string]any) http.HandlerFunc {
-		if _, hasButtons := body["reply_markup"]; hasButtons {
+		if buttons, _ := json.Marshal(body["reply_markup"]); strings.Contains(string(buttons), `"`+key+`":`) {
 			return answerError(http.StatusBadRequest, refusal)
 		}
 		return next
@@ -227,7 +239,7 @@ func TestSend_RefusedButtonsLeadToOneAlertWithTheAddressesAsText(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			sender, fake := newFakeTelegramByBody(t, refuseButtons(test.refusal, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`)))
+			sender, fake := newFakeTelegramByBody(t, refuseButtons("url", test.refusal, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`)))
 			alert := topFitAlert()
 
 			facts, err := sender.Send(context.Background(), alert)
@@ -247,7 +259,7 @@ func TestSend_RefusedButtonsLeadToOneAlertWithTheAddressesAsText(t *testing.T) {
 			if !reflect.DeepEqual(second["entities"], requests[0].body["entities"]) || second["disable_notification"] != false {
 				t.Errorf("second request: entities %v, disable_notification %v; want bold and sound as in the first", second["entities"], second["disable_notification"])
 			}
-			wantFacts := match.AlertSendFacts{MessageText: wantText, ButtonsRefused: test.refusal, HTTPStatus: http.StatusOK, TelegramMessageID: 4711}
+			wantFacts := match.AlertSendFacts{MessageText: wantText, ButtonsJSON: topFitFeedbackRow, ButtonsRefused: test.refusal, HTTPStatus: http.StatusOK, TelegramMessageID: 4711}
 			if facts != wantFacts {
 				t.Errorf("facts:\n got  %+v\n want %+v", facts, wantFacts)
 			}
@@ -255,32 +267,64 @@ func TestSend_RefusedButtonsLeadToOneAlertWithTheAddressesAsText(t *testing.T) {
 	}
 }
 
-// Not the buttons' fault, as the second request shows: its answer decides.
-func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
+func TestSend_RefusedLikeAndDislikeStillLeadToOneAlert(t *testing.T) {
+	const refusal = "Bad Request: BUTTON_DATA_INVALID"
+	noLinks := topFitAlert()
+	noLinks.PostingURL, noLinks.JobPageURL = "", ""
 	tests := []struct {
 		name         string
-		second       http.HandlerFunc
-		wantStatus   int
-		wantSystemic bool
+		alert        match.Alert
+		wantRequests int
 	}{
-		{"the chat is the problem", answerError(http.StatusBadRequest, "Bad Request: not enough rights"), http.StatusBadRequest, true},
-		{"the text is too long with the addresses", answerError(http.StatusBadRequest, "Bad Request: message is too long"), http.StatusBadRequest, false},
-		{"Telegram is down", answerError(http.StatusInternalServerError, "Internal Server Error"), http.StatusInternalServerError, true},
+		{"the third request has no buttons", topFitAlert(), 3},
+		{"without links the second one has none", noLinks, 2},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			sender, fake := newFakeTelegramByBody(t, refuseButtons(wrongHTTPURL, test.second))
+			sender, fake := newFakeTelegramByBody(t, refuseButtons("callback_data", refusal, answerWith(http.StatusOK, okAnswer)))
+
+			facts, err := sender.Send(context.Background(), test.alert)
+
+			if err != nil || len(fake.sent()) != test.wantRequests {
+				t.Fatalf("err = %v after %d requests, want none after %d", err, len(fake.sent()), test.wantRequests)
+			}
+			wantFacts := match.AlertSendFacts{MessageText: buildMessage(test.alert).withAddressesAsText().text,
+				ButtonsRefused: refusal, HTTPStatus: http.StatusOK, TelegramMessageID: 1}
+			if facts != wantFacts {
+				t.Errorf("facts:\n got  %+v\n want %+v", facts, wantFacts)
+			}
+		})
+	}
+}
+
+// Not the buttons' fault, as the next request shows: the last answer decides.
+func TestSend_LastRequestThatFailsDecidesTheError(t *testing.T) {
+	tests := []struct {
+		name         string
+		next         http.HandlerFunc // the answer to every request without links
+		wantStatus   int
+		wantSystemic bool
+		wantButtons  string // of the last request
+		wantRequests int
+	}{
+		{"the chat is the problem", answerError(http.StatusBadRequest, "Bad Request: not enough rights"), http.StatusBadRequest, true, "", 3},
+		{"the text is too long with the addresses", answerError(http.StatusBadRequest, "Bad Request: message is too long"), http.StatusBadRequest, false, topFitFeedbackRow, 2},
+		{"Telegram is down", answerError(http.StatusInternalServerError, "Internal Server Error"), http.StatusInternalServerError, true, topFitFeedbackRow, 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sender, fake := newFakeTelegramByBody(t, refuseButtons("url", wrongHTTPURL, test.next))
 
 			facts, err := sender.Send(context.Background(), topFitAlert())
 
 			if err == nil || errors.Is(err, match.ErrNotifySystemic) != test.wantSystemic {
 				t.Errorf("err = %v, want one with systemic = %v", err, test.wantSystemic)
 			}
-			if n := len(fake.sent()); n != 2 {
-				t.Errorf("requests = %d, want 2: no third one", n)
+			if n := len(fake.sent()); n != test.wantRequests {
+				t.Errorf("requests = %d, want %d", n, test.wantRequests)
 			}
-			if facts.HTTPStatus != test.wantStatus || !strings.Contains(facts.ButtonsRefused, "Wrong HTTP URL") || facts.ButtonsJSON != "" {
-				t.Errorf("facts %+v, want status %d, why the buttons were refused, and no buttons", facts, test.wantStatus)
+			if facts.HTTPStatus != test.wantStatus || !strings.Contains(facts.ButtonsRefused, "Wrong HTTP URL") || facts.ButtonsJSON != test.wantButtons {
+				t.Errorf("facts %+v, want status %d, why the buttons were refused, and the buttons %q", facts, test.wantStatus, test.wantButtons)
 			}
 		})
 	}
@@ -291,8 +335,8 @@ func TestSend_SameRefusalWithoutButtonsDoesNotBlameTheButtons(t *testing.T) {
 
 	facts, err := sender.Send(context.Background(), topFitAlert())
 
-	if !errors.Is(err, match.ErrNotifySystemic) || len(fake.sent()) != 2 {
-		t.Errorf("err = %v after %d requests, want a systemic error after 2", err, len(fake.sent()))
+	if !errors.Is(err, match.ErrNotifySystemic) || len(fake.sent()) != 3 {
+		t.Errorf("err = %v after %d requests, want a systemic error after 3", err, len(fake.sent()))
 	}
 	if facts.ButtonsRefused != "" {
 		t.Errorf("ButtonsRefused = %q, want it empty: Telegram said the same without buttons", facts.ButtonsRefused)
@@ -300,14 +344,11 @@ func TestSend_SameRefusalWithoutButtonsDoesNotBlameTheButtons(t *testing.T) {
 }
 
 func TestSend_NoSecondRequestWhenTheButtonsCannotBeTheReason(t *testing.T) {
-	noButtons := normalAlert()
-	noButtons.PostingURL, noButtons.JobPageURL = "", ""
 	tests := []struct {
 		name    string
 		alert   match.Alert
 		handler http.HandlerFunc
 	}{
-		{"the alert has no buttons", noButtons, answerError(http.StatusBadRequest, "Bad Request: some new reason")},
 		{"Telegram rejected the text", topFitAlert(), answerError(http.StatusBadRequest, "Bad Request: message is too long")},
 		{"wrong chat ID", topFitAlert(), answerError(http.StatusBadRequest, "Bad Request: chat not found")},
 		{"bad token", topFitAlert(), answerError(http.StatusUnauthorized, "Unauthorized")},
@@ -593,20 +634,22 @@ func TestSend_FactsOfASendThatWorked(t *testing.T) {
 	}
 }
 
-// topFitButtonsJSON are the buttons of topFitAlert as Telegram gets them:
-// one row with two buttons.
-const topFitButtonsJSON = `[[{"text":"Open posting","url":"https://jobs.example.com/4812"},` +
-	`{"text":"Details","url":"http://gogetjob.example:8080/jobs/4812"}]]`
+// The buttons of topFitAlert as Telegram gets them: the links, then like
+// and dislike. Without the links only the second row is left.
+const (
+	topFitButtonsJSON = `[[{"text":"Open posting","url":"https://jobs.example.com/4812"},` +
+		`{"text":"Details","url":"http://gogetjob.example:8080/jobs/4812"}],` +
+		`[{"text":"👍 Like","callback_data":"like:4812"},{"text":"👎 Not for me","callback_data":"dislike:4812"}]]`
+	topFitFeedbackRow = `[[{"text":"👍 Like","callback_data":"like:4812"},{"text":"👎 Not for me","callback_data":"dislike:4812"}]]`
+)
 
-func TestSend_FactsSayThatAnAlertWasSilentAndHadNoButtons(t *testing.T) {
+func TestSend_FactsSayThatAnAlertWasSilent(t *testing.T) {
 	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
-	alert := normalAlert()
-	alert.PostingURL, alert.JobPageURL = "", ""
 
-	facts, err := sender.Send(context.Background(), alert)
+	facts, err := sender.Send(context.Background(), normalAlert())
 
-	if err != nil || !facts.IsSilent || facts.ButtonsJSON != "" {
-		t.Errorf("facts %+v, err %v; want IsSilent, no buttons, no error", facts, err)
+	if err != nil || !facts.IsSilent {
+		t.Errorf("facts %+v, err %v; want IsSilent, no error", facts, err)
 	}
 }
 

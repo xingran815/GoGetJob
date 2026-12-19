@@ -9,8 +9,8 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 
 | Command | How it runs | What it does |
 |---|---|---|
-| `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert → process Telegram button presses |
-| `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback |
+| `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert |
+| `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback; receives the taps on the Telegram buttons |
 
 - Both share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
   so the web UI can read while `poll` writes.
@@ -19,8 +19,9 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
   Telegram alerts link to `http://<vm-tailscale-name>:<port>/jobs/<id>`.
   `serve` listens on the VM's Tailscale address (`serve.addr`) and refuses an
   address that means every network.
-- The first page is the job page, `GET /jobs/{id}` (#42). It only reads. Every
-  page shares `internal/web/templates/layout.html` and one CSS file.
+- The first page is the job page, `GET /jobs/{id}` (#42). Every page shares
+  `internal/web/templates/layout.html` and one CSS file. A form sent by
+  another site gets a 403 (`http.CrossOriginProtection`, #73).
 
 ## Data (all git-ignored)
 
@@ -37,7 +38,8 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
   salary_estimate, model, prompt_version, created_at
 - **applications** — job_id, state, state_changed_at, error
   - states: new → scored → notified → approved → applying → submitted | failed
-- **feedback** — job_id, verdict (like | dislike), reason, created_at
+- **feedback** — job_id, verdict (like | dislike), reason, created_at,
+  telegram_callback_id; rows are only added, the newest one of a job counts
 - **company_info** — company_id, summary, size, stage, fetched_at (TTL ~30 days)
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
@@ -50,6 +52,22 @@ Failing board: active, and the last good read (for a board never read: the day
 it was added) is more than 24 hours ago. After the fetch stage the poll logs
 one line per failing board. A board that moved to another ATS: deactivate the
 old row, add the new one.
+
+## Like and dislike (#73)
+
+```
+Telegram  [ 👍 Like ] [ 👎 Not for me ] ─ getUpdates ─▶ serve ─┐
+                                                              ├─▶ feedback ─▶ docs/queries/feedback.sql
+Job page  the same two buttons + own words ─── form ──▶ serve ─┘
+```
+
+- `serve` asks Telegram for new taps (long polling), so nothing is open to
+  the internet. Telegram keeps a tap up to 24 hours while `serve` is down.
+- One tap = one row. Telegram can deliver a tap twice: its id
+  (`telegram_callback_id`) is unique in the table.
+- The data of a button is `<word>:<job id>`, e.g. `wrong_level:4812`. Old
+  messages keep it for months, so a word never changes its meaning.
+- Feedback changes no score, no state, no profile and no word list.
 
 ## Core interface
 

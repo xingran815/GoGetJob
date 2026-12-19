@@ -23,6 +23,19 @@
 </dl>
 {{end}}
 
+<h2>Is this job for you?</h2>
+<p>
+  {{with .Feedback}}
+  {{if .IsLike}}👍 Liked{{else}}👎 Not for me{{end}}{{with .Reason}}: {{.}}{{end}} ({{showTime .CreatedAt}})
+  {{else}}no answer yet{{end}}
+</p>
+<form class="feedback" method="post" action="/jobs/{{.Job.ID}}/feedback">
+  <label for="reason">Reason (optional)</label>
+  <textarea id="reason" name="reason" rows="2" maxlength="500"></textarea>
+  <button name="verdict" value="like">👍 Like</button>
+  <button name="verdict" value="dislike">👎 Not for me</button>
+</form>
+
 {{with .NewestScore}}
 <h2>Score <span class="score">{{printf "%.1f" .Overall}}</span></h2>
 {{if .IsJobChanged}}

@@ -29,6 +29,7 @@ func TestSend_Live(t *testing.T) {
 
 	for _, alert := range []match.Alert{normalAlert(), topFitAlert()} {
 		alert.Company += " (gogetjob live test, made up)"
+		alert.JobID = 999_999_999 // no such job: a tap on Like must not count for a real one
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		facts, err := sender.Send(ctx, alert)
