@@ -253,13 +253,8 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if firstPage.Total == 0 && len(firstPage.JobPostings) == 0 {
 		return []Job{}, nil // an empty board
 	}
-	// One odd item without a path is skipped wherever it is (see
-	// readAllPages). But if no item of the board's first page has a path,
-	// the list's format may have changed: skipping them all would delist
-	// the whole board. Checked once per board, here, not per query.
-	if len(firstPage.JobPostings) > 0 && !slices.ContainsFunc(firstPage.JobPostings, workdayPosting.hasPath) {
-		return nil, fmt.Errorf("workday %s: none of the %d items on the first page has a path: the list's format may have changed",
-			slug, len(firstPage.JobPostings))
+	if err := firstPage.checkPaths(); err != nil {
+		return nil, fmt.Errorf("workday %s: %w", slug, err)
 	}
 
 	// 2. Without location.keep words: the whole board, page by page.
@@ -291,7 +286,22 @@ func (w *Workday) CountJobs(ctx context.Context, slug string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("workday %s: %w", slug, err)
 	}
+	if err := firstPage.checkPaths(); err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
 	return firstPage.Total, nil
+}
+
+// checkPaths is for the first page of a board without filter. One odd item
+// without a path is skipped wherever it is (see readAllPages). But if no
+// item of this page has a path, the list's format may have changed:
+// skipping them all would delist the whole board. Checked once per board,
+// not per query.
+func (page *checkedWorkdayListPage) checkPaths() error {
+	if len(page.JobPostings) > 0 && !slices.ContainsFunc(page.JobPostings, workdayPosting.hasPath) {
+		return fmt.Errorf("none of the %d items on the first page has a path: the list's format may have changed", len(page.JobPostings))
+	}
+	return nil
 }
 
 // FetchDetail fetches the description, the real places, the posting date

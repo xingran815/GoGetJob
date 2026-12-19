@@ -46,16 +46,25 @@ type Reading struct {
 	IsListWithoutJobURLs bool   // only of a JSON-LD board: more often a wrong list page than a board without jobs
 }
 
+// Reader reads boards with the limits of the poll. It is for one read at a
+// time: the pacer is not safe for more.
+type Reader struct {
+	Sources      map[string]source.Source // the ATS clients, by companies.ats
+	Pacer        *source.RequestPacer     // the pause between two requests, also of two reads; nil = none
+	FetchTimeout time.Duration            // the poll's deadline for one Fetch; 0 = only ReadTimeout
+}
+
 // Read reads the board once and counts its jobs, with as few requests as
-// its client can: the first page, or the list without its job pages. pacer
-// spaces the requests as in a poll. Every failure is an error that
-// names the board, and the first 429 ends the read (source.ErrRateLimited).
-func Read(ctx context.Context, sources map[string]source.Source, pacer *source.RequestPacer, ats, slug string) (Reading, error) {
+// its client can: the first page, or the list without its job pages. Every
+// failure is an error that names the board, and the first 429 ends the read
+// (source.ErrRateLimited).
+func (reader Reader) Read(ctx context.Context, ats, slug string) (Reading, error) {
+	reader.Pacer.Pause(ctx) // as in the poll, the pause between two boards is outside the deadline
 	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
 	defer cancel()
-	ctx = source.WithRequestPacer(ctx, pacer)
+	ctx = source.WithRequestPacer(ctx, reader.Pacer)
 
-	switch client := sources[ats].(type) {
+	switch client := reader.Sources[ats].(type) {
 	case nil:
 		return Reading{}, fmt.Errorf("no client for ats %q", ats)
 	case JobURLLister:
@@ -71,6 +80,11 @@ func Read(ctx context.Context, sources map[string]source.Source, pacer *source.R
 		jobCount, err := client.CountJobs(ctx, slug)
 		return Reading{JobCount: jobCount}, err
 	default:
+		// A board too slow for the poll must not pass here.
+		if _, isSlow := client.(source.SlowSource); !isSlow && reader.FetchTimeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, reader.FetchTimeout)
+			defer cancel()
+		}
 		jobs, err := client.Fetch(ctx, slug)
 		return Reading{JobCount: len(jobs)}, err
 	}

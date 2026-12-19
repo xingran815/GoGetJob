@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"gogetjob/internal/board"
+	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -164,25 +164,28 @@ func TestInitPollSources_WorkdayPythonReplacesTheTransport(t *testing.T) {
 // The check of a new board on the page /companies sends as the poll does:
 // with its pause, and Workday through the Python worker. The made-up Python
 // path does not exist, so no request leaves the test.
-func TestInitServeSources_SendAsThePollDoes(t *testing.T) {
+func TestInitBoardReader_SendsAsThePollDoes(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	config := "poll:\n  request_delay: 3s\nworkday:\n  python: " + filepath.Join(t.TempDir(), "no-python") + "\n"
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	sources, requestDelay, err := initServeSources(configPath)
+	reader, err := initBoardReader(configPath)
 	if err != nil {
-		t.Fatalf("initServeSources: %v", err)
+		t.Fatalf("initBoardReader: %v", err)
 	}
 
-	if requestDelay != 3*time.Second {
-		t.Errorf("requestDelay = %v, want the poll's 3s", requestDelay)
+	if want := source.NewRequestPacer(3 * time.Second); *reader.Pacer != *want {
+		t.Errorf("pacer = %+v, want the poll's 3s", *reader.Pacer)
 	}
-	if want := len(store.KnownATS()); len(sources) != want {
-		t.Errorf("%d clients, want %d: one per board type of the form", len(sources), want)
+	if reader.FetchTimeout != poller.DefaultFetchTimeout {
+		t.Errorf("FetchTimeout = %v, want the poll's default", reader.FetchTimeout)
 	}
-	_, err = board.Read(t.Context(), sources, nil, "workday", "acme/wd1/AcmeCareers")
+	if want := len(store.KnownATS()); len(reader.Sources) != want {
+		t.Errorf("%d clients, want %d: one per board type of the form", len(reader.Sources), want)
+	}
+	_, err = reader.Read(t.Context(), "workday", "acme/wd1/AcmeCareers")
 	if err == nil || !strings.Contains(err.Error(), "workday worker") {
 		t.Errorf("a Workday check: err = %v, want a workday worker error", err)
 	}

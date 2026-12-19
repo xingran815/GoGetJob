@@ -1526,4 +1526,10 @@ func TestSmartRecruiters_CountJobs(t *testing.T) {
 			}
 		})
 	}
+
+	// Fetch refuses this page, so the check must not count it.
+	odd := newFakeSR(t, srServe(srPage(0, 100, 5)), nil)
+	if jobCount, err := odd.CountJobs(context.Background(), "acme"); err == nil {
+		t.Errorf("an empty page of a board with 5 jobs: %d jobs, want an error", jobCount)
+	}
 }

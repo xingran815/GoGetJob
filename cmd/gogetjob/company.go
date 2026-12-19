@@ -30,9 +30,9 @@ const companyUsage = `usage:
 // runCompany handles `gogetjob company ...`; the page /companies of the web
 // UI does the same with the same functions (#75). args are the words after
 // "company". sources are the ATS clients: `add` asks the company's client
-// whether the slug is well formed, before anything is stored. Then it reads the list of a JSON-LD
-// board once and prints what the list holds (describeList). What it prints
-// goes to out (main: os.Stdout).
+// whether the slug is well formed, before anything is stored. Then it reads
+// the list of a JSON-LD board once and prints what the list holds
+// (describeList). What it prints goes to out (main: os.Stdout).
 func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(companyUsage)
@@ -126,7 +126,8 @@ func describeList(ctx context.Context, sources map[string]source.Source, ats, sl
 		return ""
 	}
 	// Two requests to one site are as far apart as in a poll.
-	reading, err := board.Read(ctx, sources, source.NewRequestPacer(poller.DefaultRequestDelay), ats, slug)
+	reader := board.Reader{Sources: sources, Pacer: source.NewRequestPacer(poller.DefaultRequestDelay)}
+	reading, err := reader.Read(ctx, ats, slug)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("warning: the list cannot be read: %v. Unless the site is only slow, down or limiting requests for a moment, "+
