@@ -143,13 +143,13 @@ func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFa
 	message := buildMessage(alert)
 	facts, err := s.sendMessage(ctx, alert.JobID, message)
 
-	var refusal badRequestError
+	var refusal *badRequestError
 	if len(message.buttons) == 0 || !errors.As(err, &refusal) {
 		return facts, err
 	}
 	facts, err = s.sendMessage(ctx, alert.JobID, message.withAddressesAsText())
-	var secondRefusal badRequestError
-	if errors.As(err, &secondRefusal) && secondRefusal == refusal {
+	var secondRefusal *badRequestError
+	if errors.As(err, &secondRefusal) && secondRefusal.description == refusal.description {
 		return facts, err // refused without buttons too: they were not the reason
 	}
 	facts.ButtonsRefused = refusal.description
@@ -234,7 +234,7 @@ type badRequestError struct {
 }
 
 // Error says what to check when the buttons were not the reason.
-func (e badRequestError) Error() string {
+func (e *badRequestError) Error() string {
 	return fmt.Sprintf("bad request (400: %s), check %s, or this job's text if every poll stops at this job", e.description, ChatIDEnv)
 }
 
@@ -267,7 +267,7 @@ func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	case status == http.StatusBadRequest && isTextRejected(answer.Description):
 		return 0, fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
 	case status == http.StatusBadRequest:
-		return 0, fmt.Errorf("%w: %w", badRequestError{description: answer.Description}, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("%w: %w", &badRequestError{description: answer.Description}, match.ErrNotifySystemic)
 	case status == http.StatusTooManyRequests:
 		return 0, fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
 	case status == http.StatusUnauthorized:
