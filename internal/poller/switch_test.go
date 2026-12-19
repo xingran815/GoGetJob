@@ -7,6 +7,8 @@ package poller
 //   - A company that is switched off while a poll fetches its board stays
 //     as deactivate left it: the poll saves nothing for it. Else its jobs
 //     would be listed again, and no later poll reads the board.
+//   - A company that is switched on during a poll is not called failing by
+//     that poll, which did not read its board.
 //
 // The switch itself is tested in internal/store/company_switch_test.go.
 // All companies are made up.
@@ -18,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -107,5 +110,33 @@ func TestRun_CompanySwitchedOffDuringItsFetchIsLeftAlone(t *testing.T) {
 				t.Errorf("log:\n%swant a line with %q", logged, want)
 			}
 		})
+	}
+}
+
+// activatingSource switches a company on while another board is fetched.
+type activatingSource struct {
+	*fakeSource
+	db        *sql.DB
+	companyID int64
+}
+
+func (s *activatingSource) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
+	if _, err := store.ActivateCompany(ctx, s.db, s.companyID); err != nil {
+		return nil, fmt.Errorf("test: %w", err)
+	}
+	return s.fakeSource.Fetch(ctx, slug)
+}
+
+func TestRun_CompanySwitchedOnDuringTheRunIsNotCalledFailing(t *testing.T) {
+	db := newTestDB(t)
+	addCompany(t, db, "acme", "greenhouse", true)
+	beta := addCompany(t, db, "beta", "greenhouse", false)
+	setTimes(t, db, beta, ts(t1.Add(-500*time.Hour)), ts(t1.Add(-99*time.Hour)))
+	logged := captureLog(t)
+
+	run(t, db, &activatingSource{fakeSource: newFakeSource(), db: db, companyID: beta}, t1)
+
+	if strings.Contains(logged.String(), "board failing") {
+		t.Errorf("log:\n%swant no failing board: this run did not read beta", logged)
 	}
 }

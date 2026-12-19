@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -72,6 +74,20 @@ func markPolled(ctx context.Context, db execer, companyID int64, now, lastError 
 	)
 	if err != nil {
 		return fmt.Errorf("mark company %d polled: %w", companyID, err)
+	}
+	return nil
+}
+
+// clearLastError is for a good fetch whose save failed: markSuccess was
+// rolled back with the save, but the board is not to blame any more.
+func clearLastError(ctx context.Context, db execer, companyID int64) error {
+	_, err := db.ExecContext(ctx, `
+		UPDATE companies SET last_error = NULL
+		WHERE id = ?`,
+		companyID,
+	)
+	if err != nil {
+		return fmt.Errorf("clear last error of company %d: %w", companyID, err)
 	}
 	return nil
 }
@@ -192,20 +208,25 @@ func (p *Poller) Run(ctx context.Context) error {
 	// After Wait every worker is done, so stats can be read without the lock.
 	log.Printf("poll: %d companies: %d ok, %d failed, %d rate limited, %d jobs fetched, %d new, %d changed",
 		len(companies), stats.ok, stats.failed, stats.rateLimited, stats.jobs, stats.newJobs, stats.changedJobs)
-	logFailingBoards(ctx, p.db, startedAt)
+	logFailingBoards(ctx, p.db, companies, startedAt)
 	return errors.Join(errs...) // nil when there were no errors
 }
 
-// logFailingBoards logs one line per board that fails for a day at now
-// (store.Company.FailingDays). These lines are for the reader of the log:
-// they never fail the run, and neither does an error in here.
-func logFailingBoards(ctx context.Context, db *sql.DB, now time.Time) {
+// logFailingBoards logs one line per polled board that fails for a day at
+// now (store.Company.FailingDays). These lines are for the reader of the
+// log: they never fail the run, and neither does an error in here.
+func logFailingBoards(ctx context.Context, db *sql.DB, polled []company, now time.Time) {
 	companies, err := store.ListCompanies(ctx, db)
 	if err != nil {
 		log.Printf("poll: cannot look for failing boards: %v", err)
 		return
 	}
 	for _, comp := range companies {
+		// Added or switched on during the run: nobody has asked its board yet.
+		wasPolled := slices.ContainsFunc(polled, func(c company) bool { return c.ID == comp.ID })
+		if !wasPolled {
+			continue
+		}
 		failingDays, err := comp.FailingDays(now)
 		if err != nil {
 			log.Printf("poll: cannot tell whether a board is failing: %v", err)
@@ -310,12 +331,20 @@ const maxLastErrorRunes = 500
 
 // lastErrorText is what companies.last_error keeps of an error from fetch:
 // the text without the board in front, which every reader of the column
-// shows anyway, cut to maxLastErrorRunes.
+// shows anyway, cut to maxLastErrorRunes. A site may have written a part of
+// it, so control and format characters (a line break, a terminal escape
+// code) become spaces.
 //
 //	"fetch company 12: personio acme: status 404: board not found" → "status 404: board not found"
 func lastErrorText(comp *company, fetchErr error) string {
 	text := strings.TrimPrefix(fetchErr.Error(), fmt.Sprintf("fetch company %d: ", comp.ID))
 	text = strings.TrimPrefix(text, fmt.Sprintf("%s %s: ", comp.ATS, comp.Slug))
+	text = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf) {
+			return ' '
+		}
+		return r
+	}, text)
 	return util.Truncate(text, maxLastErrorRunes)
 }
 
@@ -334,7 +363,7 @@ func (p *Poller) fetchTimeoutOf(src source.Source) time.Duration {
 // fetch (429) is logged and only recorded with markPolled. The returned error
 // is always a database error (save or a mark* call failed), which is the
 // whole run's problem, not this company's. The outcome is counted in st; a
-// company switched off during its fetch is only logged.
+// good fetch of a company that was switched off meanwhile is only logged.
 func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error {
 	jobs, err := p.fetch(ctx, comp)
 	if errors.Is(err, source.ErrRateLimited) {
@@ -358,7 +387,8 @@ func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error
 		st.failed++
 		// err already names the company id, e.g.
 		// "commit tx for company 3: database is locked"
-		return fmt.Errorf("save %s/%s: %w", comp.ATS, comp.Slug, err)
+		saveErr := fmt.Errorf("save %s/%s: %w", comp.ATS, comp.Slug, err)
+		return errors.Join(saveErr, clearLastError(ctx, p.db, comp.ID))
 	}
 	st.ok++
 	st.jobs += len(jobs)
