@@ -102,10 +102,14 @@ func TestCompaniesPage_ShowsWhatACompanyHasBrought(t *testing.T) {
 	db, _ := newTestDB(t)
 	jobID := addJob(t, db, goodJob())
 	addScore(t, db, jobID, scoreOf(t, goodAnswer(), 8))
-	mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, duration_ms) VALUES (?, '2026-12-03T09:00:00Z', 1, 'text', 1)`, jobID)
+	mustExec(t, db, `
+		INSERT INTO jobs (company_id, source_job_id, title, url, content_hash, first_seen_at, last_seen_at)
+		VALUES (1, '2', 't', 'u', 'h', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z'), (1, '3', 't', 'u', 'h', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z')`)
+	mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, duration_ms)
+		SELECT id, '2026-12-03T09:00:00Z', 1, 'text', 1 FROM jobs LIMIT 2`)
 	mustExec(t, db, `INSERT INTO feedback (job_id, verdict) VALUES (?, 'like')`, jobID)
 
-	wantTexts(t, companyItem(t, getCompaniesPage(t, db), 1), "open 1 · alerts 1 · liked 1")
+	wantTexts(t, companyItem(t, getCompaniesPage(t, db), 1), "open 3 · alerts 2 · liked 1")
 }
 
 func TestCompaniesPage_HostileTextIsEscaped(t *testing.T) {
@@ -159,16 +163,19 @@ func TestCompanySwitch_PollSkipsACompanyThatIsOff(t *testing.T) {
 	companyPoller := poller.New(db, map[string]source.Source{"greenhouse": fakeBoard}, poller.Config{})
 	steps := []struct {
 		action    string
-		wantReads int // of the next poll
+		wantReads int    // of the next poll
+		wantOpen  string // right after the switch: off delists the jobs at once
 	}{
-		{"deactivate", 0},
-		{"activate", 1},
+		{"deactivate", 0, "open 0"},
+		{"activate", 1, "open 0"},
 	}
 	for _, step := range steps {
+		wantTexts(t, companyItem(t, getCompaniesPage(t, db), 1), `action="/companies/1/`+step.action+`"`)
 		answer := postForm(db, "/companies/1/"+step.action, nil, nil)
 		if answer.Code != http.StatusSeeOther || answer.Header().Get("Location") != "/companies#company-1" {
 			t.Errorf("%s: status %d, Location %q; want 303 back to the company", step.action, answer.Code, answer.Header().Get("Location"))
 		}
+		wantTexts(t, companyItem(t, getCompaniesPage(t, db), 1), step.wantOpen)
 
 		fakeBoard.reads = 0
 		if err := companyPoller.Run(t.Context()); err != nil {

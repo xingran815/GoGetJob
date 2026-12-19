@@ -166,11 +166,59 @@ func TestAddCompany_SavedOnlyAfterTheConfirmation(t *testing.T) {
 		t.Errorf("the board was read %d times, want once", reads)
 	}
 
-	// The second click of a double click on "Save".
-	if again := test.save(checkPath); again.Code != http.StatusConflict {
-		t.Errorf("save again: status %d, want 409", again.Code)
+	// The second click of a double click on "Save" is no failure.
+	if again := test.save(checkPath); again.Code != http.StatusSeeOther {
+		t.Errorf("save again: status %d, want 303", again.Code)
 	}
 	test.wantCompanies(1)
+}
+
+func TestAddCompany_AddedElsewhereAfterTheCheck(t *testing.T) {
+	test := newAddTest(t, &fakeBoard{})
+	checkPath := test.startCheck(companyFormOf("greenhouse", "acme", "Acme"))
+	test.waitForResult(checkPath)
+	mustExec(t, test.db, `INSERT INTO companies (name, ats, ats_slug) VALUES ('Acme from the command', 'greenhouse', 'acme')`)
+
+	answer := test.save(checkPath)
+
+	if answer.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409", answer.Code)
+	}
+	wantTexts(t, answer.Body.String(), "greenhouse/acme is already in the list: Acme from the command")
+	test.wantCompanies(1)
+}
+
+// pacedBoard sends one request per read, as a real client does.
+type pacedBoard struct {
+	fakeBoard
+	requestTimes []time.Time
+}
+
+func (board *pacedBoard) Fetch(ctx context.Context, _ string) ([]source.Job, error) {
+	if err := source.WaitBeforeRequest(ctx); err != nil {
+		return nil, err
+	}
+	board.requestTimes = append(board.requestTimes, time.Now())
+	return nil, nil
+}
+
+// The pause of the poll also holds between two checks.
+func TestAddCompany_PausesBetweenTwoChecks(t *testing.T) {
+	const requestDelay = 300 * time.Millisecond
+	board := &pacedBoard{}
+	test := newAddTest(t, board)
+	test.handler = NewHandler(test.db, map[string]source.Source{"greenhouse": board}, requestDelay)
+
+	for _, slug := range []string{"acme", "other"} {
+		test.waitForResult(test.startCheck(companyFormOf("greenhouse", slug, "Acme")))
+	}
+
+	if len(board.requestTimes) != 2 {
+		t.Fatalf("%d requests, want 2", len(board.requestTimes))
+	}
+	if gap := board.requestTimes[1].Sub(board.requestTimes[0]); gap < requestDelay {
+		t.Errorf("the two requests are %v apart, want at least %v", gap, requestDelay)
+	}
 }
 
 func TestAddCompany_FormThatCannotBecomeACompanySendsNoRequest(t *testing.T) {
