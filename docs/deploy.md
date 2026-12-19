@@ -17,6 +17,8 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
   poll.sh             what cron calls every 30 min
 ```
 
+The web UI (`gogetjob serve`) is a systemd service: see "Web UI" below.
+
 `poll.sh`: `cd` to the folder, take `flock -n data/poll.lock` (no two polls
 at once), run `migrate && poll`, append to `logs/poll.log`.
 
@@ -248,6 +250,68 @@ get an alert, so the table stays small.
   ```bash
   ssh <vm> 'cd gogetjob && bin/gogetjob notify -job 123'
   ```
+
+## Web UI (#42)
+
+`gogetjob serve` shows one page per job, `/jobs/<id>`: the address the
+alerts link to. It only reads the database, sends no request, and needs no
+`.env`. It has no login: only the tailnet may reach it, so it listens on the
+VM's Tailscale address. `serve` refuses to start with `0.0.0.0`, `[::]` or
+no host.
+
+Do the steps in this order. The unit needs sudo: the owner installs it.
+
+1. **The new binary first** (Steps, above). An older binary stops on a key
+   it does not know, so a `serve:` block before the binary stops every poll.
+2. **Then the two keys** in `config.yaml` on the VM (values made up;
+   `tailscale ip -4` on the VM prints the real address):
+
+   ```yaml
+   notify:
+     base_url: http://gogetjob.example.test:8080   # the VM's Tailscale name, as the phone reaches it
+   serve:
+     addr: 100.64.0.7:8080                         # the VM's Tailscale address
+   ```
+
+   Both name the same port. Not set, `serve` listens on `127.0.0.1:8080`,
+   which the phone cannot reach.
+3. **The unit**, as `/etc/systemd/system/gogetjob-serve.service`; put the
+   VM's user in place of `<user>`:
+
+   ```ini
+   [Unit]
+   Description=GoGetJob web UI
+   Wants=network-online.target
+   After=network-online.target tailscaled.service
+
+   [Service]
+   User=<user>
+   WorkingDirectory=/home/<user>/gogetjob
+   ExecStart=/home/<user>/gogetjob/bin/gogetjob serve
+   # At boot the Tailscale address may not be there yet: serve then exits
+   # with an error, and systemd tries again every 5 s.
+   Restart=on-failure
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now gogetjob-serve
+   ```
+4. **Open the page.** On a device in the tailnet, open the link of an
+   alert, or `http://<vm-tailscale-name>:8080/jobs/<id>` with a job id from
+   the database. `/` and `/jobs` answer 404 until the job list exists (#74).
+
+- After every later deploy: `sudo systemctl restart gogetjob-serve`. Until
+  then the old binary goes on running.
+- Is it running, and why not: `systemctl status gogetjob-serve` and
+  `journalctl -u gogetjob-serve -n 50`. The first line names the address:
+  `serve: listening on http://100.64.0.7:8080`.
+- Roll back to a binary without #42: `sudo systemctl disable --now
+  gogetjob-serve` and delete the `serve:` block first, or every poll stops.
 
 ## Run only some stages (#57)
 

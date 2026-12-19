@@ -65,6 +65,7 @@ go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
                                                         # jsonld slug: the https list URL, a sitemap or a careers page
 go run ./cmd/gogetjob company list
+go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>; Ctrl-C stops it
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
 
@@ -125,6 +126,7 @@ internal/source/          Source interface + Job, sentinel errors, one client pe
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded), companies
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
+internal/web/             web UI of serve: handlers, templates/, static/ (embedded); reads only
 internal/util/            small helpers that import nothing from this module
 docs/                     design.md, phase2-plan.html, deploy.md, todo.md, queries/
 requirements.txt          Python packages of the Workday worker (curl_cffi)
@@ -138,6 +140,8 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
   **done**.
 - **Phase 2 Matching — in progress**: plan in `docs/phase2-plan.html`, work
   in the `phase-2` GitHub issues.
-- Later: Phase 3 alerts + web UI · 4 tailored CV/cover letter · 5 apply
+- **Phase 3 alerts + web UI — started**: Telegram alerts (#43) and the job
+  page of `serve` (#42) are done; the other pages are #72 to #76.
+- Later: Phase 4 tailored CV/cover letter · 5 apply
   agent · 6 auto-grow company list.
 - Smaller open items: `docs/todo.md`.
