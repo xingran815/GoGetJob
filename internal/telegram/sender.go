@@ -156,7 +156,10 @@ func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFa
 		return facts, err
 	}
 
-	fallbacks := []alertMessage{message.withAddressesAsText(), message.withAddressesAsText().withoutFeedback()}
+	withoutLinks := message.withAddressesAsText()
+	withoutButtons := withoutLinks
+	withoutButtons.feedback = nil
+	fallbacks := []alertMessage{withoutLinks, withoutButtons}
 	if len(message.links) == 0 {
 		fallbacks = fallbacks[1:] // the first one would be the same message again
 	}

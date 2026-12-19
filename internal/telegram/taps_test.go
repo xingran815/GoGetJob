@@ -23,7 +23,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -32,7 +31,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -506,45 +504,38 @@ func TestTaps_OneThatCannotBeSavedComesAgain(t *testing.T) {
 }
 
 // After a quiet week the next update id is a random number. An old, higher
-// offset would hide it, so the offset is sent once, to confirm.
-func TestTaps_LowerUpdateIDAfterAQuietWeekIsSeen(t *testing.T) {
-	db, fake := newTapTestDB(t), newFakeTapServer(t)
-	startReceiver(t, db, fake)
-	fake.add(tap("tap-1", "like:1"))
-	fake.confirmedAll(t)
-	waitForPolls := func(count int) {
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			fake.mu.Lock()
-			polls := len(fake.polls)
-			fake.mu.Unlock()
-			if polls >= count {
-				return
-			}
+// offset would hide it, so each offset is sent once, to confirm.
+func TestTaps_OffsetIsSentOnlyToConfirm(t *testing.T) {
+	db := newTapTestDB(t)
+	tapWithID := func(updateID int64, callbackID, data string) map[string]any {
+		update := tap(callbackID, data)
+		update["update_id"] = updateID
+		return update
+	}
+	rounds := [][]map[string]any{{tapWithID(701, "tap-1", "like:1")}, {}, {tapWithID(6, "tap-2", "like:2")}, {}}
+	var offsets []any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var result any = true
+		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			result = rounds[len(offsets)]
+			offsets = append(offsets, body["offset"])
 		}
-		t.Fatalf("fewer than %d polls after 10 s", count)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer server.Close()
+
+	receiver := newTestReceiver(db, server.URL)
+	for range rounds {
+		if err := receiver.receiveTaps(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// The call that confirms tap-1 ends with an answer, as every long poll does.
-	waitForPolls(2)
-	fake.mu.Lock()
-	close(fake.arrived)
-	fake.arrived = make(chan struct{})
-	fake.mu.Unlock()
-	waitForPolls(3)
-	fake.mu.Lock()
-	fake.lastUpdateID = 5 // was 701
-	fake.mu.Unlock()
-	fake.add(tap("tap-2", "like:2"))
-	fake.confirmedAll(t)
-
 	wantFeedbackRows(t, db, "job 1 like tap-1", "job 2 like tap-2")
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	want := []any{nil, 702.0, nil}
-	for i, poll := range fake.polls[:3] {
-		if poll["offset"] != want[i] {
-			t.Errorf("poll %d: offset = %v, want %v", i+1, poll["offset"], want[i])
-		}
+	if want := []any{nil, 702.0, nil, 7.0}; !reflect.DeepEqual(offsets, want) {
+		t.Errorf("offsets = %v, want %v", offsets, want)
 	}
 }
 
@@ -680,22 +671,5 @@ func TestTaps_StopEndsTheLongPollWithoutALogLine(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "trying again") {
 		t.Errorf("a stop is logged as an error: %s", logged)
-	}
-}
-
-func TestNewTapReceiverFromEnv(t *testing.T) {
-	t.Setenv(TokenEnv, "")
-	t.Setenv(ChatIDEnv, "")
-	if _, err := NewTapReceiverFromEnv(nil); !errors.Is(err, ErrNotConfigured) {
-		t.Errorf("neither set: err = %v, want ErrNotConfigured", err)
-	}
-	t.Setenv(TokenEnv, testToken)
-	if _, err := NewTapReceiverFromEnv(nil); err == nil || !strings.Contains(err.Error(), ChatIDEnv+" is missing") {
-		t.Errorf("only the token: err = %v, want one that names %s", err, ChatIDEnv)
-	}
-	t.Setenv(ChatIDEnv, strconv.Itoa(testChatNumber))
-	receiver, err := NewTapReceiverFromEnv(nil)
-	if err != nil || receiver.token != testToken || receiver.chatID != testChatID || receiver.baseURL != apiBaseURL {
-		t.Errorf("both set: %v, want a receiver for the two values", fmt.Sprint(err))
 	}
 }

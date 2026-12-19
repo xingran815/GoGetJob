@@ -189,12 +189,6 @@ func (message alertMessage) withAddressesAsText() alertMessage {
 	return message
 }
 
-// withoutFeedback returns the message without like and dislike.
-func (message alertMessage) withoutFeedback() alertMessage {
-	message.feedback = nil
-	return message
-}
-
 // DescribeAlert shows the message of one alert as text, for `gogetjob
 // notify -job N`: the text Telegram gets, the buttons with their addresses,
 // and what the text cannot show:
