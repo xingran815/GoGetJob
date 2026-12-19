@@ -504,7 +504,7 @@ func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 }
 
 // checkAnswer decodes the scorer's answer (decodeJobScore), cuts junk off
-// the summary, fits and gap (trimSummaryJunk), rejects a broken answer
+// the summary, fits and gap (trimJunkAtEnd), rejects a broken answer
 // (checkNotBroken), removes the quotes that are not in the job text
 // (keepFoundQuotes, keepFoundRedFlags) and computes overall. A decode error
 // or a broken answer is an error for this job; a removed quote is not.
@@ -513,9 +513,9 @@ func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (chec
 	if err != nil {
 		return checkedAnswer{}, err
 	}
-	score.Summary = trimSummaryJunk(score.Summary)
-	score.Fits = trimSummaryJunk(score.Fits)
-	score.Gap = trimSummaryJunk(score.Gap)
+	score.Summary = trimJunkAtEnd(score.Summary)
+	score.Fits = trimJunkAtEnd(score.Fits)
+	score.Gap = trimJunkAtEnd(score.Gap)
 	if err := checkNotBroken(score); err != nil {
 		return checkedAnswer{}, err
 	}
@@ -590,14 +590,14 @@ func decodeJobScore(text string) (JobScore, error) {
 //	                     or a currency sign
 var junkAtEnd = regexp.MustCompile("(</?[a-zA-Z][^<>]*>|```\\w*|[^\\p{L}\\p{M}\\p{N}.)!?%+#…\\p{Sc}])+$")
 
-// trimSummaryJunk cuts junk off the end of the model's summary (also fits
+// trimJunkAtEnd cuts junk off the end of the model's summary (also fits
 // and gap). A closing quote or ] at the very end goes too: it is junk more
 // often than not.
 //
 //	"It fits.}</br>"                    → "It fits."
 //	"It fits.}</parameter>}</invoke>"   → "It fits."
 //	"It needs C++ (remote)"             → unchanged
-func trimSummaryJunk(summary string) string {
+func trimJunkAtEnd(summary string) string {
 	return junkAtEnd.ReplaceAllString(summary, "")
 }
 
