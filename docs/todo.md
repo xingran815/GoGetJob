@@ -191,8 +191,8 @@ Which companies need which client is in the private
      are not job pages (the sitemap of a whole website), and a list page
      that redirects (`/` to `/de/`) and names only the page it lands on;
      the line's `first:` URL is the only hint. Boards added before are
-     not checked (that is for `company check`). There is no `company
-     remove`: a wrong slug is corrected in the database (`ats_slug`).
+     not checked (that is for `company check`). A wrong slug is never
+     changed: `company deactivate <id>`, then add the board again (#25).
    - A page that fails 3 polls in a row before it was ever read is taken
      as "no job here" (one log line), so the board can finish without it.
    - A new big board fails its first polls (1,184 pages = 6 polls = 3

@@ -29,14 +29,14 @@ func TestMigrate011_LastErrorOnADatabaseWithRows(t *testing.T) {
 	}
 
 	type companyRow struct {
-		name, ats, slug                       string
-		careersURL                            sql.NullString
-		active                                int
-		lastPolledAt, lastSuccessAt           sql.NullString
-		consecutiveFailures                   int
-		createdAt                             string
-		lastError                             sql.NullString
-		jobsOfCompany, companyInfosPointingAt int
+		name, ats, slug             string
+		careersURL                  sql.NullString
+		active                      int
+		lastPolledAt, lastSuccessAt sql.NullString
+		consecutiveFailures         int
+		createdAt                   string
+		lastError                   sql.NullString
+		jobs, companyInfos          int // rows of the child tables that point at the company
 	}
 	text := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
 	want := map[int]companyRow{
@@ -55,7 +55,7 @@ func TestMigrate011_LastErrorOnADatabaseWithRows(t *testing.T) {
 			FROM companies
 			WHERE id = ?`, id).
 			Scan(&got.name, &got.ats, &got.slug, &got.careersURL, &got.active, &got.lastPolledAt, &got.lastSuccessAt,
-				&got.consecutiveFailures, &got.createdAt, &got.lastError, &got.jobsOfCompany, &got.companyInfosPointingAt)
+				&got.consecutiveFailures, &got.createdAt, &got.lastError, &got.jobs, &got.companyInfos)
 		if err != nil {
 			t.Fatalf("read company %d: %v", id, err)
 		}
