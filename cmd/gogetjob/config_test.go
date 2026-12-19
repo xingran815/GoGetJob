@@ -508,6 +508,7 @@ func TestLoadServeAddr(t *testing.T) {
 
 		// --- other mistakes ---
 		{name: "no port", content: "serve:\n  addr: 127.0.0.1\n", wantErr: "serve.addr: want host:port"},
+		{name: "empty port", content: "serve:\n  addr: \"127.0.0.1:\"\n", wantErr: "serve.addr: want host:port"},
 		{name: "unknown key (typo)", content: "serve:\n  address: 127.0.0.1:8080\n", wantErr: "field address not found"},
 	}
 	for _, tt := range tests {

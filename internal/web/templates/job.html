@@ -25,6 +25,9 @@
 
 {{with .NewestScore}}
 <h2>Score <span class="score">{{printf "%.1f" .Overall}}</span></h2>
+{{if .IsJobChanged}}
+<p class="warning">the job changed after this score: quotes and cap may not match the job text below</p>
+{{end}}
 {{if not .Details}}
 <p class="warning">this score cannot be shown in full</p>
 {{else if .IsCapped}}

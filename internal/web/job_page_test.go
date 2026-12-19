@@ -124,8 +124,8 @@ func addScore(t *testing.T, db *sql.DB, jobID int64, score testScore) {
 		jobID, score.overall, score.categoriesJSON, score.summary, score.salary, score.promptVersion, score.createdAt, score.resultJSON)
 }
 
-// get asks the handler for path and returns the status and the raw body.
-func get(t *testing.T, db *sql.DB, path string) (status int, body string) {
+// getPath asks the handler for path and returns the status and the raw body.
+func getPath(t *testing.T, db *sql.DB, path string) (status int, body string) {
 	t.Helper()
 	answer := httptest.NewRecorder()
 	NewHandler(db).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, path, nil))
@@ -136,7 +136,7 @@ func get(t *testing.T, db *sql.DB, path string) (status int, body string) {
 // "&#39;" is "'" again.
 func getJobPage(t *testing.T, db *sql.DB, jobID int64) string {
 	t.Helper()
-	status, body := get(t, db, fmt.Sprintf("/jobs/%d", jobID))
+	status, body := getPath(t, db, fmt.Sprintf("/jobs/%d", jobID))
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body:\n%s", status, body)
 	}
@@ -292,6 +292,20 @@ func TestJobPage_MarksARedFlagWithAnInventedQuote(t *testing.T) {
 	wantNoTexts(t, page, "capped at 3")
 }
 
+// The quotes are checked against the job text of today. After a change an
+// honest quote can be gone and the cap with it, so the page says why.
+func TestJobPage_SaysWhenTheJobChangedAfterTheScore(t *testing.T) {
+	const note = "the job changed after this score"
+	db, _ := newTestDB(t)
+	jobID := addJob(t, db, goodJob())
+	addScore(t, db, jobID, scoreOf(t, goodAnswer(), 7.8)) // created at 2026-12-03T08:30:00Z
+
+	mustExec(t, db, `UPDATE jobs SET content_changed_at = '2026-12-03T08:30:00Z'`) // the same run
+	wantNoTexts(t, getJobPage(t, db, jobID), note)
+	mustExec(t, db, `UPDATE jobs SET content_changed_at = '2026-12-03T09:00:00Z', description = 'A new text.'`)
+	wantTexts(t, getJobPage(t, db, jobID), note)
+}
+
 // ---------------------------------------------------------------------------
 // 3. The job
 // ---------------------------------------------------------------------------
@@ -339,12 +353,18 @@ func TestJobPage_ScriptInAnyTextIsEscaped(t *testing.T) {
 	mustExec(t, db, `UPDATE jobs SET location = ?, employment_type = ?`, script("location"), script("employment type"))
 	mustExec(t, db, `UPDATE applications SET reason = ?, error = ?`, script("state reason"), script("error"))
 
-	status, body := get(t, db, fmt.Sprintf("/jobs/%d", jobID))
+	status, body := getPath(t, db, fmt.Sprintf("/jobs/%d", jobID))
 
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", status)
 	}
 	wantNoTexts(t, body, "<script")
+	// The job text holds both quotes too, so each must be there twice.
+	for _, place := range []string{"quote", "flag quote"} {
+		if count := strings.Count(body, "alert(&#39;"+place+"&#39;)"); count != 2 {
+			t.Errorf("%s is on the page %d times, want 2: in the score and in the job text", place, count)
+		}
+	}
 	for _, place := range []string{"company", "title", "text", "reason", "quote", "flag", "flag quote", "summary", "salary", "url",
 		"location", "employment type", "state reason", "error"} {
 		wantTexts(t, body, "&lt;script&gt;alert(&#39;"+place+"&#39;)&lt;/script&gt;")
@@ -386,7 +406,7 @@ func TestHandler_UnknownAddressIs404(t *testing.T) {
 	addJob(t, db, goodJob())
 	for _, path := range []string{"/jobs/999", "/jobs/0", "/jobs/-1", "/jobs/abc", "/jobs/1x", "/jobs/99999999999999999999",
 		"/jobs/1/more", "/jobs/", "/jobs", "/", "/static/", "/static/other.css"} {
-		if status, _ := get(t, db, path); status != http.StatusNotFound {
+		if status, _ := getPath(t, db, path); status != http.StatusNotFound {
 			t.Errorf("GET %s: status = %d, want 404", path, status)
 		}
 	}
@@ -407,7 +427,7 @@ func TestHandler_ServesTheCSSThePageNames(t *testing.T) {
 func TestHandler_DatabaseErrorIs500WithoutItsText(t *testing.T) {
 	db, _ := newTestDB(t)
 	db.Close()
-	status, body := get(t, db, "/jobs/1")
+	status, body := getPath(t, db, "/jobs/1")
 	if status != http.StatusInternalServerError || strings.Contains(body, "database") {
 		t.Errorf("status = %d, body = %q, want 500 without the error's text", status, body)
 	}

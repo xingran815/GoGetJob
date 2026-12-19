@@ -37,6 +37,7 @@ type jobDetails struct {
 	DelistedAt     string
 	PostingURL     string
 	FirstSeenAt    string
+	ChangedAt      string // the last change of title, location or text (content_changed_at)
 	Text           string // jobs.description, plain text
 	State          string // "" = the job has no applications row
 	StateReason    string // why it was filtered out, e.g. "location: US only"
@@ -66,7 +67,8 @@ type scoreRow struct {
 // newestScore is the score the page shows in full.
 type newestScore struct {
 	scoreRow
-	Details *match.SavedScore // what the JSON columns say; nil = they cannot be read
+	IsJobChanged bool              // the job changed after this score: its quotes are checked against a newer text
+	Details      *match.SavedScore // what the JSON columns say; nil = they cannot be read
 }
 
 // IsCapped reports whether the cap of #63 holds for this score. A score
@@ -132,7 +134,8 @@ func loadJobPage(ctx context.Context, db *sql.DB, jobID int64) (jobPage, error) 
 		return page, nil
 	}
 
-	page.NewestScore = &newestScore{scoreRow: scores[0]}
+	// Both times are UTC RFC 3339 text, so they compare correctly as strings.
+	page.NewestScore = &newestScore{scoreRow: scores[0], IsJobChanged: job.ChangedAt > scores[0].CreatedAt}
 	page.OlderScores = scores[1:]
 	details, err := match.ReadSavedScore(scores[0].CategoriesJSON, scores[0].ResultJSON, job.Text)
 	if err != nil {
@@ -150,14 +153,14 @@ func loadJobDetails(ctx context.Context, db *sql.DB, jobID int64) (jobDetails, e
 	// LEFT JOIN: a job delisted before migration 003 has no applications row.
 	err := db.QueryRowContext(ctx, `
 		SELECT c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
-		       COALESCE(j.delisted_at, ''), j.url, j.first_seen_at, COALESCE(j.description, ''),
+		       COALESCE(j.delisted_at, ''), j.url, j.first_seen_at, COALESCE(j.content_changed_at, ''), COALESCE(j.description, ''),
 		       COALESCE(a.state, ''), COALESCE(a.reason, ''), COALESCE(a.error, ''), COALESCE(a.attempts, 0)
 		FROM jobs j
 		JOIN companies c         ON c.id = j.company_id
 		LEFT JOIN applications a ON a.job_id = j.id
 		WHERE j.id = ?`, jobID).Scan(
 		&job.Company, &job.Title, &job.Location, &job.EmploymentType, &job.IsHidden,
-		&job.DelistedAt, &job.PostingURL, &job.FirstSeenAt, &job.Text,
+		&job.DelistedAt, &job.PostingURL, &job.FirstSeenAt, &job.ChangedAt, &job.Text,
 		&job.State, &job.StateReason, &job.StateError, &job.Attempts)
 	if err != nil {
 		return jobDetails{}, fmt.Errorf("load job %d: %w", jobID, err)

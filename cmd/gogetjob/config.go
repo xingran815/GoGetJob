@@ -501,6 +501,9 @@ func loadServeAddr(path string) (*net.TCPAddr, error) {
 		text = defaultServeAddr
 	}
 	addr, err := net.ResolveTCPAddr("tcp", text)
+	if err == nil && strings.HasSuffix(text, ":") {
+		err = errors.New("missing port") // else Go takes port 0: a random one on every start
+	}
 	if err != nil {
 		return nil, fmt.Errorf("config %s: serve.addr: want host:port like %s, got %q: %w", path, defaultServeAddr, text, err)
 	}

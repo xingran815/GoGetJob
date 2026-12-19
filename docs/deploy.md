@@ -263,6 +263,12 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
 
 1. **The new binary first** (Steps, above). An older binary stops on a key
    it does not know, so a `serve:` block before the binary stops every poll.
+   `serve` never migrates, so migrate before it starts (it waits for a poll
+   that still runs):
+
+   ```bash
+   ssh <vm> 'cd gogetjob && flock data/poll.lock bin/gogetjob migrate'
+   ```
 2. **Then the two keys** in `config.yaml` on the VM (values made up;
    `tailscale ip -4` on the VM prints the real address):
 
@@ -305,8 +311,9 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
    alert, or `http://<vm-tailscale-name>:8080/jobs/<id>` with a job id from
    the database. `/` and `/jobs` answer 404 until the job list exists (#74).
 
-- After every later deploy: `sudo systemctl restart gogetjob-serve`. Until
-  then the old binary goes on running.
+- After every later deploy: first `migrate` as in step 1, then `sudo
+  systemctl restart gogetjob-serve`. Until then the old binary goes on
+  running. On an old schema, pages can answer 500.
 - Is it running, and why not: `systemctl status gogetjob-serve` and
   `journalctl -u gogetjob-serve -n 50`. The first line names the address:
   `serve: listening on http://100.64.0.7:8080`.
