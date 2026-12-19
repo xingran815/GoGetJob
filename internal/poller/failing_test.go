@@ -5,9 +5,11 @@ package poller
 //
 //   - A failed fetch stores its error text in companies.last_error, at most
 //     500 characters, without the board's name in front. A rate-limited
-//     fetch (429) stores it too. A good fetch clears it.
-//   - After the summary line, Run logs one line per active board whose last
-//     good read is more than 24 hours ago (store.Company.FailingDays).
+//     fetch (429) stores it too. A good fetch clears it, also when the save
+//     after it fails.
+//   - After the summary line, Run logs one line per active board of this run
+//     whose last good read is more than 24 hours ago
+//     (store.Company.FailingDays).
 //
 // All companies are made up.
 
@@ -71,6 +73,21 @@ func TestRun_LastErrorIsCutTo500Characters(t *testing.T) {
 
 	if got, want := getLastError(t, db, acme).String, strings.Repeat("ü", 500); got != want {
 		t.Errorf("last_error has %d characters, want the first 500 of the error", len([]rune(got)))
+	}
+}
+
+// A site can put any character into an error. A line break or an escape code
+// would break the table of `company list` and the log.
+func TestRun_LastErrorIsOneLineWithoutControlCharacters(t *testing.T) {
+	db := newTestDB(t)
+	acme := addCompany(t, db, "acme", "greenhouse", true)
+	src := newFakeSource()
+	src.fail("acme", errors.New("greenhouse acme: site query [a\nb\tc\x1b[2J\u202e]: status 400"))
+
+	run(t, db, src, t1)
+
+	if got, want := getLastError(t, db, acme).String, "site query [a b c [2J ]: status 400"; got != want {
+		t.Errorf("last_error = %q, want %q", got, want)
 	}
 }
 
@@ -138,12 +155,16 @@ func TestRun_LogsOneLinePerBoardThatFailsForADay(t *testing.T) {
 	}
 }
 
-// The board is read but every save fails: the line still comes, and says
-// that no fetch error is stored.
+// The board failed once, then answers again, but the save fails: the line
+// still comes, and does not blame the old fetch error.
 func TestRun_FailingLineForABoardThatCannotBeSaved(t *testing.T) {
 	db := newTestDB(t)
 	acme := addCompany(t, db, "acme", "greenhouse", true)
 	setTimes(t, db, acme, ts(t1), "")
+	src := newFakeSource()
+	src.fail("acme", fmt.Errorf("greenhouse acme: status 404: %w", source.ErrNotFound))
+	run(t, db, src, t1)
+	src.set("acme")
 	if _, err := db.Exec(`
 		CREATE TRIGGER fail_mark_success BEFORE UPDATE OF last_success_at ON companies
 		BEGIN SELECT RAISE(ABORT, 'test: mark success fails'); END`); err != nil {
@@ -151,7 +172,7 @@ func TestRun_FailingLineForABoardThatCannotBeSaved(t *testing.T) {
 	}
 	logged := captureLog(t)
 
-	err := runCfg(db, newFakeSource(), Config{Now: func() time.Time { return t1.Add(48 * time.Hour) }})
+	err := runCfg(db, src, Config{Now: func() time.Time { return t1.Add(48 * time.Hour) }})
 
 	if err == nil {
 		t.Fatal("Run returned nil, want the save error")
