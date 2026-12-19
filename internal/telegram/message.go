@@ -47,7 +47,7 @@ const topFitMarker = "🟢 TOP FIT"
 type alertMessage struct {
 	text     string          // plain text (no parse_mode), so "<b>" or "*" in a job's text arrive as they are
 	entities []messageEntity // the bold title of a top fit; nil = nothing is bold
-	buttons  []linkButton    // one row below the text; nil = no buttons
+	buttons  []messageButton // one row below the text; nil = no buttons
 	isSilent bool            // the phone makes no sound
 }
 
@@ -59,8 +59,8 @@ type messageEntity struct {
 	Length int    `json:"length"`
 }
 
-// linkButton is a button that opens an address.
-type linkButton struct {
+// messageButton is a button that opens an address.
+type messageButton struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
 }
@@ -149,9 +149,9 @@ func shortReason(alert match.Alert) string {
 
 // addressButtons are the buttons of an alert: the company's posting, and
 // our job page when notify.base_url is set.
-func addressButtons(alert match.Alert) []linkButton {
-	var buttons []linkButton
-	for _, candidate := range []linkButton{
+func addressButtons(alert match.Alert) []messageButton {
+	var buttons []messageButton
+	for _, candidate := range []messageButton{
 		{Text: "Open posting", URL: toOneLine(alert.PostingURL)},
 		{Text: "Details", URL: toOneLine(alert.JobPageURL)},
 	} {
