@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -21,7 +22,9 @@ const companyUsage = `usage:
                                                 (jsonld slug: the https list URL, a sitemap or a careers page,
                                                  e.g. https://jobs.example.com/sitemap.xml; an optional
                                                  #filter keeps only URLs that contain it: ...sitemap.xml#/job/)
-  gogetjob company list`
+  gogetjob company list
+  gogetjob company deactivate <id>              the poll skips the board; its listed jobs are delisted
+  gogetjob company activate <id>                the poll reads the board again`
 
 // runCompany handles `gogetjob company ...` until the web UI manages
 // companies (Phase 3). args are the words after "company". sources are the
@@ -59,9 +62,47 @@ func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Sourc
 		}
 		printCompanies(out, companies)
 		return nil
+	case "deactivate", "activate":
+		return switchCompany(ctx, db, args, out)
 	default:
 		return fmt.Errorf("unknown company command %q\n%s", args[0], companyUsage)
 	}
+}
+
+// switchCompany handles `company deactivate <id>` and `company activate
+// <id>`; args are these two words. It sends no request to the board, and
+// prints what it changed.
+func switchCompany(ctx context.Context, db *sql.DB, args []string, out io.Writer) error {
+	if len(args) != 2 {
+		return errors.New(companyUsage)
+	}
+	companyID, err := strconv.ParseInt(args[1], 10, 64)
+	if err != nil {
+		return fmt.Errorf("company %s: %q is not a company id; `gogetjob company list` shows the ids", args[0], args[1])
+	}
+
+	var result store.CompanySwitch
+	if args[0] == "deactivate" {
+		result, err = store.DeactivateCompany(ctx, db, companyID, time.Now())
+	} else {
+		result, err = store.ActivateCompany(ctx, db, companyID)
+	}
+	if err != nil {
+		return err
+	}
+
+	company := fmt.Sprintf("company %d: %s (%s/%s)", companyID, result.Company.Name, result.Company.ATS, result.Company.Slug)
+	switch {
+	case !result.HasChanged && result.Company.Active:
+		fmt.Fprintf(out, "%s is already on, nothing changed\n", company)
+	case !result.HasChanged:
+		fmt.Fprintf(out, "%s is already off, nothing changed\n", company)
+	case result.Company.Active:
+		fmt.Fprintf(out, "activated %s, the next poll reads its board\n", company)
+	default:
+		fmt.Fprintf(out, "deactivated %s, jobs delisted: %d\n", company, result.DelistedJobs)
+	}
+	return nil
 }
 
 // checkSlug asks the client of ats whether slug has the form that ATS
@@ -145,23 +186,26 @@ func namesOnlyItsOwnPage(slug string, jobURLs []string) bool {
 	return true
 }
 
-// howToCorrectSlug says what to do after a warning: there is no `company
-// remove` yet, and adding the board again under the right slug would keep
-// the wrong one, which every poll still asks for.
+// howToCorrectSlug says what to do after a warning. A slug is never changed:
+// the wrong row is switched off, else every poll still asks for it.
 func howToCorrectSlug(companyID int64) string {
-	return fmt.Sprintf("To correct it, change ats_slug of company %d in the database; adding the board again makes a second one.", companyID)
+	return fmt.Sprintf("To correct it, run `gogetjob company deactivate %d` and add the board again with the right slug.", companyID)
 }
 
 func printCompanies(out io.Writer, companies []store.Company) {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tNAME\tATS\tSLUG\tACTIVE\tFAILS\tLAST SUCCESS")
+	fmt.Fprintln(w, "ID\tNAME\tATS\tSLUG\tACTIVE\tFAILS\tLAST SUCCESS\tLAST ERROR")
 	for _, c := range companies {
 		lastSuccess := "-"
 		if c.LastSuccessAt.Valid {
 			lastSuccess = c.LastSuccessAt.String
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%d\t%s\n",
-			c.ID, c.Name, c.ATS, c.Slug, c.Active, c.ConsecutiveFailures, lastSuccess)
+		lastError := "-"
+		if c.LastError.Valid {
+			lastError = c.LastError.String
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%t\t%d\t%s\t%s\n",
+			c.ID, c.Name, c.ATS, c.Slug, c.Active, c.ConsecutiveFailures, lastSuccess, lastError)
 	}
 	w.Flush()
 }

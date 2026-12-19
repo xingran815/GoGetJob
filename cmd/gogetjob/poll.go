@@ -174,7 +174,7 @@ func fetchAndSave(ctx context.Context, companyPoller *poller.Poller) error {
 		return nil
 	}
 	return fmt.Errorf("%w; nothing is lost, the next run tries again; "+
-		"decision needed: fix the cause, or skip the company (set companies.active = 0):\n%w",
+		"decision needed: fix the cause, or skip the company (gogetjob company deactivate <id>):\n%w",
 		errSavesFailed, savesErr)
 }
 
