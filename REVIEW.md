@@ -13,15 +13,18 @@ test: go build ./... && go test ./...
 lint: f=$(gofmt -l .); [ -z "$f" ] || printf "would reformat %s\n" $f; go vet ./...; v=$?; staticcheck ./...; s=$?; [ -z "$f" ] && [ $v -eq 0 ] && [ $s -eq 0 ]
 test_network: false
 test_timeout_min: 10
-# Deep review for the code that writes jobs and delists them: a mistake there loses or hides jobs without
-# an error. internal/store/migrations/ and .github/workflows/ are Deep already.
-sensitive_paths: [internal/poller/]
+# Deep review for the code that writes jobs, delists, scores and alerts them: a mistake there loses or hides
+# jobs without an error. internal/store/migrations/ and .github/workflows/ are Deep already.
+sensitive_paths: [internal/poller/, internal/match/]
 ---
 # Review rules
 
-GoGetJob is a one-person job search tool: `gogetjob poll` runs from cron, fetches job boards, stores the jobs
-in SQLite and filters them. Nobody watches a run, so the worst bug is a quiet one: a job that is lost, delisted
-by mistake or dropped by a filter without a trace. The owner is learning Go and reads every line.
+GoGetJob is a one-person job search tool. `gogetjob poll` runs from cron: it fetches job boards, stores the
+jobs in SQLite, filters them, reads their details, scores them with the Claude API and sends the good ones as
+Telegram alerts. `gogetjob serve` shows the jobs in a web UI, reached only through the owner's Tailscale
+network. Nobody watches a run, so the worst bug is a quiet one: a job that is lost, delisted by mistake,
+dropped by a filter, scored wrong or never alerted, without a trace. The owner is learning Go and reads every
+line.
 
 ## Important when broken
 
@@ -31,6 +34,8 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
 - **Sentinel errors stay checkable.** HTTP 404 is `source.ErrNotFound`, 429 is `source.ErrRateLimited`, wrapped
   with `%w` and checked with `errors.Is`. A rate limit is not a failure: it adds nothing to
   `consecutive_failures` or `attempts`.
+- **Every source waits before each request**: it calls `source.WaitBeforeRequest(ctx)` right before every
+  request, list and detail alike. The request limits are in `docs/design.md`, "Request limits".
 - **Every response body is read through a size limit** (`decodeBody`, `decodeXMLBody`, `maxBodyBytes`), and
   every request carries the caller's `ctx` and the tool's `userAgent` (except Workday through the Python
   worker, which sends Chrome's User-Agent, #35).
@@ -58,8 +63,26 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
   No retry, no redirect following, no sleep (Go does the pacing), and the body is read at most
   `max_body_bytes + 1`. In Go, `pythonTransport` turns every other outcome (crash, other exit code, bad JSON,
   output over the cap, cancel) into an error, so `Fetch` returns `(nil, err)`.
-- **Tests never call a real job board.** They use `httptest` servers and files in `testdata/`. A test that
-  needs the network also fails in the bot's test run, which is offline.
+- **Every scoring call leaves a record**: one `score_calls` row per call to the Claude API, failed calls too
+  (#58), and every call counts for the cap per day, also when its answer is thrown away. A call that leaves no
+  row lets the run spend past the cap and hides what went wrong.
+- **A broken answer is never saved as a score.** An answer cut off, without a text block, not the expected
+  JSON, or caught by `checkNotBroken` (#64) is an error for that job: it stays `detailed`, `attempts` + 1.
+- **Account errors stop the run.** An error that every following call would get too (400, 401, 402, 403, 404,
+  429, 529; `ErrScoreSystemic`) stops the scoring run; it is not counted as a failure of each job (#55).
+- **A deal-breaker caps the score at 3** (#63): a red flag marked `deal_breaker`, or a ruled-out level, keeps
+  the job's overall score at 3 or below.
+- **One alert per job.** A job is alerted once: the move from `scored` to `notified` keeps its
+  `AND state = ...` guard, and a failed send leaves the job to be sent again, not marked as sent.
+- **Every alert send leaves a record**: one `alert_sends` row per send, failed ones too (#59).
+- **No secret leaves the process**: the bot token, the chat id and the Anthropic API key never appear in a
+  `score_calls` or `alert_sends` row, an error text, a log line or a web page.
+- **The web UI stays private.** `serve` never listens on every network of the machine (`0.0.0.0`, `::`): only
+  on the local machine or the Tailscale address. Pages are made with `html/template`, never by joining
+  strings into HTML, so text from a job board cannot run as a script.
+- **Tests never call a real job board, the Claude API or Telegram.** They use `httptest` servers, files in
+  `testdata/` and the fake scorer and fake sender. A test that needs the network also fails in the bot's test
+  run, which is offline. The one exception, `score_live_test.go`, skips unless `ANTHROPIC_LIVE=1` is set.
 
 ## Also check (Nit unless it causes a failure above)
 
@@ -68,9 +91,10 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
 - A new ATS client follows the existing ones: same constructor shape, same error mapping, a fixture in
   `testdata/`, tests for 404, 429, an empty board and a too-large body, and its name added wherever the others
   are listed (the `companies.ats` CHECK in a new migration, `company add`, `CLAUDE.md`).
-- Names: a decision is `keep`, `drop` or `unknown`; states are the DB values (`new`, `kept`, `detailed`,
-  `filtered_out`). Report a second word for an idea that already has one, an abbreviation that must be decoded,
-  or a function whose name doesn't say what it does. One Nit per name, with the proposed name.
+- Names: a decision is `keep`, `drop` or `unknown`; states are the DB values of
+  `internal/store/migrations/003_match_states.sql` (`new`, `detailed`, `filtered_out`, `scored`, `notified`,
+  `approved`, `applying`, `submitted`, `failed`, `skipped`). Report a second word for an idea that already has
+  one, an abbreviation that must be decoded, or a function whose name doesn't say what it does. One Nit per name, with the proposed name.
 - A rename mixed into a behaviour change: say so once, in the summary. Renames belong in their own commit.
 - Error strings: lower case, no trailing period, they name the thing that failed (`"delist jobs for company
   %d: %w"`). Log lines start with the stage and use `key=value`.
@@ -84,13 +108,15 @@ by mistake or dropped by a filter without a trace. The owner is learning Go and 
 ## Don't report
 
 - gofmt, `go vet` and staticcheck findings: the lint step posts them.
-- `internal/match/golden_test.go` being skipped: it needs the private `profile/` files and runs only on the
-  owner's machine. Don't ask for those files to be committed.
+- Tests that skip outside the owner's machine: `internal/match/golden_test.go` and `rank_golden_test.go` need
+  the private `profile/` files, and `score_live_test.go` needs `ANTHROPIC_LIVE=1` and costs money. Don't ask
+  for those files to be committed or for the live test to run.
 - The open items in `docs/todo.md` (e.g. `Poller.Run` must not run concurrently, no clean shutdown on Ctrl-C),
   unless the PR makes one of them worse.
 - Fields that look redundant (e.g. an `isRemote` flag next to a location): ATS fields are kept for later
   analysis on purpose.
-- Missing features of later phases (scoring, alerts, web UI, apply agent): see Status in `CLAUDE.md`.
+- Missing features of later phases (tailored CV and cover letter, apply agent, growing the company list): see
+  Status in `CLAUDE.md`.
 - The Workday worker sending as Chrome (`impersonate="chrome"`, Chrome's User-Agent and headers): decided in
   #35.
 - Python worker tests skipped in the bot's test run: the image has no curl_cffi; CI runs them.
