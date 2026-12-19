@@ -1,0 +1,237 @@
+package store
+
+// Rules of the answers to a job (issue #73), checked here:
+//
+//   - Every answer adds one row; the newest row of the job counts.
+//   - A Telegram tap is saved once, however often Telegram delivers it.
+//   - An unknown job and an unknown verdict save nothing.
+//   - docs/queries/feedback.sql counts alerts, each with the newest answer
+//     of its job.
+//
+// All data here is made up.
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+var answeredAt = time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+
+// addJobs adds one company with jobs 1 to count.
+func addJobs(t *testing.T, db *sql.DB, count int) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (1, 'Acme', 'greenhouse', 'acme')`)
+	for id := 1; id <= count; id++ {
+		mustExec(t, db, `INSERT INTO jobs (id, company_id, source_job_id, title, url, content_hash, first_seen_at, last_seen_at)
+			VALUES (?, 1, ?, 't', 'u', 'h', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`, id, fmt.Sprint(id))
+	}
+}
+
+func mustSaveFeedback(t *testing.T, db *sql.DB, feedback Feedback) {
+	t.Helper()
+	if err := SaveFeedback(t.Context(), db, feedback, answeredAt); err != nil {
+		t.Fatalf("SaveFeedback(%+v): %v", feedback, err)
+	}
+}
+
+func countFeedback(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM feedback`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestFeedback_NewestAnswerCounts(t *testing.T) {
+	db := openTestDB(t)
+	addJobs(t, db, 2)
+
+	newest, err := LoadNewestFeedback(t.Context(), db, 1)
+	if err != nil || newest != nil {
+		t.Fatalf("before the first answer: %+v, %v; want nil, nil", newest, err)
+	}
+
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictLike})
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike, Reason: "wrong level"})
+	mustSaveFeedback(t, db, Feedback{JobID: 2, Verdict: VerdictLike}) // another job, later
+
+	newest, err = LoadNewestFeedback(t.Context(), db, 1)
+	want := &Feedback{JobID: 1, Verdict: VerdictDislike, Reason: "wrong level", CreatedAt: "2026-12-05T09:30:00Z"}
+	if err != nil || !reflect.DeepEqual(newest, want) {
+		t.Errorf("newest = %+v, %v; want %+v", newest, err, want)
+	}
+	if count := countFeedback(t, db); count != 3 {
+		t.Errorf("feedback has %d rows, want 3: one per answer", count)
+	}
+}
+
+func TestSaveFeedback_TapIsSavedOnce(t *testing.T) {
+	db := openTestDB(t)
+	addJobs(t, db, 1)
+	like := Feedback{JobID: 1, Verdict: VerdictLike, TelegramCallbackID: "tap-1"}
+
+	mustSaveFeedback(t, db, like)
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike}) // the job page, in between
+	mustSaveFeedback(t, db, like)                                        // delivered again
+
+	if count := countFeedback(t, db); count != 2 {
+		t.Errorf("feedback has %d rows, want 2: the tap once, and the job page's answer", count)
+	}
+	if newest, err := LoadNewestFeedback(t.Context(), db, 1); err != nil || newest.Verdict != VerdictDislike {
+		t.Errorf("newest = %+v, %v; want the later dislike: an old tap must not win again", newest, err)
+	}
+}
+
+func TestSaveFeedback_WhatCannotBeRightSavesNothing(t *testing.T) {
+	db := openTestDB(t)
+	addJobs(t, db, 1)
+
+	err := SaveFeedback(t.Context(), db, Feedback{JobID: 99, Verdict: VerdictLike, TelegramCallbackID: "tap-1"}, answeredAt)
+	if !errors.Is(err, ErrUnknownJob) {
+		t.Errorf("job 99: err = %v, want ErrUnknownJob", err)
+	}
+	err = SaveFeedback(t.Context(), db, Feedback{JobID: 1, Verdict: "love", TelegramCallbackID: "tap-2"}, answeredAt)
+	if err == nil || errors.Is(err, ErrUnknownJob) {
+		t.Errorf("verdict love: err = %v, want the CHECK to refuse it", err)
+	}
+	if count := countFeedback(t, db); count != 0 {
+		t.Errorf("feedback has %d rows, want none", count)
+	}
+}
+
+// 013 on a database that already holds an answer, written by hand.
+func TestMigrate013_FeedbackOnADatabaseWithRows(t *testing.T) {
+	db := openDBBefore(t, "migrations/013")
+	addJobs(t, db, 1)
+	mustExec(t, db, `INSERT INTO feedback (job_id, verdict, reason, created_at) VALUES (1, 'dislike', 'by hand', '2026-12-04T00:00:00Z')`)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate (013): %v", err)
+	}
+
+	newest, err := LoadNewestFeedback(t.Context(), db, 1)
+	want := &Feedback{JobID: 1, Verdict: VerdictDislike, Reason: "by hand", CreatedAt: "2026-12-04T00:00:00Z"}
+	if err != nil || !reflect.DeepEqual(newest, want) {
+		t.Errorf("the old row = %+v, %v; want %+v", newest, err, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// docs/queries/feedback.sql
+// ---------------------------------------------------------------------------
+
+// runQueryFile runs every SELECT of a file in docs/queries and returns the
+// rows of each as text, "a|b|c". Lines that start with "." are commands of
+// the sqlite3 program and are left out; a ";" ends a query.
+func runQueryFile(t *testing.T, db *sql.DB, fileName string) [][]string {
+	t.Helper()
+	data, err := os.ReadFile("../../docs/queries/" + fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sqlLines []string
+	for line := range strings.Lines(string(data)) {
+		if !strings.HasPrefix(line, ".") && !strings.HasPrefix(line, "--") {
+			sqlLines = append(sqlLines, line)
+		}
+	}
+	var results [][]string
+	for query := range strings.SplitSeq(strings.Join(sqlLines, ""), ";") {
+		if strings.TrimSpace(query) != "" {
+			results = append(results, queryAsText(t, db, query))
+		}
+	}
+	return results
+}
+
+func queryAsText(t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatalf("%v in:\n%s", err, query)
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for rows.Next() {
+		values, targets := make([]sql.NullString, len(columns)), make([]any, len(columns))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatal(err)
+		}
+		texts := make([]string, len(values))
+		for i, value := range values {
+			texts[i] = value.String
+		}
+		lines = append(lines, strings.Join(texts, "|"))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func TestFeedbackQuery_CountsTheNewestAnswerPerAlert(t *testing.T) {
+	db := openTestDB(t)
+	addJobs(t, db, 9)
+	addAlert := func(jobID int64, overall float64, sendError any) {
+		t.Helper()
+		mustExec(t, db, `INSERT INTO scores (job_id, overall, categories, reasoning, model, prompt_version) VALUES (?, ?, '{}', 'r', 'm', 'p')`, jobID, overall)
+		mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, error, duration_ms)
+			VALUES (?, '2026-12-05T08:00:00Z', (SELECT MAX(id) FROM scores), 'text', ?, 1)`, jobID, sendError)
+	}
+
+	// Job 1: like, then dislike, then a reason. Only the last row counts.
+	addAlert(1, 8.6, nil)
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictLike})
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike})
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictDislike, Reason: "wrong level"})
+	// Job 2: alerted twice (a crash), one answer. It counts once.
+	addAlert(2, 8.5, nil)
+	addAlert(2, 8.5, nil)
+	mustSaveFeedback(t, db, Feedback{JobID: 2, Verdict: VerdictLike})
+	// Job 3: 5.9999999999999991 is how 6.0 can come out of the weights.
+	addAlert(3, 5.9999999999999991, nil)
+	mustSaveFeedback(t, db, Feedback{JobID: 3, Verdict: VerdictLike, Reason: "nice team"})
+	// Jobs 4 and 5: the same range, own words and no reason.
+	addAlert(4, 6.4, nil)
+	mustSaveFeedback(t, db, Feedback{JobID: 4, Verdict: VerdictDislike, Reason: "too much travel"})
+	addAlert(5, 6.49, nil)
+	mustSaveFeedback(t, db, Feedback{JobID: 5, Verdict: VerdictDislike})
+	// Job 6: no answer yet.
+	addAlert(6, 7.2, nil)
+	// Job 7: the alert never arrived. Job 8: no alert at all. Job 9: nothing.
+	addAlert(7, 7.3, "telegram: made-up error")
+	mustSaveFeedback(t, db, Feedback{JobID: 7, Verdict: VerdictLike})
+	mustSaveFeedback(t, db, Feedback{JobID: 8, Verdict: VerdictLike})
+
+	got := runQueryFile(t, db, "feedback.sql")
+
+	want := [][]string{
+		// alerts|answered|liked|liked_percent
+		{"6|5|2|40"},
+		// score_from|alerts|answered|liked|liked_percent
+		{"8.5|2|2|1|50", "7.0|1|0|0|", "6.0|3|3|1|33"},
+		// reason|disliked
+		{"no reason given|1", "own words|1", "wrong level|1"},
+		// job_id|reason
+		{"4|too much travel"},
+		// liked|disliked, jobs without an alert
+		{"2|0"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rows:\n got  %q\n want %q", got, want)
+	}
+}

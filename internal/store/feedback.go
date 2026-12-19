@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// The two values of feedback.verdict.
+const (
+	VerdictLike    = "like"    // the alert was right
+	VerdictDislike = "dislike" // "not for me"
+)
+
+// ErrUnknownJob means the database has no job with that id.
+var ErrUnknownJob = errors.New("unknown job")
+
+// Feedback is one answer of the owner to one job: was the alert right? It
+// is one row of the feedback table. Rows are only added; the newest one of
+// a job counts.
+type Feedback struct {
+	JobID              int64
+	Verdict            string // VerdictLike or VerdictDislike
+	Reason             string // "wrong work", or own words from the job page; "" = none given
+	TelegramCallbackID string // Telegram's id of the tap; "" = the answer came from the job page
+	CreatedAt          string // UTC RFC 3339; SaveFeedback sets it
+}
+
+// SaveFeedback adds one row with the answer, given at now. A tap whose
+// TelegramCallbackID is already stored adds nothing and is no error:
+// Telegram can deliver it again. A job id that is not in the database is
+// ErrUnknownJob.
+func SaveFeedback(ctx context.Context, db *sql.DB, feedback Feedback, now time.Time) error {
+	var isKnown bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?)`, feedback.JobID).Scan(&isKnown)
+	if err != nil {
+		return fmt.Errorf("save feedback of job %d: %w", feedback.JobID, err)
+	}
+	if !isKnown {
+		return fmt.Errorf("save feedback of job %d: %w", feedback.JobID, ErrUnknownJob)
+	}
+	// Not INSERT OR IGNORE: that would also hide an unknown verdict.
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO feedback (job_id, verdict, reason, created_at, telegram_callback_id)
+		VALUES (?, ?, NULLIF(?, ''), ?, NULLIF(?, ''))
+		ON CONFLICT (telegram_callback_id) DO NOTHING`,
+		feedback.JobID, feedback.Verdict, feedback.Reason, now.UTC().Format(time.RFC3339), feedback.TelegramCallbackID)
+	if err != nil {
+		return fmt.Errorf("save feedback of job %d: %w", feedback.JobID, err)
+	}
+	return nil
+}
+
+// LoadNewestFeedback returns the answer of job jobID that counts, the one
+// saved last, or nil when there is none yet.
+func LoadNewestFeedback(ctx context.Context, db *sql.DB, jobID int64) (*Feedback, error) {
+	feedback := Feedback{JobID: jobID}
+	err := db.QueryRowContext(ctx, `
+		SELECT verdict, COALESCE(reason, ''), COALESCE(telegram_callback_id, ''), created_at
+		FROM feedback
+		WHERE job_id = ?
+		ORDER BY id DESC
+		LIMIT 1`, jobID).Scan(&feedback.Verdict, &feedback.Reason, &feedback.TelegramCallbackID, &feedback.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load feedback of job %d: %w", jobID, err)
+	}
+	return &feedback, nil
+}
