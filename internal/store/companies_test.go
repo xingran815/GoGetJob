@@ -143,9 +143,10 @@ func TestLoadCompanyCounts(t *testing.T) {
 	mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, error, duration_ms)
 		SELECT value ->> 0, '2026-12-01T00:00:00Z', (SELECT MIN(id) FROM scores), 'text', value ->> 1, 1
 		FROM json_each('[[11,"status 500"],[11,null],[11,null],[12,"status 500"],[13,null]]')`)
-	// Job 11: a dislike, then a like. Job 13: a like, then a dislike. Job 21: two likes.
+	// Company 1: job 11 a dislike, then a like. Company 2: job 21 a like, then
+	// a dislike: the newest answer counts.
 	mustExec(t, db, `INSERT INTO feedback (job_id, verdict)
-		VALUES (11, 'dislike'), (11, 'like'), (13, 'like'), (13, 'dislike'), (21, 'like'), (21, 'like')`)
+		VALUES (11, 'dislike'), (11, 'like'), (21, 'like'), (21, 'dislike')`)
 
 	counts, err := LoadCompanyCounts(context.Background(), db)
 	if err != nil {
@@ -154,7 +155,7 @@ func TestLoadCompanyCounts(t *testing.T) {
 
 	want := map[int64]CompanyCounts{
 		1: {OpenJobs: 2, AlertedJobs: 2, LikedJobs: 1},
-		2: {OpenJobs: 1, AlertedJobs: 0, LikedJobs: 1},
+		2: {OpenJobs: 1},
 		3: {},
 	}
 	if !maps.Equal(counts, want) {

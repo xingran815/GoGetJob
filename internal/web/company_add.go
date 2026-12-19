@@ -207,8 +207,7 @@ func (handler saveCompanyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	companyID, err := store.AddCompany(r.Context(), handler.db, check.Name, check.ATS, check.Slug)
 	if errors.Is(err, store.ErrCompanyExists) {
-		message := fmt.Sprintf("%s/%s is already in the list", check.ATS, check.Slug)
-		renderCompaniesPage(w, r, handler.db, http.StatusConflict, companiesPage{Message: message})
+		handler.answerKnownCompany(w, r, check)
 		return
 	}
 	if err != nil {
@@ -216,4 +215,23 @@ func (handler saveCompanyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/companies#company-%d", companyID), http.StatusSeeOther)
+}
+
+// answerKnownCompany answers when the checked board is in the list by now.
+// With the same name it is the second click on "Save", which must not look
+// like a failure; else another page or `company add` was faster (409).
+func (handler saveCompanyHandler) answerKnownCompany(w http.ResponseWriter, r *http.Request, check boardCheck) {
+	known, err := store.FindCompany(r.Context(), handler.db, check.ATS, check.Slug)
+	if err == nil && known == nil {
+		err = fmt.Errorf("company %s/%s exists, but cannot be found", check.ATS, check.Slug)
+	}
+	if err != nil {
+		answerServerError(w, err)
+		return
+	}
+	if known.Name != check.Name {
+		renderCompaniesPage(w, r, handler.db, http.StatusConflict, companiesPage{Message: describeKnownCompany(*known)})
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/companies#company-%d", known.ID), http.StatusSeeOther)
 }
