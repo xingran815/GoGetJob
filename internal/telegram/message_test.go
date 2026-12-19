@@ -284,16 +284,16 @@ func TestBuildMessage_BoldCoversExactlyTheTitleOfATopFit(t *testing.T) {
 }
 
 func TestBuildMessage_Buttons(t *testing.T) {
-	openPosting := linkButton{Text: "Open posting", URL: "https://jobs.example.com/4813"}
-	details := linkButton{Text: "Details", URL: "http://gogetjob.example:8080/jobs/4813"}
+	openPosting := messageButton{Text: "Open posting", URL: "https://jobs.example.com/4813"}
+	details := messageButton{Text: "Details", URL: "http://gogetjob.example:8080/jobs/4813"}
 	tests := []struct {
 		name   string
 		change func(alert *match.Alert)
-		want   []linkButton
+		want   []messageButton
 	}{
-		{"both addresses: two buttons, the posting first", func(*match.Alert) {}, []linkButton{openPosting, details}},
-		{"notify.base_url not set: no Details", func(alert *match.Alert) { alert.JobPageURL = "" }, []linkButton{openPosting}},
-		{"no posting address: only Details", func(alert *match.Alert) { alert.PostingURL = " " }, []linkButton{details}},
+		{"both addresses: two buttons, the posting first", func(*match.Alert) {}, []messageButton{openPosting, details}},
+		{"notify.base_url not set: no Details", func(alert *match.Alert) { alert.JobPageURL = "" }, []messageButton{openPosting}},
+		{"no posting address: only Details", func(alert *match.Alert) { alert.PostingURL = " " }, []messageButton{details}},
 		{"no address: no button", func(alert *match.Alert) { alert.PostingURL, alert.JobPageURL = "", "" }, nil},
 	}
 	for _, test := range tests {

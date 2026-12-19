@@ -5,7 +5,6 @@ package telegram
 // sender_test.go.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,10 +44,8 @@ var ErrNotConfigured = errors.New("telegram: " + TokenEnv + " and " + ChatIDEnv 
 // Sender sends alerts to one Telegram chat through a bot. It is the
 // notify stage's match.Sender.
 type Sender struct {
-	httpClient *http.Client
-	baseURL    string // apiBaseURL; a test server in tests
-	token      string // the bot token: part of every request URL, so never in an error or a log line
-	chatID     string // where the alerts go
+	botClient
+	chatID string // where the alerts go
 }
 
 // sendMessageRequest is the body of a sendMessage request. There is no
@@ -99,10 +96,8 @@ func NewSender(httpClient *http.Client, token, chatID string) *Sender {
 		httpClient = &http.Client{Timeout: defaultTimeout}
 	}
 	return &Sender{
-		httpClient: httpClient,
-		baseURL:    apiBaseURL,
-		token:      token,
-		chatID:     chatID,
+		botClient: botClient{httpClient: httpClient, baseURL: apiBaseURL, token: token},
+		chatID:    chatID,
 	}
 }
 
@@ -168,29 +163,16 @@ func (s *Sender) sendMessage(ctx context.Context, jobID int64, message alertMess
 		LinkPreview: linkPreviewOptions{IsDisabled: true},
 	}
 	if len(message.buttons) > 0 {
-		keyboard, err := json.Marshal([][]linkButton{message.buttons}) // one row
+		keyboard, err := json.Marshal([][]messageButton{message.buttons}) // one row
 		if err != nil {
 			return facts, fmt.Errorf("telegram: job %d: encode buttons: %w", jobID, err)
 		}
 		request.ReplyMarkup = &replyMarkup{InlineKeyboard: keyboard}
 		facts.ButtonsJSON = string(keyboard)
 	}
-	body, err := json.Marshal(request)
+	resp, err := s.post(ctx, "sendMessage", request)
 	if err != nil {
-		return facts, fmt.Errorf("telegram: job %d: encode request: %w", jobID, err)
-	}
-	requestURL := s.baseURL + "/bot" + s.token + "/sendMessage"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
-	if err != nil {
-		// A bad character in the token: url.Parse's error holds the URL.
-		return facts, fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", jobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		// No answer: the network, DNS or Telegram is down, or the timeout.
-		return facts, fmt.Errorf("telegram: job %d: send: %w: %w", jobID, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: %w: %w", jobID, match.ErrNotifySystemic, err)
 	}
 	defer resp.Body.Close()
 
