@@ -170,6 +170,7 @@ type Workday struct {
 // compile-time interface checks
 var _ Source = (*Workday)(nil)
 var _ DetailFetcher = (*Workday)(nil)
+var _ JobCounter = (*Workday)(nil)
 var _ SlowSource = (*Workday)(nil)
 var _ HostPerBoard = (*Workday)(nil)
 
@@ -276,6 +277,21 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return nil, fmt.Errorf("workday %s: %w", slug, err)
 	}
 	return jobs, nil
+}
+
+// CountJobs returns the number of jobs on the whole board named slug, in
+// every country, with one request. Workday never says more than 2,000
+// (workdayTotalCap).
+func (w *Workday) CountJobs(ctx context.Context, slug string) (int, error) {
+	board, err := parseWorkdaySlug(slug)
+	if err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
+	firstPage, err := w.fetchListPage(ctx, board, 0, map[string][]string{})
+	if err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
+	return firstPage.Total, nil
 }
 
 // FetchDetail fetches the description, the real places, the posting date
