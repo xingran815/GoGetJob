@@ -1,9 +1,11 @@
 // Package web is the web UI behind `gogetjob serve`. NewHandler answers the
 // requests; Serve runs it until it is told to stop. Of the database it
-// changes only the feedback table (issues #42 and #73).
+// changes only the feedback table (issue #73) and the progress of a job
+// (issue #72).
 //
 //	GET /jobs/{id}             one job with its newest score (job_page.go)
 //	POST /jobs/{id}/feedback   like or dislike (feedback.go)
+//	POST /jobs/{id}/progress   applied, interviewing, ... (progress.go)
 //	GET /static/style.css      the CSS of every page
 //
 // A page is one file in templates/ that defines "title" and "main";
@@ -47,6 +49,7 @@ func NewHandler(db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
 	mux.Handle("POST /jobs/{id}/feedback", feedbackHandler{db: db})
+	mux.Handle("POST /jobs/{id}/progress", progressHandler{db: db})
 	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, staticFiles, "static/style.css")
 	})
