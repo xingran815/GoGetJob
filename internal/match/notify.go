@@ -302,7 +302,8 @@ type sendRecord struct {
 // So one job whose text Telegram refuses holds back no other job, and a
 // broken chat still makes no job stuck.
 //
-// In every line the send also gets its alert_sends row (saveAlertSend,
+// A job that got progress since the load is skipped (#72). In every line
+// the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
 // the attempts need is saved already. No send starts after a stop, so a
 // stop makes no row for the jobs after it.
@@ -318,6 +319,15 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		if err := ctx.Err(); err != nil {
 			stopErr := fmt.Errorf("notify: stopped: %w", err)
 			return counts, errors.Join(stopErr, refused.saveAsNotItsFault(ctx, db, changedAt))
+		}
+		// Again, because the sends before this one can take a minute.
+		hasProgress, err := loadHasProgress(ctx, db, alert.JobID)
+		if err != nil {
+			return counts, errors.Join(err, refused.saveAsNotItsFault(ctx, db, changedAt))
+		}
+		if hasProgress {
+			log.Printf("match: notify skipped job=%d: it got progress since the load", alert.JobID)
+			continue
 		}
 
 		start := time.Now() // only for the duration: stored times come from the run's clock
@@ -348,7 +358,6 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		chatWorks = chatWorks || reachedChat
 
 		// 2. This send.
-		var err error
 		switch {
 		case sendErr == nil:
 			err = saveSentAlert(ctx, db, job, record, &counts, changedAt)
@@ -438,6 +447,15 @@ func saveJobSendFailure(ctx context.Context, db *sql.DB, job scoredJob, record s
 	counts.failed++
 	log.Printf("match: notify failed job=%d attempt=%d of %d: %v", jobID, job.Attempts+1, maxNotifyAttempts, record.err)
 	return saveAlertSend(ctx, db, job, record, changedAt)
+}
+
+// loadHasProgress reports whether the job has progress now (hasNoProgress).
+func loadHasProgress(ctx context.Context, db *sql.DB, jobID int64) (hasProgress bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT NOT `+hasNoProgress+` FROM applications a WHERE a.job_id = ?`, jobID).Scan(&hasProgress)
+	if err != nil {
+		return false, fmt.Errorf("notify: load progress of job %d: %w", jobID, err)
+	}
+	return hasProgress, nil
 }
 
 // saveNotified moves a job whose alert went out to 'notified': attempts,

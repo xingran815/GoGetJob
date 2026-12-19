@@ -14,7 +14,8 @@ import (
 )
 
 // progressHandler answers POST /jobs/{id}/progress: the form with the fields
-// progress (a value of the menu) and note (own words, may be empty).
+// progress (a value of the menu), shown_progress (the value the page showed
+// as chosen) and note (own words, may be empty).
 type progressHandler struct {
 	db *sql.DB
 }
@@ -26,8 +27,15 @@ func (handler progressHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	chosen := store.Progress(r.PostForm.Get("progress"))
-	err := store.SetProgress(r.Context(), handler.db, jobID, chosen, note, time.Now())
+	chosen := r.PostForm.Get("progress")
+	var err error
+	if chosen != "" && chosen == r.PostForm.Get("shown_progress") {
+		// He left the menu alone. The page can be old: saving its value again
+		// would undo a change made since then.
+		err = store.AddProgressNote(r.Context(), handler.db, jobID, note, time.Now())
+	} else {
+		err = store.SetProgress(r.Context(), handler.db, jobID, store.Progress(chosen), note, time.Now())
+	}
 	if errors.Is(err, store.ErrUnknownProgress) {
 		http.Error(w, "unknown progress", http.StatusBadRequest)
 		return

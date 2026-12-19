@@ -4,6 +4,7 @@ package web
 // handler, without a port:
 //
 //	the menu sets each value, and the page shows it from then on
+//	a note alone never changes the value, also from a page opened long ago
 //	the history lists every change, the newest first, with who and the note
 //	a form from another site, or one that is not ours, saves nothing
 //
@@ -113,8 +114,26 @@ func TestProgress_HistoryShowsWhoWhenAndTheNote(t *testing.T) {
 	}
 }
 
+// The page was opened at "–"; since then he set "applied" on the phone.
+func TestProgress_NoteFromAnOldPageKeepsTheValue(t *testing.T) {
+	db, _ := newTestDB(t)
+	jobID := addJob(t, db, goodJob())
+	path := fmt.Sprintf("/jobs/%d/progress", jobID)
+	wantTexts(t, getJobPage(t, db, jobID), `<input type="hidden" name="shown_progress" value="none">`)
+	postForm(db, path, url.Values{"shown_progress": {"none"}, "progress": {"applied"}}, nil)
+
+	postForm(db, path, url.Values{"shown_progress": {"none"}, "progress": {"none"}, "note": {"call on Tuesday"}}, nil)
+	page := getJobPage(t, db, jobID)
+	wantChosenProgress(t, page, store.ProgressApplied)
+	wantTexts(t, page, "UTC: applied, by you: call on Tuesday</li>")
+
+	// A new choice is saved, whatever the page showed.
+	postForm(db, path, url.Values{"shown_progress": {"none"}, "progress": {"withdrawn"}}, nil)
+	wantChosenProgress(t, getJobPage(t, db, jobID), store.ProgressWithdrawn)
+}
+
 // After a roll back to an older binary: the menu must not offer "–" as if it
-// were chosen, or saving a note would set the job back.
+// were chosen, and the job still takes a note.
 func TestProgress_ValueOfANewerVersionStaysChosen(t *testing.T) {
 	db, _ := newTestDB(t)
 	jobID := addJob(t, db, goodJob())
@@ -123,6 +142,12 @@ func TestProgress_ValueOfANewerVersionStaysChosen(t *testing.T) {
 	page := getJobPage(t, db, jobID)
 	wantChosenProgress(t, page, "phone_screen")
 	wantTexts(t, page, ">phone_screen</option>")
+
+	form := url.Values{"shown_progress": {"phone_screen"}, "progress": {"phone_screen"}, "note": {"call on Tuesday"}}
+	if answer := postForm(db, fmt.Sprintf("/jobs/%d/progress", jobID), form, nil); answer.Code != http.StatusSeeOther {
+		t.Errorf("a note: status = %d, want 303", answer.Code)
+	}
+	wantTexts(t, getJobPage(t, db, jobID), "UTC: phone_screen, by you: call on Tuesday</li>")
 }
 
 func TestProgress_FormThatIsNotOursSavesNothing(t *testing.T) {
