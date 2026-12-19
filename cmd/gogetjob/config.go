@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +32,10 @@ const defaultWorkdayPython = "venv/bin/python"
 // defaultJSONLDCacheDir is where the JSON-LD client keeps its page cache
 // when the config file names no folder. Git-ignored, like all of data/.
 const defaultJSONLDCacheDir = "data/jsonld-cache"
+
+// defaultServeAddr is where `serve` listens when the config names no
+// address: only programs on the same machine reach it.
+const defaultServeAddr = "127.0.0.1:8080"
 
 // fileConfig is the layout of the YAML config file, e.g.
 //
@@ -63,6 +68,8 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 //	  min_overall: 6.0
 //	  max_per_run: 10
 //	  base_url: http://gogetjob.example.test:8080
+//	serve:
+//	  addr: 127.0.0.1:8080
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -103,6 +110,9 @@ type fileConfig struct {
 		MaxPerRun  *int     `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no sends
 		BaseURL    string   `yaml:"base_url"`    // the web UI as the phone reaches it, e.g. "http://gogetjob.example.test:8080"; "" = no job page link
 	} `yaml:"notify"`
+	Serve struct {
+		Addr string `yaml:"addr"` // host:port, e.g. "127.0.0.1:8080"; "" = the default
+	} `yaml:"serve"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
 		RefreshAfter string `yaml:"refresh_after"` // a Go duration: "24h"
@@ -475,6 +485,34 @@ func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
 		return cfg, fmt.Errorf("config %s: notify.base_url: want an address like http://gogetjob.example.test:8080, got %q", path, cfg.BaseURL)
 	}
 	return cfg, nil
+}
+
+// loadServeAddr reads serve.addr, the address `serve` listens on, from the
+// YAML file at path. A missing file or key gives defaultServeAddr. The web
+// UI has no login, so an address that means "every network of this machine"
+// is an error: ":8080", "0.0.0.0:8080", "[::]:8080".
+func loadServeAddr(path string) (*net.TCPAddr, error) {
+	fc, err := readFileConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.TrimSpace(fc.Serve.Addr)
+	if text == "" {
+		text = defaultServeAddr
+	}
+	addr, err := net.ResolveTCPAddr("tcp", text)
+	if err == nil && strings.HasSuffix(text, ":") {
+		err = errors.New("missing port") // else Go takes port 0: a random one on every start
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config %s: serve.addr: want host:port like %s, got %q: %w", path, defaultServeAddr, text, err)
+	}
+	// The resolved IP, not the text: "[0::0]:8080" is the same address as "[::]:8080".
+	if addr.IP == nil || addr.IP.IsUnspecified() {
+		return nil, fmt.Errorf("config %s: serve.addr: %q listens on every network of this machine, and the web UI has no login: "+
+			"use one address, like %s or the machine's Tailscale address", path, text, defaultServeAddr)
+	}
+	return addr, nil
 }
 
 // buildSender builds the Telegram sender for poll from TELEGRAM_BOT_TOKEN

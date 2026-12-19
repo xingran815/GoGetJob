@@ -484,6 +484,59 @@ func TestLoadNotifyConfig_RepoFile(t *testing.T) {
 	}
 }
 
+func TestLoadServeAddr(t *testing.T) {
+	const everyNetwork = "listens on every network"
+	tests := []struct {
+		name    string
+		content string
+		noFile  bool // true: the config file doesn't exist
+
+		want    string
+		wantErr string // "" means no error
+	}{
+		{name: "missing file: the default", noFile: true, want: "127.0.0.1:8080"},
+		{name: "key not set: the default", content: "serve:\n  # addr: 127.0.0.1:9000\n", want: "127.0.0.1:8080"},
+		{name: "one IPv4 address", content: "serve:\n  addr: 192.0.2.7:9000\n", want: "192.0.2.7:9000"},             // made up
+		{name: "one IPv6 address", content: "serve:\n  addr: \"[2001:db8::7]:9000\"\n", want: "[2001:db8::7]:9000"}, // made up
+
+		// --- every network of the machine: refused ---
+		{name: "no host", content: "serve:\n  addr: :8080\n", wantErr: everyNetwork},
+		{name: "0.0.0.0", content: "serve:\n  addr: 0.0.0.0:8080\n", wantErr: everyNetwork},
+		{name: "[::]", content: "serve:\n  addr: \"[::]:8080\"\n", wantErr: everyNetwork},
+		{name: "[::] written in another way", content: "serve:\n  addr: \"[0:0::0]:8080\"\n", wantErr: everyNetwork},
+		{name: "0.0.0.0 as an IPv6 address", content: "serve:\n  addr: \"[::ffff:0.0.0.0]:8080\"\n", wantErr: everyNetwork},
+
+		// --- other mistakes ---
+		{name: "no port", content: "serve:\n  addr: 127.0.0.1\n", wantErr: "serve.addr: want host:port"},
+		{name: "empty port", content: "serve:\n  addr: \"127.0.0.1:\"\n", wantErr: "serve.addr: want host:port"},
+		{name: "unknown key (typo)", content: "serve:\n  address: 127.0.0.1:8080\n", wantErr: "field address not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if !tt.noFile {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			addr, err := loadServeAddr(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadServeAddr: %v", err)
+			}
+			if addr.String() != tt.want {
+				t.Errorf("addr = %s, want %s", addr, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadJSONLDConfig(t *testing.T) {
 	defaults := source.JSONLDConfig{CacheDir: defaultJSONLDCacheDir} // the other zero fields: the client's defaults
 	tests := []struct {

@@ -1,0 +1,90 @@
+{{define "title"}}{{.Job.Title}} · {{.Job.Company}}{{end}}
+
+{{define "main"}}
+{{with .Job}}
+<p>{{.Company}}</p>
+<h1>{{.Title}}</h1>
+<p>
+  {{or .Location "location unknown"}} · {{or .EmploymentType "employment type unknown"}}
+  {{if .IsHidden}}<span class="tag">hidden</span>{{end}}
+  {{if .DelistedAt}}<span class="tag">delisted</span> {{showTime .DelistedAt}}{{end}}
+</p>
+<dl>
+  <dt>Posting</dt>
+  <dd>{{if .HasWebLink}}<a href="{{.PostingURL}}" rel="noreferrer">{{.PostingURL}}</a>{{else}}{{.PostingURL}}{{end}}</dd>
+  <dt>First seen</dt>
+  <dd>{{showTime .FirstSeenAt}}</dd>
+  <dt>State</dt>
+  <dd>{{or .State "none"}}{{with .StateReason}} ({{.}}){{end}}</dd>
+  {{with .StateError}}<dt>Error</dt>
+  <dd>{{.}}</dd>{{end}}
+  {{with .Attempts}}<dt>Failed attempts</dt>
+  <dd>{{.}}</dd>{{end}}
+</dl>
+{{end}}
+
+{{with .NewestScore}}
+<h2>Score <span class="score">{{printf "%.1f" .Overall}}</span></h2>
+{{if .IsJobChanged}}
+<p class="warning">the job changed after this score: quotes and cap may not match the job text below</p>
+{{end}}
+{{if not .Details}}
+<p class="warning">this score cannot be shown in full</p>
+{{else if .IsCapped}}
+<p class="warning">capped at {{.Details.MaxOverall}}: {{template "reasons" .Details.CapReasons}}</p>
+{{else if .Details.CapReasons}}
+<p class="warning">saved without the cap, a new score would get at most {{.Details.MaxOverall}}: {{template "reasons" .Details.CapReasons}}</p>
+{{end}}
+<p>{{.Summary}}</p>
+<dl>
+  {{with .Details}}<dt>Location verdict</dt>
+  <dd>{{.LocationVerdict}}</dd>
+  <dt>Employment type (scorer)</dt>
+  <dd>{{or .EmploymentType "unknown"}}</dd>{{end}}
+  <dt>Salary</dt>
+  <dd>{{or .SalaryText "not in the job text"}}</dd>
+  <dt>Scored by</dt>
+  <dd>{{.Model}}, prompt {{.PromptVersion}}, {{showTime .CreatedAt}}</dd>
+</dl>
+
+{{if .Details}}
+{{range .Categories}}
+<h3>{{.Name}} <span class="score">{{.Score}}</span></h3>
+<p>{{.Reason}}</p>
+{{range .Evidence}}<blockquote>{{.}}</blockquote>
+{{end}}
+{{end}}
+
+<h3>Red flags</h3>
+{{range .Details.RedFlags}}
+<p>{{.Flag}}{{if .IsDealBreaker}} <span class="tag">deal-breaker</span>{{end}}</p>
+<blockquote>{{.Evidence}}</blockquote>
+{{if not .IsQuoteFound}}<p class="warning">quote not found in the job text</p>{{end}}
+{{else}}
+<p>none</p>
+{{end}}
+{{end}}
+{{else}}
+<h2>Score</h2>
+<p>not scored yet</p>
+{{end}}
+
+{{with .OlderScores}}
+<h2>Older scores</h2>
+<ul>
+{{range .}}<li>{{showTime .CreatedAt}}: {{printf "%.1f" .Overall}}, prompt {{.PromptVersion}}</li>
+{{end}}</ul>
+{{end}}
+
+<h2>Job text</h2>
+{{with .Job.Text}}
+<details>
+<summary>Show the job text</summary>
+<div class="job-text">{{.}}</div>
+</details>
+{{else}}
+<p>no job text yet</p>
+{{end}}
+{{end}}
+
+{{define "reasons"}}{{range $i, $reason := .}}{{if $i}}; {{end}}{{$reason}}{{end}}{{end}}

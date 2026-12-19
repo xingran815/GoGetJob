@@ -17,6 +17,10 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 - The web UI is reachable **only over Tailscale** (private network), not the
   public internet: it holds my CV, profile, and later can trigger applications.
   Telegram alerts link to `http://<vm-tailscale-name>:<port>/jobs/<id>`.
+  `serve` listens on the VM's Tailscale address (`serve.addr`) and refuses an
+  address that means every network.
+- The first page is the job page, `GET /jobs/{id}` (#42). It only reads. Every
+  page shares `internal/web/templates/layout.html` and one CSS file.
 
 ## Data (all git-ignored)
 
@@ -134,7 +138,7 @@ internal/store/    SQLite access, migrations
 internal/poller/   scheduling of a poll run, worker pool, dedup, delisting
 internal/match/    hard filters + LLM scoring
 internal/notify/   Telegram
-internal/web/      htmx pages
+internal/web/      web UI: handlers, templates, CSS (embedded into the binary)
 internal/store/migrations/  SQL schema (embedded into the binary)
 ```
 

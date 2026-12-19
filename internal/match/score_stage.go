@@ -702,7 +702,13 @@ func computeOverall(score JobScore, weights ScoreWeights) float64 {
 }
 
 // isRuledOut reports whether one fact rules the job out, however good its
-// scores are (#63):
+// scores are (ruledOutReasons).
+func isRuledOut(score JobScore) bool {
+	return len(ruledOutReasons(score)) > 0
+}
+
+// ruledOutReasons names every fact that rules the job out, however good its
+// scores are (#63); none = not ruled out:
 //
 //	location verdict "not_eligible"  he cannot work there
 //	seniority_fit 0 to 2             the profile rules out the level
@@ -710,10 +716,20 @@ func computeOverall(score JobScore, weights ScoreWeights) float64 {
 //
 // Call it after keepFoundRedFlags: a flag with an invented quote must not
 // rule out a good job.
-func isRuledOut(score JobScore) bool {
-	return score.LocationVerdict == locationNotEligible ||
-		score.Categories.SeniorityFit.Score <= ruledOutMaxSeniorityFit ||
-		slices.ContainsFunc(score.RedFlags, func(flag RedFlag) bool { return flag.IsDealBreaker })
+func ruledOutReasons(score JobScore) []string {
+	var reasons []string
+	if score.LocationVerdict == locationNotEligible {
+		reasons = append(reasons, "location verdict is "+locationNotEligible)
+	}
+	if seniorityFit := score.Categories.SeniorityFit.Score; seniorityFit <= ruledOutMaxSeniorityFit {
+		reasons = append(reasons, fmt.Sprintf("seniority fit is %d (%d or less rules a job out)", seniorityFit, ruledOutMaxSeniorityFit))
+	}
+	for _, flag := range score.RedFlags {
+		if flag.IsDealBreaker {
+			reasons = append(reasons, "deal-breaker: "+flag.Flag)
+		}
+	}
+	return reasons
 }
 
 // saveScore saves a checked answer: state 'scored' and one new scores row,

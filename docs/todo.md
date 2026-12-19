@@ -280,8 +280,9 @@ Left out of #28 and #39 on purpose:
   counts saved answers only.
 - **Checked red flags are not stored**: the stage drops a red flag whose
   quote is not in the job text, but red flags have no column; they are only
-  in `result_json`, as the model sent them. Before an alert shows red flags
-  (Phase 3), add a column for the checked list, or run the check again.
+  in `result_json`, as the model sent them. The job page (#42) runs the check
+  again (`match.ReadSavedScore`), against the job text of today. Before an
+  alert shows red flags, do the same, or add a column for the checked list.
 
 ## Smaller items
 

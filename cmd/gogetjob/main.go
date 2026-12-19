@@ -9,7 +9,8 @@
 //	gogetjob notify    notify -job N: print the alert one job would get;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies (until the web UI does it)
-//	gogetjob serve     web UI (systemd, always on, Tailscale only)
+//	gogetjob serve     web UI on serve.addr (systemd, always on, Tailscale
+//	                   only); reads the database, never migrates it
 package main
 
 import (
@@ -141,7 +142,9 @@ func main() {
 			log.Fatal(err)
 		}
 	case "serve":
-		log.Fatal("serve: not implemented yet (Phase 3)")
+		if err := runServe(db, *configPath); err != nil {
+			log.Fatal(err)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		flag.Usage()
