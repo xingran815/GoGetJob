@@ -90,7 +90,7 @@ func TestCompaniesPage_ShowsEveryCompanyFailingOnesFirst(t *testing.T) {
 		lastPosition = position
 	}
 	wantTexts(t, page, "Failing 2</a>", "Active 2</a>", "Off 1</a>")
-	wantTexts(t, companyItem(t, page, failingLonger), "Failing longer", "greenhouse", "failing for 4 days: never read, added 20", "last error: status 404: board not found", "Switch off")
+	wantTexts(t, companyItem(t, page, failingLonger), "Failing longer", "greenhouse/Failing longer", "failing for 4 days: never read, added 20", "last error: status 404: board not found", "Switch off")
 	wantTexts(t, companyItem(t, page, failing), "failing for 1 day: last good read 20", "last error: status 503")
 	wantTexts(t, companyItem(t, page, healthy), "read 12 min ago", "open 0 · alerts 0 · liked 0", "Switch off")
 	wantNoTexts(t, companyItem(t, page, healthy), "failing", "last error")
