@@ -111,6 +111,20 @@ Fields worth adding to the list fetch (survey 2026-11-28):
 Open: store each job's raw API JSON in one column (~10 KB per job) so no
 field is ever lost, instead of picking fields one by one.
 
+## Request limits
+
+- List requests (#29): one worker pool per ATS (JSON-LD: one per site), at
+  most `poll.workers_per_ats` (2) workers each. Each worker pauses
+  `poll.request_delay` (1 s) before every request except its first; every
+  `Source` calls `source.WaitBeforeRequest(ctx)` right before each request.
+- Detail requests (#30): one at a time, a 250 ms pause between two (2 s when
+  the request before went to the same company, #35), at most 500 per run;
+  companies and ATSs take turns.
+- A 429 stops only its host for the run (`source.HostPerBoard`); so do 5
+  failed requests in a row (#32).
+- No new request starts 10 min after the run's first (#32).
+- A job with 3 failed requests gets 3 new tries 24 h after its last failure.
+
 ## Layout
 
 ```
