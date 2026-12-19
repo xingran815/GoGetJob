@@ -7,35 +7,53 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"gogetjob/internal/source"
+	"gogetjob/internal/store"
+	"gogetjob/internal/util"
 )
 
+// The mark* functions change only a company that is still active: one that
+// was switched off during its fetch stays as `company deactivate` left it.
+
+// errSwitchedOff means the company was switched off during its fetch.
+var errSwitchedOff = errors.New("company was switched off during its fetch")
+
 // markSuccess records a successful poll: the company was polled and fetched
-// at now, and its failure streak is reset.
+// at now, its failure streak is reset and its last error cleared. It returns
+// errSwitchedOff when the company is no longer active.
 func markSuccess(ctx context.Context, db execer, companyID int64, now string) error {
-	_, err := db.ExecContext(ctx, `
+	result, err := db.ExecContext(ctx, `
 		UPDATE companies
-		SET last_polled_at = ?, last_success_at = ?, consecutive_failures = 0
-		WHERE id = ?`,
+		SET last_polled_at = ?, last_success_at = ?, consecutive_failures = 0, last_error = NULL
+		WHERE id = ? AND active = 1`,
 		now, now, companyID,
 	)
 	if err != nil {
 		return fmt.Errorf("mark company %d polled ok: %w", companyID, err)
 	}
+	markedCompanies, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("mark company %d polled ok: %w", companyID, err)
+	}
+	if markedCompanies == 0 {
+		return errSwitchedOff
+	}
 	return nil
 }
 
 // markFailure records a failed poll: the company was polled at now, the
-// failure streak grows by one, and last_success_at is left as it was.
-func markFailure(ctx context.Context, db execer, companyID int64, now string) error {
+// failure streak grows by one, lastError is stored, and last_success_at is
+// left as it was.
+func markFailure(ctx context.Context, db execer, companyID int64, now, lastError string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE companies
-		SET last_polled_at = ?, consecutive_failures = consecutive_failures + 1
-		WHERE id = ?`,
-		now, companyID,
+		SET last_polled_at = ?, consecutive_failures = consecutive_failures + 1, last_error = ?
+		WHERE id = ? AND active = 1`,
+		now, lastError, companyID,
 	)
 	if err != nil {
 		return fmt.Errorf("mark company %d poll failed: %w", companyID, err)
@@ -44,12 +62,13 @@ func markFailure(ctx context.Context, db execer, companyID int64, now string) er
 }
 
 // markPolled records a poll that was neither a success nor the company's
-// fault (rate limited): only last_polled_at changes, the failure streak and
-// last_success_at are left as they were.
-func markPolled(ctx context.Context, db execer, companyID int64, now string) error {
+// fault (rate limited): last_polled_at changes and lastError is stored, the
+// failure streak and last_success_at are left as they were.
+func markPolled(ctx context.Context, db execer, companyID int64, now, lastError string) error {
 	_, err := db.ExecContext(ctx, `
-		UPDATE companies SET last_polled_at = ? WHERE id = ?`,
-		now, companyID,
+		UPDATE companies SET last_polled_at = ?, last_error = ?
+		WHERE id = ? AND active = 1`,
+		now, lastError, companyID,
 	)
 	if err != nil {
 		return fmt.Errorf("mark company %d polled: %w", companyID, err)
@@ -123,7 +142,8 @@ func New(db *sql.DB, sources map[string]source.Source, cfg Config) *Poller {
 	return &Poller{db: db, sources: sources, cfg: cfg}
 }
 
-// Run polls every active company once; returns only DB errors.
+// Run polls every active company once; returns only DB errors. At the end
+// it logs a summary and one line per board that fails for a day.
 //
 // Each pool (an ATS, or one JSON-LD site: groupByPool) has its own queue
 // and at most WorkersPerATS workers, so a slow ATS never holds up another:
@@ -139,7 +159,8 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 
 	// one time for the whole run
-	p.now = p.cfg.Now().UTC().Format(time.RFC3339)
+	startedAt := p.cfg.Now()
+	p.now = startedAt.UTC().Format(time.RFC3339)
 
 	var (
 		wg    sync.WaitGroup
@@ -171,7 +192,50 @@ func (p *Poller) Run(ctx context.Context) error {
 	// After Wait every worker is done, so stats can be read without the lock.
 	log.Printf("poll: %d companies: %d ok, %d failed, %d rate limited, %d jobs fetched, %d new, %d changed",
 		len(companies), stats.ok, stats.failed, stats.rateLimited, stats.jobs, stats.newJobs, stats.changedJobs)
+	logFailingBoards(ctx, p.db, startedAt)
 	return errors.Join(errs...) // nil when there were no errors
+}
+
+// logFailingBoards logs one line per board that fails for a day at now
+// (store.Company.FailingDays). These lines are for the reader of the log:
+// they never fail the run, and neither does an error in here.
+func logFailingBoards(ctx context.Context, db *sql.DB, now time.Time) {
+	companies, err := store.ListCompanies(ctx, db)
+	if err != nil {
+		log.Printf("poll: cannot look for failing boards: %v", err)
+		return
+	}
+	for _, comp := range companies {
+		failingDays, err := comp.FailingDays(now)
+		if err != nil {
+			log.Printf("poll: cannot tell whether a board is failing: %v", err)
+			continue
+		}
+		if failingDays > 0 {
+			log.Print(describeFailingBoard(comp, failingDays))
+		}
+	}
+}
+
+// describeFailingBoard is the log line of one failing board:
+//
+//	poll: board failing for 4 days: company 12 personio/acme: last good read 2026-12-01T09:30:00Z: status 404: board not found
+//	poll: board failing for 1 day: company 12 personio/acme: never read, added 2026-12-04T09:30:00Z: status 404: board not found
+func describeFailingBoard(comp store.Company, failingDays int) string {
+	days := "1 day"
+	if failingDays > 1 {
+		days = fmt.Sprintf("%d days", failingDays)
+	}
+	lastGoodRead := "never read, added " + comp.CreatedAt
+	if comp.LastSuccessAt.Valid {
+		lastGoodRead = "last good read " + comp.LastSuccessAt.String
+	}
+	lastError := "no fetch error stored" // the fetch was fine, but the save failed
+	if comp.LastError.Valid {
+		lastError = comp.LastError.String
+	}
+	return fmt.Sprintf("poll: board failing for %s: company %d %s/%s: %s: %s",
+		days, comp.ID, comp.ATS, comp.Slug, lastGoodRead, lastError)
 }
 
 // loadCompanies returns every active company, in id order.
@@ -227,7 +291,7 @@ func (p *Poller) groupByPool(companies []company) map[string][]*company {
 func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error) {
 	src, ok := p.sources[comp.ATS]
 	if !ok {
-		return nil, fmt.Errorf("company %d: no source for ats %q", comp.ID, comp.ATS)
+		return nil, fmt.Errorf("fetch company %d: no source for ats %q", comp.ID, comp.ATS)
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, p.fetchTimeoutOf(src))
 	defer cancel()
@@ -238,6 +302,21 @@ func (p *Poller) fetch(ctx context.Context, comp *company) ([]source.Job, error)
 		return nil, fmt.Errorf("fetch company %d: %w", comp.ID, err)
 	}
 	return jobs, nil
+}
+
+// maxLastErrorRunes is how many characters of an error companies.last_error
+// keeps.
+const maxLastErrorRunes = 500
+
+// lastErrorText is what companies.last_error keeps of an error from fetch:
+// the text without the board in front, which every reader of the column
+// shows anyway, cut to maxLastErrorRunes.
+//
+//	"fetch company 12: personio acme: status 404: board not found" → "status 404: board not found"
+func lastErrorText(comp *company, fetchErr error) string {
+	text := strings.TrimPrefix(fetchErr.Error(), fmt.Sprintf("fetch company %d: ", comp.ID))
+	text = strings.TrimPrefix(text, fmt.Sprintf("%s %s: ", comp.ATS, comp.Slug))
+	return util.Truncate(text, maxLastErrorRunes)
 }
 
 // fetchTimeoutOf returns the deadline for one fetch from src: the source's
@@ -254,22 +333,27 @@ func (p *Poller) fetchTimeoutOf(src source.Source) time.Duration {
 // logged and counted with markFailure, and process returns nil. A rate-limited
 // fetch (429) is logged and only recorded with markPolled. The returned error
 // is always a database error (save or a mark* call failed), which is the
-// whole run's problem, not this company's. The outcome is counted in st.
+// whole run's problem, not this company's. The outcome is counted in st; a
+// company switched off during its fetch is only logged.
 func (p *Poller) process(ctx context.Context, comp *company, st *runStats) error {
 	jobs, err := p.fetch(ctx, comp)
 	if errors.Is(err, source.ErrRateLimited) {
 		// Not the company's fault: don't count it (see docs/todo.md, 429s).
 		log.Printf("poll: rate limited: %v", err)
 		st.rateLimited++
-		return markPolled(ctx, p.db, comp.ID, p.now)
+		return markPolled(ctx, p.db, comp.ID, p.now, lastErrorText(comp, err))
 	}
 	if err != nil {
 		log.Printf("poll: %v", err)
 		st.failed++
-		return markFailure(ctx, p.db, comp.ID, p.now)
+		return markFailure(ctx, p.db, comp.ID, p.now, lastErrorText(comp, err))
 	}
 
 	counts, err := saveFetch(ctx, p.db, comp.ID, jobs, p.now)
+	if errors.Is(err, errSwitchedOff) {
+		log.Printf("poll: company %d %s/%s was switched off during its fetch: nothing saved", comp.ID, comp.ATS, comp.Slug)
+		return nil
+	}
 	if err != nil {
 		st.failed++
 		// err already names the company id, e.g.

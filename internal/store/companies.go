@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ErrCompanyExists means a company with the same (ats, ats_slug) is already
@@ -35,6 +36,42 @@ type Company struct {
 	LastPolledAt        sql.NullString // NULL until the first poll
 	LastSuccessAt       sql.NullString // NULL until the first successful poll
 	ConsecutiveFailures int
+	LastError           sql.NullString // why the last fetch failed; NULL = it was fine
+	CreatedAt           string         // when the company was added
+}
+
+// failingAfter is how long a board may go without a good read before it
+// counts as failing (FailingDays).
+const failingAfter = 24 * time.Hour
+
+// FailingDays returns for how many full days the company's board has been
+// failing; 0 means it does not count as failing. A board is failing when
+// the company is active and the last good read is more than 24 hours ago.
+// For a board that was never read, the time counts from CreatedAt.
+//
+//	last good read 23 h ago → 0
+//	last good read 25 h ago → 1
+//	last good read 99 h ago → 4
+//
+// The time decides, not ConsecutiveFailures: a 429 does not raise that
+// number.
+func (c Company) FailingDays(now time.Time) (int, error) {
+	if !c.Active {
+		return 0, nil
+	}
+	lastGoodRead := c.CreatedAt
+	if c.LastSuccessAt.Valid {
+		lastGoodRead = c.LastSuccessAt.String
+	}
+	readAt, err := time.Parse(time.RFC3339, lastGoodRead)
+	if err != nil {
+		return 0, fmt.Errorf("company %d: time of the last good read: %w", c.ID, err)
+	}
+	unreadFor := now.Sub(readAt)
+	if unreadFor <= failingAfter {
+		return 0, nil
+	}
+	return int(unreadFor.Hours() / 24), nil
 }
 
 // AddCompany inserts an active company and returns its id. An ats not in
@@ -69,11 +106,20 @@ func AddCompany(ctx context.Context, db *sql.DB, name, ats, slug string) (int64,
 	return id, nil
 }
 
+// companyColumns are the columns of a Company, in the order of companyFields.
+const companyColumns = `id, name, ats, ats_slug, active, last_polled_at, last_success_at,
+		       consecutive_failures, last_error, created_at`
+
+// companyFields are the Scan targets of companyColumns.
+func companyFields(c *Company) []any {
+	return []any{&c.ID, &c.Name, &c.ATS, &c.Slug, &c.Active, &c.LastPolledAt, &c.LastSuccessAt,
+		&c.ConsecutiveFailures, &c.LastError, &c.CreatedAt}
+}
+
 // ListCompanies returns every company, active or not, in id order.
 func ListCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, name, ats, ats_slug, active, last_polled_at, last_success_at,
-		       consecutive_failures
+		SELECT `+companyColumns+`
 		FROM companies
 		ORDER BY id`)
 	if err != nil {
@@ -84,8 +130,7 @@ func ListCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 	var companies []Company
 	for rows.Next() {
 		var c Company
-		if err := rows.Scan(&c.ID, &c.Name, &c.ATS, &c.Slug, &c.Active,
-			&c.LastPolledAt, &c.LastSuccessAt, &c.ConsecutiveFailures); err != nil {
+		if err := rows.Scan(companyFields(&c)...); err != nil {
 			return nil, fmt.Errorf("list companies: scan: %w", err)
 		}
 		companies = append(companies, c)

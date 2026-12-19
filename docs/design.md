@@ -30,7 +30,7 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 ## Tables (v1)
 
 - **companies** — name, ats (greenhouse | lever | ashby | custom), ats_slug,
-  active, last_polled_at, last_success_at, consecutive_failures
+  active, last_polled_at, last_success_at, consecutive_failures, last_error
 - **jobs** — unique (ats, ats_slug, source_job_id); title, location, url,
   description, content_hash, first_seen_at, last_seen_at, delisted_at
 - **scores** — job_id, per-category scores, overall, reasoning, salary_estimate,
@@ -41,7 +41,15 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 - **company_info** — company_id, summary, size, stage, fetched_at (TTL ~30 days)
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
-A failed fetch never delists anything (failure isolation).
+A failed fetch never delists anything (failure isolation). Switching a company
+off (`company deactivate <id>`) delists all its listed jobs at once, so no
+later stage spends a request, a scoring call or an alert on them. After
+`company activate <id>` the next good fetch lists the jobs it finds again.
+
+Failing board: active, and the last good read (for a board never read: the day
+it was added) is more than 24 hours ago. After the fetch stage the poll logs
+one line per failing board. A board that moved to another ATS: deactivate the
+old row, add the new one.
 
 ## Core interface
 

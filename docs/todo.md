@@ -44,9 +44,10 @@ Four small changes:
 ## Rate limits (429): investigate when one shows up
 
 Agreed rule for now (simple): a 429 (`source.ErrRateLimited`) is logged, sets
-`last_polled_at`, leaves `consecutive_failures` alone and delists nothing.
-A company stuck behind rate limits shows up as an old `last_success_at`
-(e.g. older than ~2h → flag it in the UI / alert, Phase 3).
+`last_polled_at` and `last_error`, leaves `consecutive_failures` alone and
+delists nothing. A company stuck behind rate limits shows up as an old
+`last_success_at`: after 24 hours the poll logs `poll: board failing for …`
+(#25); the company page (#75) will show it.
 
 Prevention since #29 (stage 1, the lists): one worker pool per ATS (JSON-LD:
 one per site) with at most `poll.workers_per_ats` (2) workers, and a pause of
