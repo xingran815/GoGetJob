@@ -8,7 +8,8 @@ import (
 )
 
 // The progress of a job (issue #72) belongs to the owner: a changed posting,
-// the delisting and the return of the job leave it and its history alone.
+// the delisting, the return of the job and a company switched off leave it
+// and its history alone.
 func TestRun_LeavesTheProgress(t *testing.T) {
 	db := newTestDB(t)
 	acme := addCompany(t, db, "acme", "greenhouse", true)
@@ -52,4 +53,9 @@ func TestRun_LeavesTheProgress(t *testing.T) {
 	src.set("acme", job("1", "Senior Engineer"))
 	run(t, db, src, t3.Add(t3.Sub(t2)))
 	wantSameProgress("the return")
+
+	if _, err := store.DeactivateCompany(t.Context(), db, acme, t3); err != nil {
+		t.Fatal(err)
+	}
+	wantSameProgress("company deactivate")
 }

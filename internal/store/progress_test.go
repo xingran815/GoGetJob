@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	changedAt      = time.Date(2026, 12, 19, 9, 30, 0, 0, time.UTC)
+	changedAt      = time.Date(2026, 12, 19, 10, 30, 0, 0, time.FixedZone("an hour ahead of UTC", 3600))
 	changedAtSaved = "2026-12-19T09:30:00Z"
 )
 
@@ -78,6 +78,10 @@ func TestSetProgress_AnyValueInAnyOrder(t *testing.T) {
 	}
 	if from != ProgressNone || len(changes) != 7 {
 		t.Errorf("ended at %q after %d changes, want none after 7", from, len(changes))
+	}
+	var withoutNote int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM progress_changes WHERE note IS NULL`).Scan(&withoutNote); err != nil || withoutNote != 7 {
+		t.Errorf("%d rows have note NULL, %v; want all 7", withoutNote, err)
 	}
 	wantProgress(t, db, 2, ProgressNone) // another job
 }
@@ -394,6 +398,15 @@ func TestMigrate014_KeepsEveryRow(t *testing.T) {
 	for table, rows := range before {
 		if !reflect.DeepEqual(after[table], rows) {
 			t.Errorf("%s = %v, want %v", table, after[table], rows)
+		}
+	}
+	// 'Owner' would hide from the tool that the owner set the value.
+	for _, insert := range []string{
+		`INSERT INTO job_progress (job_id, progress, set_by) VALUES (1, 'applied', 'Owner')`,
+		`INSERT INTO progress_changes (job_id, from_progress, to_progress, changed_at, changed_by) VALUES (1, 'none', 'applied', '2026-12-19T09:30:00Z', 'Owner')`,
+	} {
+		if _, err := db.Exec(insert); err == nil {
+			t.Errorf("%s worked, want the CHECK to refuse it", insert)
 		}
 	}
 	mustSetProgress(t, db, 1, ProgressApplied, "") // an old job takes a progress

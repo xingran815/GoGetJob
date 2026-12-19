@@ -60,7 +60,7 @@ func TestProgress_EachValueOfTheMenuIsSavedAndShown(t *testing.T) {
 	wantChosenProgress(t, page, store.ProgressNone)
 	// autocomplete="off": else Firefox shows an unsaved choice after a reload.
 	wantTexts(t, page, `<form class="progress" method="post" action="`+path+`/progress">`,
-		`<select name="progress" aria-label="Progress" autocomplete="off">`, `<textarea id="note" name="note"`)
+		`<select name="progress" aria-label="Progress" autocomplete="off">`, `<textarea id="note" name="note" rows="2" maxlength="500">`, `<button>Save</button>`)
 
 	var labels []string
 	options := optionPattern.FindAllStringSubmatch(page, -1)
