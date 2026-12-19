@@ -16,3 +16,7 @@ summary { padding: 0.5rem 0; cursor: pointer; }
 .feedback textarea, .progress textarea, .progress select { display: block; box-sizing: border-box; width: 100%; margin-bottom: 0.5rem; font: inherit; }
 .feedback button, .progress button { padding: 0.5rem 1rem; font: inherit; }
 .job-text { white-space: pre-wrap; }
+.companies { margin: 0; padding: 0; list-style: none; }
+.companies li { padding: 0.75rem 0; border-bottom: 1px solid #8888; }
+.company-form input, .company-form select { display: block; box-sizing: border-box; width: 100%; margin-bottom: 0.5rem; font: inherit; }
+.companies button, .company-form button { padding: 0.5rem 1rem; font: inherit; }

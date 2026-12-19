@@ -204,13 +204,10 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
 
 ## JSON-LD client: later (review of #24)
 
-- **Slugs from the web UI** (Phase 3): today only `company add` takes a
-  slug. When the web UI does, refuse hosts that resolve to loopback,
-  private, link-local or CGNAT addresses: a `net.Dialer.Control` check
-  after DNS (it also catches a DNS answer that changes later). Requests from
-  other sites are refused for every form already (#73). The check must cover the list read of
-  `company add` too (#31, point 7): it shows the count and the first URL
-  of whatever the slug's page answers.
+- ~~**Slugs from the web UI** (Phase 3): refuse hosts that resolve to
+  loopback, private, link-local or CGNAT addresses.~~ Done (#75): the
+  default client of JSON-LD connects only to public addresses, checked after
+  DNS (`source.newPublicOnlyTransport`), in the poll and `company add` too.
 - **Job text is hostile**: the site writes it. Phase 3 shows it with
   `html/template` only (never `template.HTML`); Telegram alerts send plain
   text, or escape it for `parse_mode`; LLM prompts put it between
@@ -295,7 +292,7 @@ Left out of #28 and #39 on purpose:
 
 - **`company check`**: a new command that asks each added company's board
   whether its slug is correct (one request per company; "not found" = wrong
-  slug). `company add` checks only the form of the slug and sends no
+  slug). The page `/companies` does this before it adds a board (#75). `company add` checks only the form of the slug and sends no
   request, except for a JSON-LD board: it reads that board's list once
   (1 request, plus 1 per child sitemap, 1 s apart, at most 1 minute) and
   warns when the list cannot be read, has 0 job URLs or names only its

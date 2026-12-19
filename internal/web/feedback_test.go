@@ -36,7 +36,7 @@ func postForm(db *sql.DB, path string, form url.Values, header map[string]string
 		}
 	}
 	answer := httptest.NewRecorder()
-	NewHandler(db, []string{testHost}).ServeHTTP(answer, request)
+	NewHandler(db, []string{testHost}, nil, 0).ServeHTTP(answer, request)
 	return answer
 }
 
