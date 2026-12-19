@@ -33,8 +33,8 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
   active, last_polled_at, last_success_at, consecutive_failures, last_error
 - **jobs** — unique (ats, ats_slug, source_job_id); title, location, url,
   description, content_hash, first_seen_at, last_seen_at, delisted_at
-- **scores** — job_id, per-category scores, overall, reasoning, salary_estimate,
-  model, prompt_version, created_at
+- **scores** — job_id, per-category scores, overall, reasoning, fits, gap,
+  salary_estimate, model, prompt_version, created_at
 - **applications** — job_id, state, state_changed_at, error
   - states: new → scored → notified → approved → applying → submitted | failed
 - **feedback** — job_id, verdict (like | dislike), reason, created_at
