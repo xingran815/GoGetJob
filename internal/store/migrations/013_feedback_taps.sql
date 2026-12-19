@@ -14,6 +14,10 @@
 --                          = the answer came from the job page. Telegram can
 --                          deliver a tap again after a restart of `gogetjob
 --                          serve`: the unique index lets it in only once.
+--
+-- alert_sends.buttons (012) now also holds the row of like and dislike, and a
+-- send can make three requests: the last one, without any button, only when
+-- Telegram refuses that row too.
 
 ALTER TABLE feedback ADD COLUMN telegram_callback_id TEXT;
 

@@ -68,6 +68,7 @@ go run ./cmd/gogetjob company list       # with the ids and each board's last er
 go run ./cmd/gogetjob company deactivate <id>   # the poll skips the board; its listed jobs are delisted at once
 go run ./cmd/gogetjob company activate <id>     # the poll reads the board again; the next good fetch lists its jobs again
 go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>; Ctrl-C stops it
+                                 # with the two TELEGRAM_ variables set, it also receives the taps on the alerts
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
 
@@ -89,9 +90,9 @@ git config core.hooksPath .githooks
 - Language: Go. One binary, subcommands:
   - `gogetjob migrate` — create/upgrade the DB
   - `gogetjob poll` — cron every 30 min on his always-on VM: fetch → dedup →
-    mark delisted → hard filter → LLM score → Telegram alert → process Telegram
-    button presses; then exits
-  - `gogetjob serve` — web UI (htmx + `html/template`), systemd, always on
+    mark delisted → hard filter → LLM score → Telegram alert; then exits
+  - `gogetjob serve` — web UI (htmx + `html/template`) and the taps on the
+    Telegram buttons (long polling, #73), systemd, always on
 - Web UI reachable **only via Tailscale** (his tailnet), never public. Telegram
   alert links point to `http://<vm-tailscale-name>:<port>/jobs/<id>`. Alerts
   must be useful on their own (company, title, score, 1–2 line reason, link).
@@ -130,7 +131,7 @@ internal/source/          Source interface + Job, sentinel errors, one client pe
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded), companies
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
-internal/web/             web UI of serve: handlers, templates/, static/ (embedded); reads only
+internal/web/             web UI of serve: handlers, templates/, static/ (embedded); writes only feedback
 internal/util/            small helpers that import nothing from this module
 docs/                     design.md, phase2-plan.html, deploy.md, todo.md, queries/
 requirements.txt          Python packages of the Workday worker (curl_cffi)
@@ -144,8 +145,9 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
   **done**.
 - **Phase 2 Matching — in progress**: plan in `docs/phase2-plan.html`, work
   in the `phase-2` GitHub issues.
-- **Phase 3 alerts + web UI — started**: Telegram alerts (#43) and the job
-  page of `serve` (#42) are done; the other pages are #72 to #76.
+- **Phase 3 alerts + web UI — started**: Telegram alerts (#43), the job
+  page of `serve` (#42) and like / dislike (#73) are done; the other pages
+  are #72 and #74 to #76.
 - Later: Phase 4 tailored CV/cover letter · 5 apply
   agent · 6 auto-grow company list.
 - Smaller open items: `docs/todo.md`.

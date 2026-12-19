@@ -28,6 +28,9 @@ type Feedback struct {
 	CreatedAt          string // UTC RFC 3339; SaveFeedback sets it
 }
 
+// IsLike reports whether the answer is a like; else it is a dislike.
+func (feedback Feedback) IsLike() bool { return feedback.Verdict == VerdictLike }
+
 // SaveFeedback adds one row with the answer, given at now. A tap whose
 // TelegramCallbackID is already stored adds nothing and is no error:
 // Telegram can deliver it again. A job id that is not in the database is

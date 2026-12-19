@@ -184,8 +184,12 @@ the token.
    of the shell history and is gone from the terminal afterwards.
 
    ```bash
-   ( set -a; . ./.env; set +a; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" )
+   ( set -a; . ./.env; set +a; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" -d 'allowed_updates=["message"]' )
    ```
+
+   If `gogetjob serve` already runs with this bot (#73), stop it first and
+   start it again afterwards: only one program at a time may ask for updates,
+   and `serve` asks only for taps.
 
    The answer has `"chat":{"id":123456789,...}`: that number is the chat
    ID. An empty `"result":[]` means step 2 is missing, or was more than
@@ -227,8 +231,9 @@ the token.
 - Telegram rejects one alert's text (400 "message is too long" or an empty
   text): only that job fails; the next polls try it again, 3 tries in all.
 - Telegram refuses a button (any other 400, e.g. because the host name in
-  `notify.base_url` has no dot): the alert goes out once more, with the
-  addresses as text. The log line `match: notify buttons refused` and
+  `notify.base_url` has no dot): the alert goes out again with the
+  addresses as text, and if that is refused too, also without like and
+  dislike (#73). The log line `match: notify buttons refused` and
   `alert_sends.buttons_refused` say why (#71).
 - Only a top fit rings (`notify.top_overall`, default 8.0). The best job of a
   run is sent last, so it is the last message in the chat (#71).
@@ -265,8 +270,8 @@ get an alert, so the table stays small.
 ## Web UI (#42)
 
 `gogetjob serve` shows one page per job, `/jobs/<id>`: the address the
-alerts link to. It only reads the database, sends no request, and needs no
-`.env`. It has no login: only the tailnet may reach it, so it listens on the
+alerts link to. It also receives the taps on the buttons of the alerts (next
+section). It has no login: only the tailnet may reach it, so it listens on the
 VM's Tailscale address. `serve` refuses to start with `0.0.0.0`, `[::]` or
 no host.
 
@@ -304,6 +309,8 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
    [Service]
    User=<user>
    WorkingDirectory=/home/<user>/gogetjob
+   # The Telegram variables, for the taps (#73).
+   EnvironmentFile=/home/<user>/gogetjob/.env
    ExecStart=/home/<user>/gogetjob/bin/gogetjob serve
    # At boot the Tailscale address may not be there yet: serve then exits
    # with an error, and systemd tries again every 5 s.
@@ -330,6 +337,39 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
   `serve: listening on http://100.64.0.7:8080`.
 - Roll back to a binary without #42: `sudo systemctl disable --now
   gogetjob-serve` and delete the `serve:` block first, or every poll stops.
+
+## Like and dislike (#73)
+
+Each alert has the buttons "👍 Like" and "👎 Not for me"; the job page has the
+same two and a field for own words. `gogetjob serve` receives the taps, so it
+needs the two Telegram variables of `poll`.
+
+- **The unit needs `EnvironmentFile=`** (step 3 above). A unit installed
+  before #73 lacks it: add the line, then `sudo systemctl daemon-reload` and,
+  after `migrate`, `sudo systemctl restart gogetjob-serve`.
+- The second log line says whether it works: `serve: receiving Telegram
+  taps`, or `serve: no Telegram taps: … are not set`. With only one of the two
+  set, `serve` does not start.
+- Check: tap "👍 Like" below an alert. Within a second or two the button says
+  "👍 Liked", and the log says `telegram: tap saved job=…`. Alerts sent
+  before #73 have no such buttons: use the job page.
+- `telegram: receive taps: …; trying again in …`: Telegram cannot be reached;
+  the pages go on working. The pause grows from 1 s to 5 min. Telegram keeps
+  taps up to 24 hours, so a short outage loses none.
+  - status 401 or 404: check `TELEGRAM_BOT_TOKEN`
+  - status 409: a second `serve` runs with the same bot (e.g. on the Mac), or
+    the bot has a webhook. Only one may ask for taps.
+- `telegram: tap ignored: …` says why a tap did not count: another chat (then
+  check `TELEGRAM_CHAT_ID`), a broken button, or a job that is not in this
+  database.
+- How many alerts were right, for all, per score range and per reason:
+
+  ```bash
+  ssh <vm> 'sqlite3 -readonly gogetjob/data/gogetjob.db' < docs/queries/feedback.sql
+  ```
+
+  It changes nothing by itself: set `notify.min_overall`, `notify.top_overall`
+  and the profile by hand, with these numbers.
 
 ## Run only some stages (#57)
 
