@@ -34,7 +34,7 @@ import (
 	"strings"
 	"time"
 
-	"gogetjob/internal/source"
+	"gogetjob/internal/board"
 )
 
 // Limits of the server. stopTimeout is longer than writeTimeout, so a
@@ -58,10 +58,9 @@ var staticFiles embed.FS
 // another site sends is refused with 403: the web UI has no login, so a
 // page open in the owner's browser could otherwise answer for him.
 //
-// sources are the ATS clients, by companies.ats, for the check of a new
-// board; requestDelay is the pause between two requests of it.
-func NewHandler(db *sql.DB, allowedHosts []string, sources map[string]source.Source, requestDelay time.Duration) http.Handler {
-	checker := &boardChecker{sources: sources, pacer: source.NewRequestPacer(requestDelay)}
+// boardReader is for the check of a new board.
+func NewHandler(db *sql.DB, allowedHosts []string, boardReader board.Reader) http.Handler {
+	checker := &boardChecker{reader: boardReader}
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
 	mux.Handle("POST /jobs/{id}/feedback", feedbackHandler{db: db})

@@ -82,7 +82,7 @@ func renderCompaniesPage(w http.ResponseWriter, r *http.Request, db *sql.DB, sta
 }
 
 // loadCompanyGroups reads every company: the failing ones first, the
-// longest failing at the top; then the other active ones and the ones that
+// most full days at the top; then the other active ones and the ones that
 // are off, both by name.
 func loadCompanyGroups(ctx context.Context, db *sql.DB, now time.Time) ([]companyGroup, error) {
 	companies, err := store.ListCompanies(ctx, db)
