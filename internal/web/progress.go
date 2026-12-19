@@ -21,7 +21,8 @@ type progressHandler struct {
 }
 
 // ServeHTTP saves the choice. readJobForm and answerJobForm say what the
-// browser gets; a value that is not in the menu is a 400.
+// browser gets; a new choice that is not in the menu is
+// a 400.
 func (handler progressHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	jobID, note, ok := readJobForm(w, r, "note")
 	if !ok {
