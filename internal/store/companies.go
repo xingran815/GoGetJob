@@ -25,8 +25,11 @@ var ErrUnknownATS = errors.New("unknown ats")
 // schema.org JobPosting blocks.
 var knownATS = []string{"greenhouse", "lever", "ashby", "personio", "smartrecruiters", "workday", "jsonld"}
 
+// KnownATS returns the values AddCompany accepts as ats, for a menu.
+func KnownATS() []string { return slices.Clone(knownATS) }
+
 // Company is one row of the companies table, as shown by `company list`
-// and (later) the web UI.
+// and the web UI.
 type Company struct {
 	ID                  int64
 	Name                string
@@ -139,4 +142,74 @@ func ListCompanies(ctx context.Context, db *sql.DB) ([]Company, error) {
 		return nil, fmt.Errorf("list companies: %w", err)
 	}
 	return companies, nil
+}
+
+// FindCompany returns the company with this (ats, slug), active or not, or
+// nil when there is none.
+func FindCompany(ctx context.Context, db *sql.DB, ats, slug string) (*Company, error) {
+	var company Company
+	err := db.QueryRowContext(ctx, `
+		SELECT `+companyColumns+`
+		FROM companies
+		WHERE ats = ? AND ats_slug = ?`, ats, slug).Scan(companyFields(&company)...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find company %s/%s: %w", ats, slug, err)
+	}
+	return &company, nil
+}
+
+// CompanyCounts says what one company has brought so far.
+type CompanyCounts struct {
+	OpenJobs    int // listed now, the hidden ones too
+	AlertedJobs int // jobs with at least one alert that arrived
+	LikedJobs   int // jobs whose newest feedback is a like, alerted or not
+}
+
+// LoadCompanyCounts returns the counts of every company by its id.
+func LoadCompanyCounts(ctx context.Context, db *sql.DB) (map[int64]CompanyCounts, error) {
+	// MAX(id) makes SQLite take the verdict of the newest row of the job.
+	rows, err := db.QueryContext(ctx, `
+		WITH open AS (
+		  SELECT company_id, COUNT(*) AS job_count FROM jobs
+		  WHERE delisted_at IS NULL
+		  GROUP BY company_id
+		), alerted AS (
+		  SELECT jobs.company_id, COUNT(DISTINCT jobs.id) AS job_count
+		  FROM alert_sends JOIN jobs ON jobs.id = alert_sends.job_id
+		  WHERE alert_sends.error IS NULL
+		  GROUP BY jobs.company_id
+		), answers AS (
+		  SELECT job_id, verdict, MAX(id) FROM feedback GROUP BY job_id
+		), liked AS (
+		  SELECT jobs.company_id, COUNT(*) AS job_count
+		  FROM answers JOIN jobs ON jobs.id = answers.job_id
+		  WHERE answers.verdict = ?
+		  GROUP BY jobs.company_id
+		)
+		SELECT companies.id, COALESCE(open.job_count, 0), COALESCE(alerted.job_count, 0), COALESCE(liked.job_count, 0)
+		FROM companies
+		LEFT JOIN open    ON open.company_id = companies.id
+		LEFT JOIN alerted ON alerted.company_id = companies.id
+		LEFT JOIN liked   ON liked.company_id = companies.id`, VerdictLike)
+	if err != nil {
+		return nil, fmt.Errorf("load company counts: %w", err)
+	}
+	defer rows.Close()
+
+	countsByCompany := make(map[int64]CompanyCounts)
+	for rows.Next() {
+		var companyID int64
+		var counts CompanyCounts
+		if err := rows.Scan(&companyID, &counts.OpenJobs, &counts.AlertedJobs, &counts.LikedJobs); err != nil {
+			return nil, fmt.Errorf("load company counts: scan: %w", err)
+		}
+		countsByCompany[companyID] = counts
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load company counts: %w", err)
+	}
+	return countsByCompany, nil
 }

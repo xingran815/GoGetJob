@@ -162,6 +162,7 @@ type SmartRecruiters struct {
 // compile-time interface checks
 var _ Source = (*SmartRecruiters)(nil)
 var _ DetailFetcher = (*SmartRecruiters)(nil)
+var _ JobCounter = (*SmartRecruiters)(nil)
 var _ SlowSource = (*SmartRecruiters)(nil)
 
 // NewSmartRecruiters returns a SmartRecruiters client. A nil httpClient gets
@@ -265,6 +266,22 @@ func (s *SmartRecruiters) Fetch(ctx context.Context, slug string) ([]Job, error)
 		}
 	}
 	return jobs, nil
+}
+
+// CountJobs returns the number of jobs on the board named slug with one
+// request, or two for an empty list: an unknown board answers like an empty
+// one, so the careers page is asked too, as in Fetch.
+func (s *SmartRecruiters) CountJobs(ctx context.Context, slug string) (int, error) {
+	firstPage, err := s.fetchListPage(ctx, slug, 0)
+	if err != nil {
+		return 0, fmt.Errorf("smartrecruiters %s: %w", slug, err)
+	}
+	if firstPage.TotalFound == 0 {
+		if err := s.checkBoardExists(ctx, slug); err != nil {
+			return 0, fmt.Errorf("smartrecruiters %s: %w", slug, err)
+		}
+	}
+	return firstPage.TotalFound, nil
 }
 
 // FetchDetail fetches the description of one job. Any failure returns a
