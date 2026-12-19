@@ -12,7 +12,9 @@
 //	                   (the page /companies of serve does it too)
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
-//	                   only); never migrates the database
+//	                   only); never migrates the database. Its page
+//	                   /profile changes the files of -prefilter and
+//	                   -score-profile and the alert line in -config
 package main
 
 import (
@@ -144,7 +146,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "serve":
-		if err := runServe(db, *configPath); err != nil {
+		if err := runServe(db, *configPath, newProfileFiles(*dbPath, *configPath, *prefilterPath, *scoreProfilePath)); err != nil {
 			log.Fatal(err)
 		}
 	default:
