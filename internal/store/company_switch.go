@@ -11,7 +11,9 @@ import (
 // ErrUnknownCompany means no company has the given id.
 var ErrUnknownCompany = errors.New("unknown company")
 
-// CompanySwitch is what DeactivateCompany or ActivateCompany did.
+// CompanySwitch is the result of DeactivateCompany and ActivateCompany:
+// the company as it is after the call, whether the call changed its
+// active flag, and how many of its jobs were delisted.
 type CompanySwitch struct {
 	Company      Company // the company after the switch
 	HasChanged   bool    // false: it was already in the wanted state, nothing was written
