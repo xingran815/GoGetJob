@@ -45,10 +45,20 @@ const topFitMarker = "🟢 TOP FIT"
 
 // alertMessage is one alert as Telegram gets it.
 type alertMessage struct {
-	text     string          // plain text (no parse_mode), so "<b>" or "*" in a job's text arrive as they are
-	entities []messageEntity // the bold title of a top fit; nil = nothing is bold
-	buttons  []messageButton // one row below the text; nil = no buttons
-	isSilent bool            // the phone makes no sound
+	text     string            // plain text (no parse_mode), so "<b>" or "*" in a job's text arrive as they are
+	entities []messageEntity   // the bold title of a top fit; nil = nothing is bold
+	links    []messageButton   // the first row of buttons: the addresses; nil = none
+	feedback [][]messageButton // the rows below: like and dislike (feedbackRows); nil = none
+	isSilent bool              // the phone makes no sound
+}
+
+// buttonRows are the rows of buttons below the text; nil = no buttons.
+func (message alertMessage) buttonRows() [][]messageButton {
+	var rows [][]messageButton
+	if len(message.links) > 0 {
+		rows = append(rows, message.links)
+	}
+	return append(rows, message.feedback...)
 }
 
 // messageEntity gives a part of the text a format. Offset and Length count
@@ -59,10 +69,12 @@ type messageEntity struct {
 	Length int    `json:"length"`
 }
 
-// messageButton is a button that opens an address.
+// messageButton is a button below a message: it opens an address, or it is
+// a tap that `gogetjob serve` gets (TapReceiver).
 type messageButton struct {
-	Text string `json:"text"`
-	URL  string `json:"url"`
+	Text    string `json:"text"`
+	URL     string `json:"url,omitempty"`
+	TapData string `json:"callback_data,omitempty"` // e.g. "like:4812", see tapData
 }
 
 // buildMessage lays out one alert (#71). A top fit stands out and rings;
@@ -72,9 +84,10 @@ type messageButton struct {
 //	Senior Software Engineer, GPU Communication    ExampleSoft · Amsterdam, Netherlands
 //	ExampleChips · Oslo, Norway · full time        Gap: web services, not GPU or HPC
 //	Fits: MPI, C++, Linux clusters                 [ Open posting ] [ Details ]
-//	Gap: asks for 5+ years
+//	Gap: asks for 5+ years                         [ 👍 Like ] [ 👎 Not for me ]
 //	tech 9 · role 9 · level 7 · place 9
 //	[ Open posting ] [ Details ]
+//	[ 👍 Like ] [ 👎 Not for me ]
 //
 // An empty field leaves its part out; a line with no parts is left out.
 // Each field is put on one line, so a newline in a job's title cannot add a
@@ -96,7 +109,8 @@ func buildMessage(alert match.Alert) alertMessage {
 				joinParts(company, location, hidden),
 				shortReason(alert),
 			),
-			buttons:  addressButtons(alert),
+			links:    addressButtons(alert),
+			feedback: feedbackRows(alert.JobID, nil),
 			isSilent: true,
 		}
 	}
@@ -117,7 +131,8 @@ func buildMessage(alert match.Alert) alertMessage {
 				fmt.Sprintf("place %d", scores.LocationFit),
 			),
 		),
-		buttons: addressButtons(alert),
+		links:    addressButtons(alert),
+		feedback: feedbackRows(alert.JobID, nil),
 	}
 	if title != "" {
 		topFit.entities = []messageEntity{{Type: "bold", Offset: utf16Length(heading + "\n"), Length: utf16Length(title)}}
@@ -147,8 +162,8 @@ func shortReason(alert match.Alert) string {
 	return fullReason(alert)
 }
 
-// addressButtons are the buttons of an alert: the company's posting, and
-// our job page when notify.base_url is set.
+// addressButtons are the links of an alert: the company's posting, and our
+// job page when notify.base_url is set.
 func addressButtons(alert match.Alert) []messageButton {
 	var buttons []messageButton
 	for _, candidate := range []messageButton{
@@ -163,14 +178,20 @@ func addressButtons(alert match.Alert) []messageButton {
 }
 
 // withAddressesAsText returns the message with a line "Open posting: <URL>"
-// per button instead of the buttons, for when Telegram refuses them. The
+// per link instead of the link buttons, for when Telegram refuses them. The
 // text is cut at maxMessageLength only if the URLs alone are huge.
 func (message alertMessage) withAddressesAsText() alertMessage {
-	for _, button := range message.buttons {
-		message.text = joinLines(message.text, labelLine(button.Text, button.URL))
+	for _, link := range message.links {
+		message.text = joinLines(message.text, labelLine(link.Text, link.URL))
 	}
 	message.text = cutToLength(message.text, maxMessageLength)
-	message.buttons = nil
+	message.links = nil
+	return message
+}
+
+// withoutFeedback returns the message without like and dislike.
+func (message alertMessage) withoutFeedback() alertMessage {
+	message.feedback = nil
 	return message
 }
 
@@ -179,14 +200,16 @@ func (message alertMessage) withAddressesAsText() alertMessage {
 // and what the text cannot show:
 //
 //	[ Open posting ] https://jobs.example.com/4812
+//	[ 👍 Like ] [ 👎 Not for me ]
 //
 //	(rings, the title is bold)
 func DescribeAlert(alert match.Alert) string {
 	message := buildMessage(alert)
 	description := message.text
-	for _, button := range message.buttons {
-		description += fmt.Sprintf("\n[ %s ] %s", button.Text, button.URL)
+	for _, link := range message.links {
+		description += fmt.Sprintf("\n[ %s ] %s", link.Text, link.URL)
 	}
+	description += fmt.Sprintf("\n[ %s ] [ %s ]", likeAction.label, dislikeAction.label)
 	sound, bold := "rings", "nothing is bold"
 	if message.isSilent {
 		sound = "silent"

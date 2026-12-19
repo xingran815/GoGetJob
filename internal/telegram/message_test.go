@@ -7,6 +7,7 @@ package telegram
 //     it rings. Every other alert is shorter and silent.
 //   - A score without Fits and Gap (made before #71) shows its summary.
 //   - The addresses are buttons. withAddressesAsText puts them into the text.
+//   - Every alert has like and dislike (#73) in a row of their own.
 //   - Plain text: "<b>" and "*" in a job's text arrive unchanged.
 //   - An empty field leaves its part out; a line with no parts is left out.
 //   - A newline in a job's text cannot add a line.
@@ -16,6 +17,7 @@ package telegram
 //     Telegram counts) is cut and ends with "…"; 🚀 is never split.
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -301,13 +303,25 @@ func TestBuildMessage_Buttons(t *testing.T) {
 			alert := normalAlert()
 			test.change(&alert)
 			message := buildMessage(alert)
-			if !slices.Equal(message.buttons, test.want) {
-				t.Errorf("buttons = %+v, want %+v", message.buttons, test.want)
+			if !slices.Equal(message.links, test.want) {
+				t.Errorf("links = %+v, want %+v", message.links, test.want)
+			}
+			rows := message.buttonRows()
+			if last := rows[len(rows)-1]; !slices.Equal(last, likeAndDislike(4813)) {
+				t.Errorf("last row = %+v, want like and dislike", last)
 			}
 			if strings.Contains(message.text, "://") {
 				t.Errorf("the text holds an address, want it only in a button:\n%s", message.text)
 			}
 		})
+	}
+}
+
+// likeAndDislike is the row of an alert without an answer, as Telegram gets it.
+func likeAndDislike(jobID int64) []messageButton {
+	return []messageButton{
+		{Text: "👍 Like", TapData: fmt.Sprintf("like:%d", jobID)},
+		{Text: "👎 Not for me", TapData: fmt.Sprintf("dislike:%d", jobID)},
 	}
 }
 
@@ -324,8 +338,11 @@ func TestWithAddressesAsText(t *testing.T) {
 	if got.text != want {
 		t.Errorf("text:\n got:\n%s\nwant:\n%s", got.text, want)
 	}
-	if got.buttons != nil || got.isSilent || !slices.Equal(boldTexts(got), []string{alert.Title}) {
-		t.Errorf("buttons %v, silent %v, bold %q; want no buttons, and sound and bold as before", got.buttons, got.isSilent, boldTexts(got))
+	if rows := got.buttonRows(); len(rows) != 1 || !slices.Equal(rows[0], likeAndDislike(4812)) {
+		t.Errorf("buttons = %+v, want only like and dislike", rows)
+	}
+	if got.isSilent || !slices.Equal(boldTexts(got), []string{alert.Title}) {
+		t.Errorf("silent %v, bold %q; want sound and bold as before", got.isSilent, boldTexts(got))
 	}
 	if !buildMessage(normalAlert()).withAddressesAsText().isSilent {
 		t.Error("a silent alert rings without its buttons, want it silent")
@@ -336,6 +353,7 @@ func TestDescribeAlert(t *testing.T) {
 	wantTopFit := buildMessage(topFitAlert()).text + "\n" +
 		"[ Open posting ] https://jobs.example.com/4812\n" +
 		"[ Details ] http://gogetjob.example:8080/jobs/4812\n" +
+		"[ 👍 Like ] [ 👎 Not for me ]\n" +
 		"\n" +
 		"(rings, the title is bold)"
 	if got := DescribeAlert(topFitAlert()); got != wantTopFit {
@@ -346,6 +364,7 @@ func TestDescribeAlert(t *testing.T) {
 	alert.JobPageURL = ""
 	wantNormal := buildMessage(alert).text + "\n" +
 		"[ Open posting ] https://jobs.example.com/4813\n" +
+		"[ 👍 Like ] [ 👎 Not for me ]\n" +
 		"\n" +
 		"(silent, nothing is bold)"
 	if got := DescribeAlert(alert); got != wantNormal {
