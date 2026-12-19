@@ -70,11 +70,8 @@ line.
   JSON, or caught by `checkNotBroken` (#64) is an error for that job: it stays `detailed`, `attempts` + 1.
 - **Account errors stop the run.** An error that every following call would get too (400, 401, 402, 403, 404,
   429, 529; `ErrScoreSystemic`) stops the scoring run; it is not counted as a failure of each job (#55).
-- **A deal-breaker caps the score at 3** (#63): a red flag marked `deal_breaker`, or a ruled-out level, keeps
-  the job's overall score at 3 or below.
 - **One alert per job.** A job is alerted once: the move from `scored` to `notified` keeps its
   `AND state = ...` guard, and a failed send leaves the job to be sent again, not marked as sent.
-- **Every alert send leaves a record**: one `alert_sends` row per send, failed ones too (#59).
 - **No secret leaves the process**: the bot token, the chat id and the Anthropic API key never appear in a
   `score_calls` or `alert_sends` row, an error text, a log line or a web page.
 - **The web UI stays private.** `serve` never listens on every network of the machine (`0.0.0.0`, `::`): only
@@ -104,6 +101,9 @@ line.
 - Python: the worker stays one file that uses only the standard library and `curl_cffi`, run with `python -I`.
   A new Python package is pinned with `==` in `requirements.txt`. Names are `snake_case`; exceptions are caught
   once, in `__main__`, to become the one stderr line.
+- A deal-breaker caps the score at 3 (#63): a red flag marked `deal_breaker`, or a ruled-out level, keeps the
+  job's overall score at 3 or below.
+- Every alert send leaves a record: one `alert_sends` row per send, failed ones too (#59).
 
 ## Don't report
 
