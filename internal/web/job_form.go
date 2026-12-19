@@ -1,7 +1,7 @@
 package web
 
 // What the forms of the job page share: POST /jobs/{id}/... with one field
-// for own words (feedback.go).
+// for own words (feedback.go, progress.go).
 
 import (
 	"errors"

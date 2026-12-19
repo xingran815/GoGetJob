@@ -36,6 +36,22 @@
   <button name="verdict" value="dislike">👎 Not for me</button>
 </form>
 
+<h2>Progress</h2>
+<form class="progress" method="post" action="/jobs/{{.Job.ID}}/progress">
+  <select name="progress" aria-label="Progress" autocomplete="off">
+    {{range .ProgressMenu}}<option value="{{.}}"{{if eq . $.Job.Progress}} selected{{end}}>{{.Label}}</option>
+    {{end}}
+  </select>
+  <label for="note">Note (optional)</label>
+  <textarea id="note" name="note" rows="2" maxlength="500"></textarea>
+  <button>Save</button>
+</form>
+{{with .ProgressChanges}}
+<ul class="history">
+{{range .}}<li>{{showTime .ChangedAt}}: {{if ne .From .To}}{{.From.Label}} → {{end}}{{.To.Label}}, by {{if .IsByOwner}}you{{else}}the tool{{end}}{{with .Note}}: {{.}}{{end}}</li>
+{{end}}</ul>
+{{end}}
+
 {{with .NewestScore}}
 <h2>Score <span class="score">{{printf "%.1f" .Overall}}</span></h2>
 {{if .IsJobChanged}}
