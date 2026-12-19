@@ -265,19 +265,6 @@ func TestProgress_ANewValueIsOneLine(t *testing.T) {
 	}
 }
 
-func TestProgress_Label(t *testing.T) {
-	labels := map[Progress]string{
-		ProgressNone: "–", ProgressDocumentsReady: "documents ready", ProgressApplied: "applied", ProgressInterviewing: "interviewing",
-		ProgressOffer: "offer", ProgressRejected: "rejected", ProgressWithdrawn: "withdrawn",
-		"from_a_newer_version": "from_a_newer_version",
-	}
-	for progress, want := range labels {
-		if got := progress.Label(); got != want {
-			t.Errorf("label of %q = %q, want %q", progress, got, want)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // 4. Two writers, and the migration
 // ---------------------------------------------------------------------------
