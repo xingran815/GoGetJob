@@ -102,7 +102,7 @@ func (e apiError) Error() string {
 // checks that).
 func NewTapReceiver(db *sql.DB, token, chatID string) *TapReceiver {
 	return &TapReceiver{
-		// No timeout here: a long poll takes longer than the other requests (call).
+		// No timeout here: a long poll takes longer than the other requests (postAndReadResult).
 		botClient:    botClient{httpClient: &http.Client{}, baseURL: apiBaseURL, token: token},
 		chatID:       chatID,
 		db:           db,
@@ -164,7 +164,7 @@ func (r *TapReceiver) receiveTaps(ctx context.Context) error {
 	if r.lastHandledID != 0 {
 		request.Offset = r.lastHandledID + 1
 	}
-	result, err := r.call(ctx, longPollTime+defaultTimeout, "getUpdates", request)
+	result, err := r.postAndReadResult(ctx, longPollTime+defaultTimeout, "getUpdates", request)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func (r *TapReceiver) receiveTaps(ctx context.Context) error {
 	}
 	for _, update := range updates {
 		if update.CallbackQuery != nil {
-			if err := r.handleTap(ctx, update.CallbackQuery); err != nil {
+			if err := r.saveAndShowTap(ctx, update.CallbackQuery); err != nil {
 				return err
 			}
 		}
@@ -188,10 +188,10 @@ func (r *TapReceiver) receiveTaps(ctx context.Context) error {
 	return nil
 }
 
-// handleTap saves one tap and shows the answer that counts now in its
+// saveAndShowTap saves one tap and shows the answer that counts now in its
 // message. A tap that can never be saved is logged and ignored. An error
 // means: not saved, try again later.
-func (r *TapReceiver) handleTap(ctx context.Context, data json.RawMessage) error {
+func (r *TapReceiver) saveAndShowTap(ctx context.Context, data json.RawMessage) error {
 	var tap callbackQuery
 	if err := json.Unmarshal(data, &tap); err != nil || tap.ID == "" {
 		log.Printf("telegram: tap ignored: it cannot be read: id=%q err=%v", tap.ID, err)
@@ -244,7 +244,7 @@ func (r *TapReceiver) redrawButtons(ctx context.Context, tap callbackQuery, jobI
 			rows = append(rows, row)
 		}
 	}
-	_, err := r.call(ctx, defaultTimeout, "editMessageReplyMarkup", editButtonsRequest{
+	_, err := r.postAndReadResult(ctx, defaultTimeout, "editMessageReplyMarkup", editButtonsRequest{
 		ChatID:      r.chatID,
 		MessageID:   tap.Message.ID,
 		ReplyMarkup: replyMarkup{InlineKeyboard: append(rows, feedbackRows(jobID, newest)...)},
@@ -258,16 +258,16 @@ func (r *TapReceiver) redrawButtons(ctx context.Context, tap callbackQuery, jobI
 // answerTap tells the phone that the tap has arrived. A failure is only
 // logged: the tap is saved or ignored already.
 func (r *TapReceiver) answerTap(ctx context.Context, tap callbackQuery, text string) {
-	_, err := r.call(ctx, defaultTimeout, "answerCallbackQuery", answerTapRequest{CallbackQueryID: tap.ID, Text: text})
+	_, err := r.postAndReadResult(ctx, defaultTimeout, "answerCallbackQuery", answerTapRequest{CallbackQueryID: tap.ID, Text: text})
 	// "query is too old": made while serve was down, nobody waits any more.
 	if err != nil && !strings.Contains(err.Error(), "query is too old") {
 		log.Printf("telegram: answer tap: %v", err)
 	}
 }
 
-// call sends one request, waits at most timeout for the answer and returns
-// its result. An answer that says no is an apiError.
-func (r *TapReceiver) call(ctx context.Context, timeout time.Duration, method string, body any) (json.RawMessage, error) {
+// postAndReadResult sends one request, waits at most timeout for the answer
+// and returns its result. An answer that says no is an apiError.
+func (r *TapReceiver) postAndReadResult(ctx context.Context, timeout time.Duration, method string, body any) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := r.post(ctx, method, body)
