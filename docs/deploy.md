@@ -383,6 +383,27 @@ needs the two Telegram variables of `poll`.
   It changes nothing by itself: set `notify.min_overall`, `notify.top_overall`
   and the profile by hand, with these numbers.
 
+## Progress of a job (#72)
+
+The job page has a menu (documents ready, applied, interviewing, ...), a note
+field and the history of all changes. A job with progress gets no alert.
+
+- `migrate` creates the two tables (014): run it before the restart of
+  `gogetjob-serve`, or every job page answers 500.
+- Every job with progress, with the day of its last change:
+
+  ```bash
+  ssh <vm> 'sqlite3 -readonly gogetjob/data/gogetjob.db' <<'SQL'
+  SELECT p.job_id, c.name, j.title, p.progress, p.set_by,
+         (SELECT MAX(changed_at) FROM progress_changes WHERE job_id = p.job_id) AS last_change
+  FROM job_progress p
+  JOIN jobs j      ON j.id = p.job_id
+  JOIN companies c ON c.id = j.company_id
+  WHERE p.progress <> 'none'
+  ORDER BY last_change DESC;
+  SQL
+  ```
+
 ## Run only some stages (#57)
 
 For debugging, `poll -stages` runs only the named stages, in pipeline order
