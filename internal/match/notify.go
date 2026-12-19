@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ const maxNotifyAttempts = 3
 // Defaults of the notify.* keys in config.yaml, used when the file sets none.
 const (
 	DefaultNotifyMinOverall = 6.0 // a placeholder until a week of real scores shows where good jobs land
+	DefaultNotifyTopOverall = 8.0 // 30 of the first 346 alerts reached it
 	DefaultNotifyMaxPerRun  = 10  // sends in one run: a backlog never sends hundreds of messages at once
 )
 
@@ -52,8 +54,14 @@ type Sender interface {
 // AlertSendFacts are what one send gave to Telegram and got back: the
 // alert_sends row of the send, without what the stage knows itself. Never
 // the bot token or the chat id.
+//
+// Telegram can refuse the buttons; the Sender then sends the alert once more
+// with the addresses as text. The facts are those of the last request.
 type AlertSendFacts struct {
 	MessageText       string // the exact text sent; "" = the send stopped before a text was built
+	IsSilent          bool   // sent without a sound
+	ButtonsJSON       string // the buttons as Telegram got them (inline_keyboard, a list of rows); "" = none
+	ButtonsRefused    string // why Telegram refused the buttons, its own words; "" = it did not
 	HTTPStatus        int    // status of Telegram's answer, e.g. 200; 0 = no answer came
 	TelegramMessageID int64  // id of the message in the chat, from the answer; 0 = the send failed
 }
@@ -68,8 +76,11 @@ type Alert struct {
 	EmploymentType string      // jobs.employment_type as the ATS writes it, e.g. "Full-time"; "" = unknown
 	Hidden         bool        // the company hid the job from its public board (jobs.is_listed = 0)
 	Overall        float64     // overall of the job's newest scores row, 0 to 10
+	IsTopFit       bool        // overall reaches notify.top_overall: the alert stands out and rings
 	Scores         AlertScores // the four category scores of that row
-	Summary        string      // the summary of that row (scores.reasoning): 1 or 2 lines
+	Fits           string      // what speaks for the job, a few words (scores.fits); "" = nothing, or scored before #71
+	Gap            string      // what speaks against it (scores.gap); "" = nothing, or scored before #71
+	Summary        string      // the summary of that row (scores.reasoning), 1 or 2 lines: shown when Fits and Gap are ""
 	PostingURL     string      // jobs.url: the posting on the company's board
 	JobPageURL     string      // the job's page in the web UI (#42); "" when notify.base_url is not set
 }
@@ -87,13 +98,14 @@ type AlertScores struct {
 type NotifyConfig struct {
 	Sender     Sender  // who delivers; nil = no sender yet (#43): the stage logs one line and does nothing
 	MinOverall float64 // the lowest overall that gets an alert, e.g. 6.0
+	TopOverall float64 // the lowest overall of a top fit, e.g. 8.0: its alert stands out and rings
 	MaxPerRun  int     // most sends in one run, failed ones included; 0 = none
 	BaseURL    string  // the web UI, e.g. "http://gogetjob.example.test:8080"; "" = alerts carry no job page link
 }
 
-// overallTolerance forgives the rounding of computeOverall at the
-// threshold: scores 4, 10, 8, 2 with the default weights give
-// 5.9999999999999991, not 6, and must still reach min_overall 6.
+// overallTolerance forgives the rounding of computeOverall at a threshold
+// (min_overall, top_overall): scores 4, 10, 8, 2 with the default weights
+// give 5.9999999999999991, not 6, and must still reach min_overall 6.
 const overallTolerance = 1e-9
 
 // scoredJob is one good job ready for a send, with its failed sends so far.
@@ -145,9 +157,11 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 	return counts, nil
 }
 
-// loadScoredJobs returns at most cfg.MaxPerRun ready jobs with their
-// alerts, highest overall first. A delisted job is left alone: nobody can
-// apply to it. A hidden job (is_listed = 0) is loaded like any other.
+// loadScoredJobs returns the ready jobs with the highest overall, at most
+// cfg.MaxPerRun, with their alerts. The best job comes last: the last
+// message in the chat is the first one he sees (#71). A delisted job is left
+// alone: nobody can apply to it. A hidden job (is_listed = 0) is loaded like
+// any other.
 func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
 	// max: SQLite reads a negative LIMIT as "no limit".
 	rows, err := db.QueryContext(ctx, `
@@ -174,7 +188,7 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 		if err := rows.Scan(fields...); err != nil {
 			return nil, fmt.Errorf("notify: load scored jobs: scan: %w", err)
 		}
-		if err := completeAlert(&job.Alert, categoriesJSON, cfg.BaseURL); err != nil {
+		if err := completeAlert(&job.Alert, categoriesJSON, cfg); err != nil {
 			return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 		}
 		jobs = append(jobs, job)
@@ -182,31 +196,37 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("notify: load scored jobs: %w", err)
 	}
+
+	// The query puts the best first, so that LIMIT keeps the best.
+	slices.Reverse(jobs)
 	return jobs, nil
 }
 
 // alertColumns are the columns of an Alert, in the order of alertFields.
 // The query must name jobs "j", companies "c" and the scores row "s".
-// COALESCE: a NULL location or employment type is missing data, read as "".
+// COALESCE: a NULL location or employment type is missing data, read as "";
+// fits and gap are NULL in a score made before #71.
 const alertColumns = `j.id, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
-		       s.overall, s.categories, s.reasoning, j.url`
+		       s.overall, s.categories, COALESCE(s.fits, ''), COALESCE(s.gap, ''), s.reasoning, j.url`
 
 // alertFields are the Scan targets of alertColumns. scores.categories goes
 // to categoriesJSON: completeAlert decodes it.
 func alertFields(alert *Alert, categoriesJSON *string) []any {
 	return []any{&alert.JobID, &alert.Company, &alert.Title, &alert.Location, &alert.EmploymentType,
-		&alert.Hidden, &alert.Overall, categoriesJSON, &alert.Summary, &alert.PostingURL}
+		&alert.Hidden, &alert.Overall, categoriesJSON, &alert.Fits, &alert.Gap, &alert.Summary, &alert.PostingURL}
 }
 
 // completeAlert fills what alertColumns cannot give directly: the four
-// scores out of categoriesJSON and the job page URL from baseURL.
-func completeAlert(alert *Alert, categoriesJSON, baseURL string) error {
+// scores out of categoriesJSON, the job page URL from cfg.BaseURL, and
+// whether overall reaches cfg.TopOverall.
+func completeAlert(alert *Alert, categoriesJSON string, cfg NotifyConfig) error {
 	scores, err := decodeAlertScores(categoriesJSON)
 	if err != nil {
 		return fmt.Errorf("job %d: %w", alert.JobID, err)
 	}
 	alert.Scores = scores
-	alert.JobPageURL = jobPageURL(baseURL, alert.JobID)
+	alert.JobPageURL = jobPageURL(cfg.BaseURL, alert.JobID)
+	alert.IsTopFit = alert.Overall >= cfg.TopOverall-overallTolerance
 	return nil
 }
 
@@ -352,7 +372,8 @@ func saveSendFailure(ctx context.Context, db *sql.DB, jobID int64, sendErr error
 }
 
 // saveAlertSend records one send that started (#59): one alert_sends row
-// with the text, Telegram's answer, the error and the job's scores row.
+// with the text, sound and buttons, Telegram's answer, the error and the
+// job's scores row.
 // sentAt is the run's clock, the same for every send of the run. Never the
 // bot token or the chat id: neither is in AlertSendFacts. Rules:
 // alert_sends_test.go.
@@ -363,10 +384,11 @@ func saveAlertSend(ctx context.Context, db *sql.DB, job scoredJob, record sendRe
 	}
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, http_status, telegram_message_id,
-		                         error, is_systemic, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                         error, is_systemic, duration_ms, is_silent, buttons, buttons_refused)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.Alert.JobID, sentAt, job.ScoresID, record.facts.MessageText, nullIfZero(int64(record.facts.HTTPStatus)),
-		nullIfZero(record.facts.TelegramMessageID), errorOrNull, record.isSystemic, record.duration.Milliseconds())
+		nullIfZero(record.facts.TelegramMessageID), errorOrNull, record.isSystemic, record.duration.Milliseconds(),
+		record.facts.IsSilent, nullIfEmpty(record.facts.ButtonsJSON), nullIfEmpty(record.facts.ButtonsRefused))
 	if err != nil {
 		return fmt.Errorf("notify: save send of job %d: %w", job.Alert.JobID, err)
 	}

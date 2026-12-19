@@ -4,7 +4,11 @@ package telegram
 // (httptest):
 //
 //   - One alert = one POST to /bot<token>/sendMessage with the chat ID and
-//     the text of FormatAlert; no parse_mode; no link preview.
+//     the message of buildMessage: text, bold title (entities), sound,
+//     buttons; no parse_mode; no link preview.
+//   - Refused buttons (#71): a 400 that blames neither the text nor the
+//     chat ID. The alert then goes out once more, with the addresses as
+//     text. Only the second answer decides how the send ended.
 //   - For this alert only: a 400 that says the text is wrong ("message is
 //     too long", an empty text).
 //   - Systemic (wraps match.ErrNotifySystemic: the stage stops, no try is
@@ -13,8 +17,9 @@ package telegram
 //     is not JSON, a timeout, no connection, a bad character in the token.
 //   - The token is never in an error string or a log line; neither the
 //     token nor the chat ID is in the facts Send returns.
-//   - Send returns its facts also with an error (#59): the text always, the
-//     status when an answer came, the message id when the send worked.
+//   - Send returns its facts also with an error (#59): text, sound and
+//     buttons always, the status when an answer came, the message id when
+//     the send worked. They are those of the last request.
 //   - Token and chat ID come from TokenEnv and ChatIDEnv.
 
 import (
@@ -28,6 +33,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +72,13 @@ func (f *fakeTelegram) sent() []sentRequest {
 // handler. It returns a sender pointed at it, and the fake.
 func newFakeTelegram(t *testing.T, handler http.HandlerFunc) (*Sender, *fakeTelegram) {
 	t.Helper()
+	return newFakeTelegramByBody(t, func(map[string]any) http.HandlerFunc { return handler })
+}
+
+// newFakeTelegramByBody is newFakeTelegram with an answer that depends on
+// the request's JSON body: chooseHandler picks it.
+func newFakeTelegramByBody(t *testing.T, chooseHandler func(body map[string]any) http.HandlerFunc) (*Sender, *fakeTelegram) {
+	t.Helper()
 	fake := &fakeTelegram{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
@@ -79,7 +92,7 @@ func newFakeTelegram(t *testing.T, handler http.HandlerFunc) (*Sender, *fakeTele
 			body:        body,
 		})
 		fake.mu.Unlock()
-		handler(w, r)
+		chooseHandler(body)(w, r)
 	}))
 	t.Cleanup(server.Close)
 
@@ -99,11 +112,25 @@ func answerWith(status int, body string) http.HandlerFunc {
 
 const okAnswer = `{"ok":true,"result":{"message_id":1}}`
 
+// sendOK sends one alert to a fake Telegram that takes it, and returns the
+// body of the one request.
+func sendOK(t *testing.T, alert match.Alert) map[string]any {
+	t.Helper()
+	sender, fake := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
+	if _, err := sender.Send(context.Background(), alert); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	requests := fake.sent()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	return requests[0].body
+}
+
 func TestSend_OneAlertIsOneSendMessage(t *testing.T) {
 	sender, fake := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
-	alert := exampleAlert()
 
-	if _, err := sender.Send(context.Background(), alert); err != nil {
+	if _, err := sender.Send(context.Background(), topFitAlert()); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 
@@ -121,33 +148,171 @@ func TestSend_OneAlertIsOneSendMessage(t *testing.T) {
 	if request.contentType != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json: Telegram reads the body as JSON only then", request.contentType)
 	}
-	if request.body["chat_id"] != testChatID {
-		t.Errorf("chat_id = %v, want %q", request.body["chat_id"], testChatID)
+}
+
+// The whole body, with the field names of the Bot API. The title is bold:
+// it starts after "🟢 TOP FIT 8.6" (🟢 counts as 2) and the line break.
+func TestSend_BodyOfATopFit(t *testing.T) {
+	alert := topFitAlert()
+	want := map[string]any{
+		"chat_id":  testChatID,
+		"text":     buildMessage(alert).text,
+		"entities": []any{map[string]any{"type": "bold", "offset": 15.0, "length": float64(len(alert.Title))}},
+		"reply_markup": map[string]any{"inline_keyboard": []any{[]any{
+			map[string]any{"text": "Open posting", "url": alert.PostingURL},
+			map[string]any{"text": "Details", "url": alert.JobPageURL},
+		}}},
+		"disable_notification": false, // it rings
+		"link_preview_options": map[string]any{"is_disabled": true},
 	}
-	if request.body["text"] != FormatAlert(alert) {
-		t.Errorf("text = %q, want FormatAlert's %q", request.body["text"], FormatAlert(alert))
+	if got := sendOK(t, alert); !reflect.DeepEqual(got, want) {
+		t.Errorf("body:\n got  %v\n want %v", got, want)
 	}
-	if _, has := request.body["parse_mode"]; has {
-		t.Errorf("body has parse_mode %v, want plain text", request.body["parse_mode"])
+}
+
+func TestSend_BodyOfAnotherAlertIsSilentAndHasNoEmptyFields(t *testing.T) {
+	alert := normalAlert()
+	alert.PostingURL, alert.JobPageURL = "", ""
+	want := map[string]any{
+		"chat_id":              testChatID,
+		"text":                 buildMessage(alert).text,
+		"disable_notification": true,
+		"link_preview_options": map[string]any{"is_disabled": true},
 	}
-	preview, _ := request.body["link_preview_options"].(map[string]any)
-	if preview["is_disabled"] != true {
-		t.Errorf("link_preview_options = %v, want is_disabled true", request.body["link_preview_options"])
+	if got := sendOK(t, alert); !reflect.DeepEqual(got, want) {
+		t.Errorf("body:\n got  %v\n want %v", got, want)
 	}
 }
 
 func TestSend_MarkupArrivesUnchanged(t *testing.T) {
-	sender, fake := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
-	alert := exampleAlert()
+	alert := topFitAlert()
 	alert.Title = "<b>Staff</b> *GPU* Engineer" // made up
 
-	if _, err := sender.Send(context.Background(), alert); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
+	text, _ := sendOK(t, alert)["text"].(string)
 
-	text, _ := fake.sent()[0].body["text"].(string)
 	if !strings.Contains(text, "<b>Staff</b> *GPU* Engineer") {
 		t.Errorf("text = %q, want the title unchanged", text)
+	}
+}
+
+// --- refused buttons (#71) ---
+
+// refusedButton is Telegram's answer to a button with a host name without a dot.
+const refusedButton = `{"ok":false,"error_code":400,"description":"Bad Request: inline keyboard button URL 'http://examplehost:8080/jobs/4812' is invalid: Wrong HTTP URL"}`
+
+// refuseButtons answers a request that has buttons with refusal, and every
+// other one with next.
+func refuseButtons(refusal string, next http.HandlerFunc) func(body map[string]any) http.HandlerFunc {
+	return func(body map[string]any) http.HandlerFunc {
+		if _, hasButtons := body["reply_markup"]; hasButtons {
+			return answerWith(http.StatusBadRequest, refusal)
+		}
+		return next
+	}
+}
+
+func TestSend_RefusedButtonsLeadToOneAlertWithTheAddressesAsText(t *testing.T) {
+	tests := []struct {
+		name    string
+		refusal string // Telegram's description
+	}{
+		{"a host name without a dot", "Bad Request: inline keyboard button URL 'http://examplehost:8080/jobs/4812' is invalid: Wrong HTTP URL"},
+		{"the short wording", "Bad Request: BUTTON_URL_INVALID"},
+		{"a wording nobody has seen yet", "Bad Request: some new reason"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			answer := fmt.Sprintf(`{"ok":false,"error_code":400,"description":%q}`, test.refusal)
+			sender, fake := newFakeTelegramByBody(t, refuseButtons(answer, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`)))
+			alert := topFitAlert()
+
+			facts, err := sender.Send(context.Background(), alert)
+
+			if err != nil {
+				t.Fatalf("Send: %v, want no error: a button never costs an alert", err)
+			}
+			requests := fake.sent()
+			if len(requests) != 2 {
+				t.Fatalf("requests = %d, want 2: the refused one and one more", len(requests))
+			}
+			second := requests[1].body
+			wantText := buildMessage(alert).withAddressesAsText().text
+			if second["text"] != wantText {
+				t.Errorf("second text:\n got:\n%v\nwant:\n%s", second["text"], wantText)
+			}
+			if !reflect.DeepEqual(second["entities"], requests[0].body["entities"]) || second["disable_notification"] != false {
+				t.Errorf("second request: entities %v, disable_notification %v; want bold and sound as in the first", second["entities"], second["disable_notification"])
+			}
+			wantFacts := match.AlertSendFacts{MessageText: wantText, ButtonsRefused: test.refusal, HTTPStatus: http.StatusOK, TelegramMessageID: 4711}
+			if facts != wantFacts {
+				t.Errorf("facts:\n got  %+v\n want %+v", facts, wantFacts)
+			}
+		})
+	}
+}
+
+// Not the buttons' fault, as the second request shows: its answer decides.
+func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
+	tests := []struct {
+		name         string
+		second       http.HandlerFunc
+		wantStatus   int
+		wantSystemic bool
+	}{
+		{"the chat is the problem", answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights"}`), http.StatusBadRequest, true},
+		{"the text is too long with the addresses", answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`), http.StatusBadRequest, false},
+		{"Telegram is down", answerWith(http.StatusInternalServerError, `{"ok":false}`), http.StatusInternalServerError, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sender, fake := newFakeTelegramByBody(t, refuseButtons(refusedButton, test.second))
+
+			facts, err := sender.Send(context.Background(), topFitAlert())
+
+			if err == nil || errors.Is(err, match.ErrNotifySystemic) != test.wantSystemic {
+				t.Errorf("err = %v, want one with systemic = %v", err, test.wantSystemic)
+			}
+			if n := len(fake.sent()); n != 2 {
+				t.Errorf("requests = %d, want 2: no third one", n)
+			}
+			if facts.HTTPStatus != test.wantStatus || !strings.Contains(facts.ButtonsRefused, "Wrong HTTP URL") || facts.ButtonsJSON != "" {
+				t.Errorf("facts %+v, want status %d, why the buttons were refused, and no buttons", facts, test.wantStatus)
+			}
+		})
+	}
+}
+
+func TestSend_NoSecondRequestWhenTheButtonsCannotBeTheReason(t *testing.T) {
+	answer := func(status int, description string) http.HandlerFunc {
+		return answerWith(status, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q}`, status, description))
+	}
+	noButtons := normalAlert()
+	noButtons.PostingURL, noButtons.JobPageURL = "", ""
+	tests := []struct {
+		name    string
+		alert   match.Alert
+		handler http.HandlerFunc
+	}{
+		{"the alert has no buttons", noButtons, answer(http.StatusBadRequest, "Bad Request: some new reason")},
+		{"Telegram rejected the text", topFitAlert(), answer(http.StatusBadRequest, "Bad Request: message is too long")},
+		{"wrong chat ID", topFitAlert(), answer(http.StatusBadRequest, "Bad Request: chat not found")},
+		{"bad token", topFitAlert(), answer(http.StatusUnauthorized, "Unauthorized")},
+		{"rate limit", topFitAlert(), answer(http.StatusTooManyRequests, "Too Many Requests")},
+		{"Telegram is down: the alert may be out", topFitAlert(), answer(http.StatusInternalServerError, "Internal Server Error")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sender, fake := newFakeTelegram(t, test.handler)
+
+			facts, err := sender.Send(context.Background(), test.alert)
+
+			if err == nil || facts.ButtonsRefused != "" {
+				t.Errorf("err %v, ButtonsRefused %q; want an error and no refused buttons", err, facts.ButtonsRefused)
+			}
+			if n := len(fake.sent()); n != 1 {
+				t.Errorf("requests = %d, want 1", n)
+			}
+		})
 	}
 }
 
@@ -260,7 +425,7 @@ func TestSend_Failures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			sender, _ := newFakeTelegram(t, test.handler)
 
-			_, err := sender.Send(context.Background(), exampleAlert())
+			_, err := sender.Send(context.Background(), topFitAlert())
 
 			if err == nil {
 				t.Fatal("Send: no error, want one")
@@ -300,7 +465,7 @@ func newNoConnectionSender() *Sender {
 }
 
 func TestSend_TimeoutIsSystemic(t *testing.T) {
-	_, err := newTimeoutSender(t).Send(context.Background(), exampleAlert())
+	_, err := newTimeoutSender(t).Send(context.Background(), topFitAlert())
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Send: %v, want a timeout (context.DeadlineExceeded)", err)
@@ -314,7 +479,7 @@ func TestSend_TimeoutIsSystemic(t *testing.T) {
 }
 
 func TestSend_NoConnectionIsSystemic(t *testing.T) {
-	_, err := newNoConnectionSender().Send(context.Background(), exampleAlert())
+	_, err := newNoConnectionSender().Send(context.Background(), topFitAlert())
 
 	if !errors.Is(err, match.ErrNotifySystemic) {
 		t.Errorf("Send: %v, want a systemic error", err)
@@ -324,7 +489,7 @@ func TestSend_NoConnectionIsSystemic(t *testing.T) {
 func TestSend_BadCharacterInTheTokenIsSystemic(t *testing.T) {
 	sender := NewSender(nil, testToken+"\x7f", testChatID) // a control character: the URL does not parse
 
-	_, err := sender.Send(context.Background(), exampleAlert())
+	_, err := sender.Send(context.Background(), topFitAlert())
 
 	if !errors.Is(err, match.ErrNotifySystemic) {
 		t.Fatalf("Send: %v, want a systemic error", err)
@@ -340,9 +505,9 @@ type sendResult struct {
 	err   error
 }
 
-// sendOnce sends exampleAlert once and keeps both results.
+// sendOnce sends topFitAlert once and keeps both results.
 func sendOnce(sender *Sender) sendResult {
-	facts, err := sender.Send(context.Background(), exampleAlert())
+	facts, err := sender.Send(context.Background(), topFitAlert())
 	return sendResult{facts: facts, err: err}
 }
 
@@ -398,14 +563,36 @@ func TestSend_TokenAndChatIDAreNeverInAnErrorFactsOrALogLine(t *testing.T) {
 func TestSend_FactsOfASendThatWorked(t *testing.T) {
 	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`))
 
-	facts, err := sender.Send(context.Background(), exampleAlert())
+	facts, err := sender.Send(context.Background(), topFitAlert())
 
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	want := match.AlertSendFacts{MessageText: FormatAlert(exampleAlert()), HTTPStatus: http.StatusOK, TelegramMessageID: 4711}
+	want := match.AlertSendFacts{
+		MessageText:       buildMessage(topFitAlert()).text,
+		ButtonsJSON:       topFitButtonsJSON,
+		HTTPStatus:        http.StatusOK,
+		TelegramMessageID: 4711,
+	}
 	if facts != want {
 		t.Errorf("facts:\n got  %+v\n want %+v", facts, want)
+	}
+}
+
+// topFitButtonsJSON are the buttons of topFitAlert as Telegram gets them:
+// one row with two buttons.
+const topFitButtonsJSON = `[[{"text":"Open posting","url":"https://jobs.example.com/4812"},` +
+	`{"text":"Details","url":"http://gogetjob.example:8080/jobs/4812"}]]`
+
+func TestSend_FactsSayThatAnAlertWasSilentAndHadNoButtons(t *testing.T) {
+	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, okAnswer))
+	alert := normalAlert()
+	alert.PostingURL, alert.JobPageURL = "", ""
+
+	facts, err := sender.Send(context.Background(), alert)
+
+	if err != nil || !facts.IsSilent || facts.ButtonsJSON != "" {
+		t.Errorf("facts %+v, err %v; want IsSilent, no buttons, no error", facts, err)
 	}
 }
 
@@ -414,7 +601,7 @@ func TestSend_FactsOfASendThatWorked(t *testing.T) {
 func TestSend_ResultWithoutMessageIDStillWorks(t *testing.T) {
 	sender, _ := newFakeTelegram(t, answerWith(http.StatusOK, `{"ok":true,"result":true}`))
 
-	facts, err := sender.Send(context.Background(), exampleAlert())
+	facts, err := sender.Send(context.Background(), topFitAlert())
 
 	if err != nil || facts.HTTPStatus != http.StatusOK || facts.TelegramMessageID != 0 {
 		t.Errorf("facts %+v, err %v; want status 200, message id 0, no error", facts, err)
@@ -422,7 +609,7 @@ func TestSend_ResultWithoutMessageIDStillWorks(t *testing.T) {
 }
 
 func TestSend_FactsComeBackWithAnError(t *testing.T) {
-	text := FormatAlert(exampleAlert())
+	text := buildMessage(topFitAlert()).text
 	tooLong := answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`)
 	tests := []struct {
 		name   string
@@ -432,7 +619,7 @@ func TestSend_FactsComeBackWithAnError(t *testing.T) {
 		{
 			name:   "Telegram rejected the text: the text and the status, no message id",
 			sender: func(t *testing.T) *Sender { s, _ := newFakeTelegram(t, tooLong); return s },
-			want:   match.AlertSendFacts{MessageText: text, HTTPStatus: http.StatusBadRequest},
+			want:   match.AlertSendFacts{MessageText: text, ButtonsJSON: topFitButtonsJSON, HTTPStatus: http.StatusBadRequest},
 		},
 		{
 			name: "a systemic error with an answer: the status, no message id",
@@ -440,17 +627,17 @@ func TestSend_FactsComeBackWithAnError(t *testing.T) {
 				s, _ := newFakeTelegram(t, answerWith(http.StatusUnauthorized, `{"ok":false,"error_code":401,"description":"Unauthorized"}`))
 				return s
 			},
-			want: match.AlertSendFacts{MessageText: text, HTTPStatus: http.StatusUnauthorized},
+			want: match.AlertSendFacts{MessageText: text, ButtonsJSON: topFitButtonsJSON, HTTPStatus: http.StatusUnauthorized},
 		},
 		{
-			name:   "no answer came: the text only, status 0",
+			name:   "no answer came: text and buttons, status 0",
 			sender: func(*testing.T) *Sender { return newNoConnectionSender() },
-			want:   match.AlertSendFacts{MessageText: text},
+			want:   match.AlertSendFacts{MessageText: text, ButtonsJSON: topFitButtonsJSON},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			facts, err := test.sender(t).Send(context.Background(), exampleAlert())
+			facts, err := test.sender(t).Send(context.Background(), topFitAlert())
 
 			if err == nil {
 				t.Fatal("Send: no error, want one")

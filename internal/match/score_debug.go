@@ -165,6 +165,8 @@ func printScoreChecks(out io.Writer, checked checkedAnswer) {
 	printField(out, "red flags", fmt.Sprint(len(checked.Score.RedFlags)))
 	printField(out, "quotes removed", fmt.Sprint(checked.QuotesRemoved))
 	printField(out, "summary", checked.Score.Summary)
+	printField(out, "fits", orNone(checked.Score.Fits))
+	printField(out, "gap", orNone(checked.Score.Gap))
 }
 
 // printDebugSummary prints one line per job, in the order they were sent,

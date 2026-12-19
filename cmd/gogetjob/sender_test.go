@@ -135,10 +135,13 @@ func TestRunPoll_TelegramSendsOneMessagePerGoodJob(t *testing.T) {
 	if len(texts) != 1 {
 		t.Fatalf("Telegram got %d messages, want 1", len(texts))
 	}
-	for _, want := range []string{"9.0 · ", keptJob.Title, "Posting: " + keptJob.URL} {
+	for _, want := range []string{"🟢 TOP FIT 9.0\n", keptJob.Title, "\nFits: made-up fits\nGap: made-up gap\n"} {
 		if !strings.Contains(texts[0], want) {
 			t.Errorf("message does not say %q:\n%s", want, texts[0])
 		}
+	}
+	if want := `{"text":"Open posting","url":"` + keptJob.URL + `"}`; !strings.Contains(transport.bodies[0], want) {
+		t.Errorf("request lacks the button %s:\n%s", want, transport.bodies[0])
 	}
 	if row := getStage(t, db, exampleCo, keptJob.SourceJobID); row.State != stateNotified {
 		t.Errorf("state = %q, want %q", row.State, stateNotified)

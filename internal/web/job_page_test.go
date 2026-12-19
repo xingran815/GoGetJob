@@ -448,7 +448,7 @@ func TestJobPage_TheLinkInAnAlertOpensIt(t *testing.T) {
 
 	var link string
 	keepLink := func(alert match.Alert) string { link = alert.JobPageURL; return "" }
-	if err := match.RunNotifyDebug(t.Context(), db, jobID, server.URL, keepLink, io.Discard); err != nil {
+	if err := match.RunNotifyDebug(t.Context(), db, jobID, match.NotifyConfig{BaseURL: server.URL}, keepLink, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	answer, err := http.Get(link)

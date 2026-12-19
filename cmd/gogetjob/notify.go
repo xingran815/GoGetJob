@@ -35,13 +35,13 @@ func parseNotifyFlags(args []string) (jobID int64, err error) {
 }
 
 // runNotifyDebug is `gogetjob notify -job N`: it prints the alert job
-// jobID would get, from its newest scores row, with notify.base_url from
-// the config. It builds no sender, so it needs no Telegram variables and
+// jobID would get, from its newest scores row, with notify.top_overall and
+// notify.base_url from the config. It builds no sender, so it needs no Telegram variables and
 // cannot send.
 func runNotifyDebug(ctx context.Context, db *sql.DB, configPath string, jobID int64, out io.Writer) error {
 	notifyCfg, err := loadNotifyConfig(configPath)
 	if err != nil {
 		return err
 	}
-	return match.RunNotifyDebug(ctx, db, jobID, notifyCfg.BaseURL, telegram.FormatAlert, out)
+	return match.RunNotifyDebug(ctx, db, jobID, notifyCfg, telegram.DescribeAlert, out)
 }

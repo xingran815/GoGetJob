@@ -44,7 +44,10 @@ type testAlert struct {
 	EmploymentType string             // jobs.employment_type; "" = unknown (NULL)
 	Hidden         bool               // the company hid the job from its public board (jobs.is_listed = 0)
 	Overall        float64            // scores.overall of the job's newest scores row
+	IsTopFit       bool               // overall reaches notify.top_overall
 	Scores         testCategoryScores // the four category scores of that row
+	Fits           string             // scores.fits of that row; "" = NULL (scored before #71) or nothing to say
+	Gap            string             // scores.gap of that row; "" as for Fits
 	Summary        string             // scores.reasoning of that row: 1 or 2 lines
 	PostingURL     string             // jobs.url: the posting on the company's board
 	JobPageURL     string             // notify.base_url + "/jobs/<id>": the job's page in the web UI (#42)
@@ -188,9 +191,10 @@ func (f *fakeSender) callsAfterSystemic() int {
 //	systemic error     → status 401, like a wrong bot token
 //	any other error    → status 400, like "message is too long"
 //
-// The text is fakeMessageText(jobID) in every case.
-func fakeSendFacts(jobID int64, err error) AlertSendFacts {
-	facts := AlertSendFacts{MessageText: fakeMessageText(jobID)}
+// In every case the text is fakeMessageText(jobID), the alert is silent
+// unless it is a top fit, and it has the buttons fakeButtonsJSON.
+func fakeSendFacts(jobID int64, isTopFit bool, err error) AlertSendFacts {
+	facts := AlertSendFacts{MessageText: fakeMessageText(jobID), IsSilent: !isTopFit, ButtonsJSON: fakeButtonsJSON}
 	switch {
 	case err == nil:
 		facts.HTTPStatus = 200
@@ -204,6 +208,9 @@ func fakeSendFacts(jobID int64, err error) AlertSendFacts {
 	}
 	return facts
 }
+
+// fakeButtonsJSON are the buttons of every fake alert.
+const fakeButtonsJSON = `[[{"text":"Open posting","url":"https://jobs.example.com/1"}]]` // made up
 
 // fakeMessageText is the text the fake "sends" for a job.
 func fakeMessageText(jobID int64) string {

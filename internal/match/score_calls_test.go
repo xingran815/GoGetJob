@@ -651,6 +651,8 @@ var scoreRequestHashes = map[string]scoreRequestHash{
 		schema: "3a9ceedca90bf90f6ed715f547733061aa78606c294e32dcfb05be773063dde5"},
 	"score-v3-": {prompt: "2b596db1a1d537a971afe5cca9f8d4162dba0bdb20ebc132502c1484c353597a",
 		schema: "eaf8acfc801b838fefc01530fed07a9d1c4c2049ef3a1025deeb3eb2d186f018"},
+	"score-v4-": {prompt: "b90eefdff6ce821481ddb5965c1b8357f0f7e8cbb2383eff9e00443e3c660597",
+		schema: "9be60f505943c6a7f07bb66ac0b202f995fb6f587bdbf93b9cf9d64355de6ebb"},
 }
 
 // An edit without a new scorePromptPrefix would store the new text under
@@ -824,6 +826,7 @@ func TestScoreDebug_PrintsEverythingAndChangesNothingElse(t *testing.T) {
 			quoteInvented,                      // the answer as it came
 			"quotes removed: 1",                // what the checks did
 			"overall:        8.00",
+			"fits:           made-up fits", "gap:            made-up gap",
 			"end_turn", "msg_debug_made_up", fakeRequestID, // call facts
 			"input 700", "cache write 0", "cache read 1100", "output 500",
 			"duration:",

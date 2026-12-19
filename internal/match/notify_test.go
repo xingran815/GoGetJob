@@ -6,8 +6,9 @@ package match
 //
 // The stage looks at every job in state 'scored' that is still listed
 // (delisted_at IS NULL), whose newest scores row has overall at or above
-// notify.min_overall, and whose attempts are below 3; highest overall
-// first. Rules these tests check, from #41:
+// notify.min_overall, and whose attempts are below 3. It picks the highest
+// overall first and sends them lowest first. Rules these tests check, from
+// #41 and #71:
 //
 //   - At least once: the job is saved as 'notified' only after the send
 //     worked: state 'notified', state_changed_at = now, attempts 0, in one
@@ -24,13 +25,17 @@ package match
 //     send that worked just before the cancel is still saved as 'notified'.
 //   - "At or above" holds for an overall computeOverall rounds a hair low
 //     (scores 4, 10, 8, 2 → 5.9999999999999991 at threshold 6).
-//   - At most notify.max_per_run sends in one run, failed ones included.
+//   - At most notify.max_per_run sends in one run, failed ones included:
+//     the jobs with the highest overall. The best one is sent last, so it is
+//     the last message in the chat, and the first to wait when a run stops.
+//   - overall at or above notify.top_overall → a top fit.
 //   - A delisted job, or a job in another state, is not sent. A hidden job
 //     (is_listed = 0) is sent, with its hidden flag.
 //   - The newest scores row decides; older rows are ignored.
 //   - The alert carries job ID, company, title, location, employment type,
-//     hidden flag, overall, the four category scores, summary, posting URL
-//     and job page URL (notify.base_url + "/jobs/<id>").
+//     hidden flag, overall, the top fit flag, the four category scores,
+//     fits and gap (empty for a score made before #71), summary, posting
+//     URL and job page URL (notify.base_url + "/jobs/<id>").
 //   - No transaction is open during a send.
 //   - One summary line:
 //     match: notify checked=N sent=N failed=N below=N waiting=N stuck=N
@@ -59,6 +64,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -77,6 +83,9 @@ const testBaseURL = "http://gogetjob.example.test:8080"
 // testMinOverall is notify.min_overall in the tests.
 const testMinOverall = 6.0
 
+// testTopOverall is notify.top_overall in the tests.
+const testTopOverall = 8.0
+
 var (
 	notifyNow       = time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
 	notifyLaterRun  = notifyNow.Add(30 * time.Minute) // the next poll
@@ -89,9 +98,9 @@ var (
 )
 
 // defaultNotifyConfig is the config of #41 with the test threshold:
-// threshold 6.0, cap 10, the test base URL.
+// threshold 6.0, cap 10, the test base URL; and a top fit from 8.0 (#71).
 func defaultNotifyConfig() testNotifyConfig {
-	return testNotifyConfig{MinOverall: testMinOverall, MaxPerRun: 10, BaseURL: testBaseURL}
+	return testNotifyConfig{MinOverall: testMinOverall, TopOverall: testTopOverall, MaxPerRun: 10, BaseURL: testBaseURL}
 }
 
 // notifyJob is one scored job to insert. Zero values: state 'scored',
@@ -235,7 +244,7 @@ func TestNotify_GoodJobIsSentOnce(t *testing.T) {
 	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
 
 	t.Run("both are sent and saved as notified", func(t *testing.T) {
-		wantSendsInOrder(t, sender, good, atThreshold)
+		wantSendsInOrder(t, sender, atThreshold, good)
 		wantScoreState(t, "job with overall 7.8", getScoreStateRow(t, db, good), notifiedRow(notifyNow))
 		wantScoreState(t, "job with overall = threshold", getScoreStateRow(t, db, atThreshold), notifiedRow(notifyNow))
 		wantNotifySummary(t, logOutput, notifySummary{sent: 2})
@@ -243,7 +252,7 @@ func TestNotify_GoodJobIsSentOnce(t *testing.T) {
 
 	t.Run("a second run sends nothing and changes nothing", func(t *testing.T) {
 		runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyLaterRun)
-		wantSendsInOrder(t, sender, good, atThreshold) // still the two of the first run
+		wantSendsInOrder(t, sender, atThreshold, good) // still the two of the first run
 		wantScoreState(t, "job with overall 7.8", getScoreStateRow(t, db, good), notifiedRow(notifyNow))
 		wantScoreState(t, "job with overall = threshold", getScoreStateRow(t, db, atThreshold), notifiedRow(notifyNow))
 	})
@@ -305,17 +314,17 @@ func TestNotify_BelowThresholdIsNotSent(t *testing.T) {
 // 3. Send error for one job: attempts + 1, tried again, stuck after 3
 // ---------------------------------------------------------------------------
 
-// Highest overall first, so every run sends in the order 1, 2, 3:
+// Lowest overall first, so every run sends in the order 1, 2, 3:
 //
-//	job 1  overall 9  every send fails      → attempts 1, 2, 3, then stuck
+//	job 1  overall 7  every send fails      → attempts 1, 2, 3, then stuck
 //	job 2  overall 8  fails in run 1 only   → attempts 1, then notified
-//	job 3  overall 7  works                 → notified in run 1
+//	job 3  overall 9  works                 → notified in run 1
 func TestNotify_SendError(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	alwaysFails := addScoredJob(t, db, company, 1, notifyJob{overall: 9})
+	alwaysFails := addScoredJob(t, db, company, 1, notifyJob{overall: 7})
 	failsOnce := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
-	works := addScoredJob(t, db, company, 3, notifyJob{overall: 7})
+	works := addScoredJob(t, db, company, 3, notifyJob{overall: 9})
 	const jobErrText = "message too long (made up)"
 	sender := newFakeSender()
 	sender.failWith(alwaysFails, errors.New(jobErrText))
@@ -388,15 +397,15 @@ func TestNotify_SendError(t *testing.T) {
 // 4. Systemic send error: no send after it, the row is unchanged
 // ---------------------------------------------------------------------------
 
-// Highest overall first: job 3 is sent and works, job 2 hits the systemic
-// error, job 1 must not be sent.
+// Lowest overall first: job 3 is sent and works, job 2 hits the systemic
+// error, job 1, the best one, must not be sent: it waits for the next run.
 func TestNotify_SystemicErrorStopsTheRun(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
 	ids := []int64{
-		addScoredJob(t, db, company, 1, notifyJob{overall: 7}),
+		addScoredJob(t, db, company, 1, notifyJob{overall: 9}),
 		addScoredJob(t, db, company, 2, notifyJob{overall: 8}),
-		addScoredJob(t, db, company, 3, notifyJob{overall: 9}),
+		addScoredJob(t, db, company, 3, notifyJob{overall: 7}),
 	}
 	sender := newFakeSender()
 	sender.failSystemic(ids[1])
@@ -435,7 +444,7 @@ func TestNotify_SystemicErrorStopsTheRun(t *testing.T) {
 }
 
 // A cancelled run (cron kill, Ctrl-C) says nothing about the jobs. The
-// cancel comes while the send of job 2 (the higher overall) is out; that
+// cancel comes while the send of job 2 (the lower overall) is out; that
 // send then fails with "context canceled", an error for job 2 (#43). Job 2
 // must not get attempts + 1, and job 1 must not be sent. Not in #41's
 // list: it is the rule of the score stage (TestScore_CancelledRunBlamesNoJob).
@@ -443,8 +452,8 @@ func TestNotify_CancelledRunBlamesNoJob(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
 	ids := []int64{
-		addScoredJob(t, db, company, 1, notifyJob{overall: 7}),
-		addScoredJob(t, db, company, 2, notifyJob{overall: 8}), // sent first
+		addScoredJob(t, db, company, 1, notifyJob{overall: 8}),
+		addScoredJob(t, db, company, 2, notifyJob{overall: 7}), // sent first
 	}
 	sender := newFakeSender()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -467,8 +476,8 @@ func TestNotify_SendThatWorkedBeforeACancelIsSaved(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
 	ids := []int64{
-		addScoredJob(t, db, company, 1, notifyJob{overall: 7}),
-		addScoredJob(t, db, company, 2, notifyJob{overall: 8}), // sent first
+		addScoredJob(t, db, company, 1, notifyJob{overall: 8}),
+		addScoredJob(t, db, company, 2, notifyJob{overall: 7}), // sent first
 	}
 	sender := newFakeSender()
 	sender.answersBeforeCancel = true
@@ -509,12 +518,12 @@ func TestNotify_StateChangedDuringTheSendIsNotOverwritten(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Highest overall first, and the cap per run holds
+// 5. The cap per run takes the highest overall; they go out lowest first
 // ---------------------------------------------------------------------------
 
 // The job numbers (and every time column) do not follow overall, so the
 // order shows that the stage sorts by overall, not by age or ID.
-func TestNotify_HighestOverallFirst(t *testing.T) {
+func TestNotify_LowestOverallFirst(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
 	addScoredJob(t, db, company, 1, notifyJob{overall: 7.5})
@@ -526,35 +535,33 @@ func TestNotify_HighestOverallFirst(t *testing.T) {
 
 	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
 
-	wantSendsInOrder(t, sender, 2, 4, 1, 3)
+	wantSendsInOrder(t, sender, 3, 1, 4, 2)
 }
 
 func TestNotify_CapPerRun(t *testing.T) {
-	t.Run("at most max_per_run sends; the highest go first, the others wait", func(t *testing.T) {
+	t.Run("12 ready jobs, max_per_run 10: the best 10, the best one last; the next run sends the other two", func(t *testing.T) {
 		db := newTestDB(t)
 		company := addScoreCompany(t, db)
-		for n, overall := range []float64{6.5, 7.0, 7.5, 8.0, 8.5} { // jobs 1 to 5
+		// Jobs 1 to 12; the two lowest are jobs 3 and 8, the best is job 5.
+		for n, overall := range []float64{7.0, 8.5, 6.1, 7.4, 9.5, 6.8, 9.0, 6.0, 7.9, 8.0, 6.5, 7.2} {
 			addScoredJob(t, db, company, n+1, notifyJob{overall: overall})
 		}
 		sender := newFakeSender()
-		cfg := defaultNotifyConfig()
-		cfg.MaxPerRun = 2
 		logOutput := captureLog(t)
 
-		runNotifyStage(t, db, sender, cfg, notifyNow)
+		runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
 
-		wantSendsInOrder(t, sender, 5, 4)
-		wantNotifySummary(t, logOutput, notifySummary{sent: 2, waiting: 3})
-		for _, id := range []int64{1, 2, 3} {
+		firstRun := []int64{11, 6, 1, 12, 4, 9, 10, 2, 7, 5}
+		wantSendsInOrder(t, sender, firstRun...)
+		wantNotifySummary(t, logOutput, notifySummary{sent: 10, waiting: 2})
+		for _, id := range []int64{3, 8} {
 			if got := getScoreStateRow(t, db, id); got.State != "scored" {
 				t.Errorf("job %d: state %q, want it to wait in 'scored'", id, got.State)
 			}
 		}
 
-		t.Run("the next run sends the next two", func(t *testing.T) {
-			runNotifyStage(t, db, sender, cfg, notifyLaterRun)
-			wantSendsInOrder(t, sender, 5, 4, 3, 2)
-		})
+		runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyLaterRun)
+		wantSendsInOrder(t, sender, append(firstRun, 8, 3)...)
 	})
 
 	t.Run("failed sends use the cap too", func(t *testing.T) {
@@ -571,8 +578,47 @@ func TestNotify_CapPerRun(t *testing.T) {
 
 		runNotifyStage(t, db, sender, cfg, notifyNow)
 
-		wantSendsInOrder(t, sender, 3, 2) // job 1 waits: two sends were made
+		wantSendsInOrder(t, sender, 2, 3) // job 1 waits: two sends were made
 	})
+}
+
+// overall 8.0 is a top fit, 7.9 is not; the limit comes from the config.
+// The last case is 8 on paper: 0.40×5 + 0.25×10 + 0.20×10 + 0.15×10.
+func TestNotify_TopFitFromTopOverall(t *testing.T) {
+	scores := ScoreCategories{
+		TechFit: CriterionScore{Score: 5}, RoleFit: CriterionScore{Score: 10},
+		SeniorityFit: CriterionScore{Score: 10}, LocationFit: CriterionScore{Score: 10},
+	}
+	tests := []struct {
+		name       string
+		topOverall float64
+		overall    float64
+		want       bool
+	}{
+		{"8.0 at the default limit", DefaultNotifyTopOverall, 8.0, true},
+		{"7.9 at the default limit", DefaultNotifyTopOverall, 7.9, false},
+		{"7.95, shown as 8.0, is below the limit", DefaultNotifyTopOverall, 7.95, false},
+		{"7.5 at a limit of 7.5", 7.5, 7.5, true},
+		{"9.4 at a limit of 9.5", 9.5, 9.4, false},
+		{"a hair below the limit from rounding", 8.0, math.Nextafter(8, 0), true},
+		{"8 from the weights", 8.0, computeOverall(JobScore{Categories: scores}, DefaultScoreWeights), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			id := addScoredJob(t, db, addScoreCompany(t, db), 1, notifyJob{overall: tt.overall})
+			sender := newFakeSender()
+			cfg := defaultNotifyConfig()
+			cfg.TopOverall = tt.topOverall
+			captureLog(t)
+
+			runNotifyStage(t, db, sender, cfg, notifyNow)
+
+			if alert, ok := sender.alertFor(id); !ok || alert.IsTopFit != tt.want {
+				t.Errorf("sent %v, IsTopFit %v; want sent, IsTopFit %v", ok, alert.IsTopFit, tt.want)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -602,7 +648,7 @@ func TestNotify_HiddenJobIsSentWithItsFlag(t *testing.T) {
 
 	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
 
-	wantSendsInOrder(t, sender, hidden, shown)
+	wantSendsInOrder(t, sender, shown, hidden)
 	wantScoreState(t, "hidden job", getScoreStateRow(t, db, hidden), notifiedRow(notifyNow))
 	if alert, _ := sender.alertFor(hidden); !alert.Hidden {
 		t.Error("hidden job: alert.Hidden = false, want true")
@@ -679,7 +725,10 @@ func TestNotify_NewestScoresRowDecides(t *testing.T) {
 func TestNotify_AlertCarriesWhatTheSenderNeeds(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	full := addScoredJob(t, db, company, 7, notifyJob{overall: 7.8})
+	full := addScoredJob(t, db, company, 7, notifyJob{overall: 8.8})
+	if _, err := db.Exec(`UPDATE scores SET fits = 'made-up fits', gap = 'made-up gap' WHERE job_id = ?`, full); err != nil {
+		t.Fatal(err)
+	}
 	missing := addScoredJob(t, db, company, 8, notifyJob{overall: 6.5, missingFields: true})
 	sender := newFakeSender()
 	captureLog(t)
@@ -698,8 +747,11 @@ func TestNotify_AlertCarriesWhatTheSenderNeeds(t *testing.T) {
 			Location:       scoreJobLocation,
 			EmploymentType: scoreJobEmploymentType,
 			Hidden:         false,
-			Overall:        7.8,
+			Overall:        8.8,
+			IsTopFit:       true,
 			Scores:         testCategoryValues,
+			Fits:           "made-up fits",
+			Gap:            "made-up gap",
 			Summary:        summaryOf(7),
 			PostingURL:     urlOf(7),
 			JobPageURL:     testBaseURL + "/jobs/7",
@@ -709,13 +761,17 @@ func TestNotify_AlertCarriesWhatTheSenderNeeds(t *testing.T) {
 		}
 	})
 
-	t.Run("a NULL location or employment type is empty", func(t *testing.T) {
+	// addScoresRow sets neither fits nor gap, like a score made before #71.
+	t.Run("a NULL location, employment type, fits or gap is empty", func(t *testing.T) {
 		got, ok := sender.alertFor(missing)
 		if !ok {
 			t.Fatalf("job 8 was not sent; sends: %v", sender.jobsCalled())
 		}
-		if got.Location != "" || got.EmploymentType != "" {
-			t.Errorf("location %q, employment type %q, want both empty", got.Location, got.EmploymentType)
+		if got.Location != "" || got.EmploymentType != "" || got.Fits != "" || got.Gap != "" {
+			t.Errorf("location %q, employment type %q, fits %q, gap %q, want all empty", got.Location, got.EmploymentType, got.Fits, got.Gap)
+		}
+		if got.Summary != summaryOf(8) {
+			t.Errorf("summary = %q, want %q: the alert of an old score shows it", got.Summary, summaryOf(8))
 		}
 	})
 }
@@ -753,8 +809,8 @@ func TestNotify_NoOpenTransactionDuringSend(t *testing.T) {
 
 // Threshold 6, cap 2:
 //
-//	job 7  overall 9    → sent (send 1)
-//	job 6  overall 7    → the send fails: failed (send 2)
+//	job 6  overall 7    → the send fails: failed (send 1)
+//	job 7  overall 9    → sent (send 2)
 //	job 5  overall 6.5  → the cap is used up: waiting
 //	job 4  overall 8, attempts = 3 → stuck, no send, uses no cap
 //	job 3  overall 5    → below
@@ -781,7 +837,7 @@ func TestNotify_SummaryLogLine(t *testing.T) {
 
 	runNotifyStage(t, db, sender, cfg, notifyNow)
 
-	wantSendsInOrder(t, sender, 7, 6)
+	wantSendsInOrder(t, sender, 6, 7)
 	wantNotifySummary(t, logOutput, notifySummary{sent: 1, failed: 1, below: 1, waiting: 1, stuck: 1})
 	if checked := readNotifySummary(t, logOutput).checked; checked != 2 && checked != 5 {
 		t.Errorf("checked = %d, want 2 (the jobs loaded for a send) or 5 (every listed 'scored' job)", checked)

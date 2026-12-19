@@ -110,7 +110,7 @@ type JobToScore struct {
 type ScoreAnswer struct {
 	Text          string         // the model's answer, JSON in scoreSchema → result_json; "" = none came
 	Model         string         // the model that really answered, e.g. "claude-sonnet-5-5" → model
-	PromptVersion string         // e.g. "score-v3-3fa2c9e1", see promptVersion → prompt_version
+	PromptVersion string         // e.g. "score-v4-3fa2c9e1", see promptVersion → prompt_version
 	InputTokens   int64          // every input token: not cached + written to the cache + read from it → input_tokens
 	CachedTokens  int64          // input tokens read from the prompt cache → cached_tokens
 	OutputTokens  int64          // tokens the model wrote, thinking included → output_tokens
@@ -504,7 +504,7 @@ func scoreOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 }
 
 // checkAnswer decodes the scorer's answer (decodeJobScore), cuts junk off
-// the summary (trimSummaryJunk), rejects a broken answer (checkNotBroken),
+// the summary, fits and gap (trimSummaryJunk), rejects a broken answer (checkNotBroken),
 // removes the quotes that are not in the job text (keepFoundQuotes,
 // keepFoundRedFlags) and computes overall. A decode error or a broken
 // answer is an error for this job; a removed quote is not.
@@ -514,6 +514,8 @@ func checkAnswer(answer ScoreAnswer, jobText string, weights ScoreWeights) (chec
 		return checkedAnswer{}, err
 	}
 	score.Summary = trimSummaryJunk(score.Summary)
+	score.Fits = trimSummaryJunk(score.Fits)
+	score.Gap = trimSummaryJunk(score.Gap)
 	if err := checkNotBroken(score); err != nil {
 		return checkedAnswer{}, err
 	}
@@ -588,8 +590,8 @@ func decodeJobScore(text string) (JobScore, error) {
 //	                     or a currency sign
 var junkAtEnd = regexp.MustCompile("(</?[a-zA-Z][^<>]*>|```\\w*|[^\\p{L}\\p{M}\\p{N}.)!?%+#…\\p{Sc}])+$")
 
-// trimSummaryJunk cuts junk off the end of the model's summary. A closing
-// quote or ] at the very end goes too: it is junk more often than not.
+// trimSummaryJunk cuts junk off the end of the model's summary, fits or
+// gap. A closing quote or ] at the very end goes too: it is junk more often than not.
 //
 //	"It fits.}</br>"                    → "It fits."
 //	"It fits.}</parameter>}</invoke>"   → "It fits."
@@ -774,10 +776,10 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 	// text is stored as NULL.
 	answer := checked.Answer
 	inserted, err := tx.ExecContext(ctx, `
-		INSERT INTO scores (job_id, overall, categories, reasoning, salary_estimate, model, prompt_version,
+		INSERT INTO scores (job_id, overall, categories, reasoning, fits, gap, salary_estimate, model, prompt_version,
 		                    created_at, result_json, input_tokens, cached_tokens, output_tokens)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		jobID, checked.Overall, string(categories), checked.Score.Summary, checked.Score.Salary.Text,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		jobID, checked.Overall, string(categories), checked.Score.Summary, checked.Score.Fits, checked.Score.Gap, checked.Score.Salary.Text,
 		answer.Model, answer.PromptVersion, changedAt, answer.Text,
 		answer.InputTokens, answer.CachedTokens, answer.OutputTokens)
 	if err != nil {

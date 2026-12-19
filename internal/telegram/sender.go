@@ -1,7 +1,8 @@
 package telegram
 
-// The sender: one Bot API request per alert. Rules and their tests are at
-// the top of sender_test.go.
+// The sender: one Bot API request per alert, and a second one when Telegram
+// refuses the buttons. Rules and their tests are at the top of
+// sender_test.go.
 
 import (
 	"bytes"
@@ -52,12 +53,20 @@ type Sender struct {
 
 // sendMessageRequest is the body of a sendMessage request. There is no
 // parse_mode: the text is plain, so "<b>" or "*" from a job arrive as
-// they are and cannot hide a link behind other text. (Telegram still turns
-// a bare URL into a link.)
+// they are and cannot hide a link behind other text. Bold comes from
+// entities. (Telegram still turns a bare URL into a link.)
 type sendMessageRequest struct {
 	ChatID      string             `json:"chat_id"` // a number as text is fine, e.g. "123456789"
 	Text        string             `json:"text"`
+	Entities    []messageEntity    `json:"entities,omitempty"`
+	ReplyMarkup *replyMarkup       `json:"reply_markup,omitempty"` // nil = no buttons
+	IsSilent    bool               `json:"disable_notification"`
 	LinkPreview linkPreviewOptions `json:"link_preview_options"`
+}
+
+// replyMarkup holds the buttons below a message.
+type replyMarkup struct {
+	InlineKeyboard json.RawMessage `json:"inline_keyboard"` // a list of rows, each a list of buttons
 }
 
 // linkPreviewOptions turns off the card Telegram adds for the first URL:
@@ -117,42 +126,73 @@ func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
 }
 
 // Send sends one alert as one sendMessage request, within the HTTP
-// client's timeout. Only a rejected text is this alert's error; every other
-// failure wraps match.ErrNotifySystemic (see sortAnswer), so an outage
-// never uses up the tries of the best jobs. When ctx ends during the
-// request, the error wraps it too: the stage checks ctx.Err() itself.
+// client's timeout. When Telegram refuses it for a reason that may be a
+// button, the alert goes out once more with the addresses as text: a button
+// never costs an alert. A refused request delivered nothing, so there is no
+// double alert.
 //
-// The facts come back with an error too: the text always, the status when
-// an answer came, the message id when the send worked (#59).
+// Only a rejected text is this alert's error; every other failure wraps
+// match.ErrNotifySystemic (see sortAnswer), so an outage never uses up the
+// tries of the best jobs. When ctx ends during the request, the error wraps
+// it too: the stage checks ctx.Err() itself.
+//
+// The facts come back with an error too: text, sound and buttons always,
+// the status when an answer came, the message id when the send worked (#59).
+// They and the error are those of the last request.
 func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFacts, error) {
-	facts := match.AlertSendFacts{MessageText: FormatAlert(alert)}
-	body, err := json.Marshal(sendMessageRequest{
+	message := buildMessage(alert)
+	facts, err := s.sendMessage(ctx, alert.JobID, message)
+
+	var badRequest badRequestError
+	if len(message.buttons) == 0 || !errors.As(err, &badRequest) {
+		return facts, err
+	}
+	facts, err = s.sendMessage(ctx, alert.JobID, message.withAddressesAsText())
+	facts.ButtonsRefused = badRequest.description
+	return facts, err
+}
+
+// sendMessage sends one sendMessage request with the alert of job jobID.
+func (s *Sender) sendMessage(ctx context.Context, jobID int64, message message) (match.AlertSendFacts, error) {
+	facts := match.AlertSendFacts{MessageText: message.text, IsSilent: message.isSilent}
+	request := sendMessageRequest{
 		ChatID:      s.chatID,
-		Text:        facts.MessageText,
+		Text:        message.text,
+		Entities:    message.entities,
+		IsSilent:    message.isSilent,
 		LinkPreview: linkPreviewOptions{IsDisabled: true},
-	})
+	}
+	if len(message.buttons) > 0 {
+		keyboard, err := json.Marshal([][]button{message.buttons}) // one row
+		if err != nil {
+			return facts, fmt.Errorf("telegram: job %d: encode buttons: %w", jobID, err)
+		}
+		request.ReplyMarkup = &replyMarkup{InlineKeyboard: keyboard}
+		facts.ButtonsJSON = string(keyboard)
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
-		return facts, fmt.Errorf("telegram: job %d: encode request: %w", alert.JobID, err)
+		return facts, fmt.Errorf("telegram: job %d: encode request: %w", jobID, err)
 	}
 	requestURL := s.baseURL + "/bot" + s.token + "/sendMessage"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
 	if err != nil {
 		// A bad character in the token: url.Parse's error holds the URL.
-		return facts, fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", alert.JobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", jobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		// No answer: the network, DNS or Telegram is down, or the timeout.
-		return facts, fmt.Errorf("telegram: job %d: send: %w: %w", alert.JobID, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: send: %w: %w", jobID, match.ErrNotifySystemic, withoutURL(err))
 	}
 	defer resp.Body.Close()
 
 	facts.HTTPStatus = resp.StatusCode
 	facts.TelegramMessageID, err = sortAnswer(resp)
 	if err != nil {
-		return facts, fmt.Errorf("telegram: job %d: %w", alert.JobID, err)
+		return facts, fmt.Errorf("telegram: job %d: %w", jobID, err)
 	}
 	return facts, nil
 }
@@ -180,6 +220,20 @@ var textRejections = []string{
 	"text must be non-empty",
 }
 
+// badRequestError is a 400 that blames neither the text (textRejections)
+// nor the chat ID ("chat not found"). With buttons in the request it may be
+// about them ("inline keyboard button URL '…' is invalid"): Send then tries
+// once more without. It does not look for such words: a new wording must
+// not cost an alert.
+type badRequestError struct {
+	description string // Telegram's, e.g. "Bad Request: BUTTON_URL_INVALID"
+}
+
+// Error says what to check when the buttons were not the reason.
+func (e badRequestError) Error() string {
+	return fmt.Sprintf("bad request (400: %s), check %s, or this job's text if every poll stops at this job", e.description, ChatIDEnv)
+}
+
 // sortAnswer reads Telegram's answer: the sent message's id when it
 // worked, else it puts the failure on one of two piles (the rule of the
 // notify stage's Sender, #41):
@@ -187,8 +241,9 @@ var textRejections = []string{
 //	400 with a textRejections description → this alert only: Telegram
 //	                                        rejected its text
 //	anything else                         → systemic (wraps match.ErrNotifySystemic):
-//	                                        any other 400, 401, 403, 404, 429,
-//	                                        5xx, an answer that is not JSON
+//	                                        any other 400 (badRequestError),
+//	                                        401, 403, 404, 429, 5xx, an answer
+//	                                        that is not JSON
 func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
@@ -208,8 +263,7 @@ func sortAnswer(resp *http.Response) (telegramMessageID int64, err error) {
 	case status == http.StatusBadRequest && isTextRejected(answer.Description):
 		return 0, fmt.Errorf("rejected by Telegram (400: %s)", answer.Description)
 	case status == http.StatusBadRequest:
-		return 0, fmt.Errorf("bad request (400: %s), check %s, or this job's text if every poll stops at this job: %w",
-			answer.Description, ChatIDEnv, match.ErrNotifySystemic)
+		return 0, fmt.Errorf("%w: %w", badRequestError{description: answer.Description}, match.ErrNotifySystemic)
 	case status == http.StatusTooManyRequests:
 		return 0, fmt.Errorf("rate limited (429)%s: %w", retryAfterText(answer), match.ErrNotifySystemic)
 	case status == http.StatusUnauthorized:

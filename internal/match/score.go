@@ -26,14 +26,15 @@ const defaultAnthropicEffort = anthropic.OutputConfigEffortLow
 //go:embed score_v1.md
 var scorePrompt string
 
-// scorePromptPrefix starts every prompt_version. "v3" is the version of what
+// scorePromptPrefix starts every prompt_version. "v4" is the version of what
 // every call asks: score_v1.md and scoreSchema. Raise it by hand when you
 // edit one of them.
 //
 //	v1  score_v1.md, summary as the last field
 //	v2  the same text, employment_type as the last field (#64)
 //	v3  deal_breaker in each red flag, rules for it and for seniority_fit 0 to 2 (#63)
-const scorePromptPrefix = "score-v3-"
+//	v4  fits and gap, two short texts for the alert (#71)
+const scorePromptPrefix = "score-v4-"
 
 var (
 	// ErrScoreSystemic means every job would fail the same way: stop the run.
@@ -64,7 +65,9 @@ type JobScore struct {
 	LocationVerdict string          `json:"location_verdict"` // "eligible", "unclear" or "not_eligible"
 	EmploymentType  string          `json:"employment_type"`  // "full_time", "contract", "intern", "part_time" or "unknown"
 	Salary          Salary          `json:"salary"`
-	Summary         string          `json:"summary"` // 1 or 2 lines for the alert
+	Summary         string          `json:"summary"` // 1 or 2 lines for the job page
+	Fits            string          `json:"fits"`    // what speaks for the job, a few words for the alert; "" = nothing
+	Gap             string          `json:"gap"`     // what speaks against it, a few words for the alert; "" = nothing
 }
 
 // ScoreCategories are the four questions the model answers about a job.
@@ -167,7 +170,7 @@ func readScoreProfile(path string) (string, error) {
 }
 
 // promptVersion is the value for scores.prompt_version, e.g.
-// "score-v3-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
+// "score-v4-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
 // profile's SHA-256. Editing the profile changes it by itself.
 func promptVersion(profile string) string {
 	sum := sha256.Sum256([]byte(profile))
@@ -453,6 +456,8 @@ type scoreProperties struct {
 	RedFlags        any `json:"red_flags"`
 	Salary          any `json:"salary"`
 	Summary         any `json:"summary"`
+	Fits            any `json:"fits"`
+	Gap             any `json:"gap"`
 	EmploymentType  any `json:"employment_type"`
 }
 
@@ -504,9 +509,11 @@ var scoreSchema = map[string]any{
 			"required":             []string{"text", "source"},
 			"additionalProperties": false,
 		},
-		Summary:        map[string]any{"type": "string", "description": "1 or 2 lines for the alert"},
+		Summary:        map[string]any{"type": "string", "description": "1 or 2 lines about the job"},
+		Fits:           map[string]any{"type": "string", "description": "what speaks for the job, at most 60 characters"},
+		Gap:            map[string]any{"type": "string", "description": "what speaks against the job, at most 60 characters"},
 		EmploymentType: map[string]any{"type": "string", "enum": []string{"full_time", "contract", "intern", "part_time", "unknown"}},
 	},
-	"required":             []string{"categories", "location_verdict", "red_flags", "salary", "summary", "employment_type"},
+	"required":             []string{"categories", "location_verdict", "red_flags", "salary", "summary", "fits", "gap", "employment_type"},
 	"additionalProperties": false,
 }
