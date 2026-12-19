@@ -73,7 +73,7 @@ func TestServe_StopLetsTheOpenRequestFinish(t *testing.T) {
 // points its own name at the server's address (DNS rebinding) reads nothing.
 func TestHandler_AnswersOnlyAllowedHosts(t *testing.T) {
 	allowedHosts := []string{"gogetjob.example.test:8080", "100.64.0.7:8080"} // made up
-	handler := NewHandler(nil, allowedHosts, board.Reader{})                  // no DB: /static/style.css needs none
+	handler := NewHandler(nil, allowedHosts, board.Reader{}, ProfileFiles{})  // no DB: /static/style.css needs none
 
 	tests := []struct {
 		name       string

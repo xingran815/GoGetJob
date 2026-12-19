@@ -79,7 +79,7 @@ func newAddTest(t *testing.T, client source.Source) addTest {
 		"jsonld":     client,
 		"workday":    source.NewWorkday(nil, 0, nil),
 	}
-	return addTest{t: t, db: db, handler: NewHandler(db, []string{testHost}, board.Reader{Sources: sources})}
+	return addTest{t: t, db: db, handler: NewHandler(db, []string{testHost}, board.Reader{Sources: sources}, ProfileFiles{})}
 }
 
 // post sends a form as our own page does; header adds to it.
@@ -211,7 +211,7 @@ func TestAddCompany_PausesBetweenTwoChecks(t *testing.T) {
 	test.handler = NewHandler(test.db, []string{testHost}, board.Reader{
 		Sources: map[string]source.Source{"greenhouse": paced},
 		Pacer:   source.NewRequestPacer(requestDelay),
-	})
+	}, ProfileFiles{})
 
 	for _, slug := range []string{"acme", "other"} {
 		test.waitForResult(test.startCheck(companyFormOf("greenhouse", slug, "Acme")))

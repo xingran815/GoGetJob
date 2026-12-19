@@ -1,8 +1,8 @@
 package main
 
-// Smoke tests of the binary for issues #42, #73 and #75: `gogetjob serve`
-// listens on serve.addr, answers with a job page and the company list, and
-// exits 0 on Ctrl-C and SIGTERM, also while Telegram cannot be reached.
+// Smoke tests of the binary for issues #42, #73, #75 and #76: `gogetjob serve`
+// listens on serve.addr, answers with a job page, the company list and the
+// files of the profile, and exits 0 on Ctrl-C and SIGTERM, also while Telegram cannot be reached.
 
 import (
 	"bufio"
@@ -37,6 +37,13 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	prefilterPath, profilePath := workDir+"/my-words.yaml", workDir+"/my-profile.md"
+	for path, text := range map[string]string{prefilterPath: "title_drop: [zorbist]\n", profilePath: "I like zorbs.\n"} { // made up
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	telegramVariables := []string{telegram.TokenEnv + "=" + testBotToken, telegram.ChatIDEnv + "=" + testChatID}
 	tests := []struct {
 		name    string
@@ -52,7 +59,8 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), smokeRunTimeout)
 			defer cancel()
-			serve := exec.CommandContext(ctx, gogetjob.path, "-db", dbPath, "-config", configPath, "serve")
+			serve := exec.CommandContext(ctx, gogetjob.path, "-db", dbPath, "-config", configPath,
+				"-prefilter", prefilterPath, "-score-profile", profilePath, "serve")
 			serve.Dir, serve.Env = gogetjob.workDir, append(slices.Clone(gogetjob.env), test.env...)
 			logPipe, err := serve.StderrPipe()
 			if err != nil {
@@ -84,6 +92,11 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 			status, page = getOverHTTP(t, baseURL+"/companies")
 			if status != http.StatusOK || !strings.Contains(page, "Check the board") {
 				t.Errorf("/companies: status = %d, want 200 and the add form; page:\n%s", status, page)
+			}
+
+			status, page = getOverHTTP(t, baseURL+"/profile")
+			if status != http.StatusOK || !strings.Contains(page, "zorbist") || !strings.Contains(page, "I like zorbs.") {
+				t.Errorf("/profile: status = %d, want 200 and the two files; page:\n%s", status, page)
 			}
 
 			if err := serve.Process.Signal(test.signal); err != nil {

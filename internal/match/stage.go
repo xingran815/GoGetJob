@@ -274,17 +274,17 @@ func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time)
 		return err
 	}
 	// Load first, send after: the rows are closed before the first send.
-	jobs, err := loadScoredJobs(ctx, db, cfg)
+	groups, alertedGroups, err := loadGroupsToSend(ctx, db, cfg, now)
 	if err != nil {
 		return err
 	}
-	groups, joined, err := joinAlertedJobs(ctx, db, groupSameJobs(jobs), now)
+	joined, err := joinAlertedGroups(ctx, db, alertedGroups, now)
 	if err != nil {
 		return err
 	}
 
 	// The cap keeps the best groups; the best one goes out last.
-	sendsAllowed := min(len(groups), max(0, cfg.MaxPerRun))
+	sendsAllowed := countAllowedSends(len(groups), cfg)
 	groupsToSend, groupsWaiting := groups[:sendsAllowed], groups[sendsAllowed:]
 	slices.Reverse(groupsToSend)
 
