@@ -236,7 +236,7 @@ func TestBuildMessage_OnlyATopFitRings(t *testing.T) {
 
 // boldTexts cuts the bold parts out of a message the way Telegram does:
 // offset and length count UTF-16 code units.
-func boldTexts(message message) []string {
+func boldTexts(message alertMessage) []string {
 	units := utf16.Encode([]rune(message.text))
 	var texts []string
 	for _, entity := range message.entities {
@@ -284,16 +284,16 @@ func TestBuildMessage_BoldCoversExactlyTheTitleOfATopFit(t *testing.T) {
 }
 
 func TestBuildMessage_Buttons(t *testing.T) {
-	openPosting := button{Text: "Open posting", URL: "https://jobs.example.com/4813"}
-	details := button{Text: "Details", URL: "http://gogetjob.example:8080/jobs/4813"}
+	openPosting := linkButton{Text: "Open posting", URL: "https://jobs.example.com/4813"}
+	details := linkButton{Text: "Details", URL: "http://gogetjob.example:8080/jobs/4813"}
 	tests := []struct {
 		name   string
 		change func(alert *match.Alert)
-		want   []button
+		want   []linkButton
 	}{
-		{"both addresses: two buttons, the posting first", func(*match.Alert) {}, []button{openPosting, details}},
-		{"notify.base_url not set: no Details", func(alert *match.Alert) { alert.JobPageURL = "" }, []button{openPosting}},
-		{"no posting address: only Details", func(alert *match.Alert) { alert.PostingURL = " " }, []button{details}},
+		{"both addresses: two buttons, the posting first", func(*match.Alert) {}, []linkButton{openPosting, details}},
+		{"notify.base_url not set: no Details", func(alert *match.Alert) { alert.JobPageURL = "" }, []linkButton{openPosting}},
+		{"no posting address: only Details", func(alert *match.Alert) { alert.PostingURL = " " }, []linkButton{details}},
 		{"no address: no button", func(alert *match.Alert) { alert.PostingURL, alert.JobPageURL = "", "" }, nil},
 	}
 	for _, test := range tests {
@@ -347,7 +347,7 @@ func TestDescribeAlert(t *testing.T) {
 	wantNormal := buildMessage(alert).text + "\n" +
 		"[ Open posting ] https://jobs.example.com/4813\n" +
 		"\n" +
-		"(silent)"
+		"(silent, nothing is bold)"
 	if got := DescribeAlert(alert); got != wantNormal {
 		t.Errorf("other alert:\n got:\n%s\nwant:\n%s", got, wantNormal)
 	}

@@ -56,5 +56,6 @@ fits and gap: the reason in a few words, for a phone alert that already shows th
   does not offer.
 - The most important thing first. At most 60 characters each: a few words with commas, not a sentence.
 - Do not repeat the title, the company or the place, and do not write "Fits:" or "Gap:" in front.
+  A problem with the place, remote work or a work permit is a gap: name the problem, not the place.
 - Give an empty text when there is nothing to say.
 - Examples: fits "MPI, C++, Linux clusters"; gap "web services, not GPU or HPC"; gap "asks for 5+ years".

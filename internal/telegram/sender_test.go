@@ -286,6 +286,19 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 	}
 }
 
+func TestSend_SameRefusalWithoutButtonsDoesNotBlameTheButtons(t *testing.T) {
+	sender, fake := newFakeTelegram(t, answerError(http.StatusBadRequest, "Bad Request: group chat was upgraded to a supergroup chat"))
+
+	facts, err := sender.Send(context.Background(), topFitAlert())
+
+	if !errors.Is(err, match.ErrNotifySystemic) || len(fake.sent()) != 2 {
+		t.Errorf("err = %v after %d requests, want a systemic error after 2", err, len(fake.sent()))
+	}
+	if facts.ButtonsRefused != "" {
+		t.Errorf("ButtonsRefused = %q, want it empty: Telegram said the same without buttons", facts.ButtonsRefused)
+	}
+}
+
 func TestSend_NoSecondRequestWhenTheButtonsCannotBeTheReason(t *testing.T) {
 	noButtons := normalAlert()
 	noButtons.PostingURL, noButtons.JobPageURL = "", ""

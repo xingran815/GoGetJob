@@ -290,6 +290,9 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		start := time.Now() // only for the duration: stored times come from the run's clock
 		facts, sendErr := sender.Send(ctx, alert)
 		record := sendRecord{facts: facts, duration: time.Since(start), err: sendErr}
+		if facts.ButtonsRefused != "" {
+			log.Printf("match: notify buttons refused job=%d, tried again with the addresses as text: %s", alert.JobID, facts.ButtonsRefused)
+		}
 		switch {
 		case sendErr == nil:
 			// The alert is out: save it even when the run is being

@@ -6,8 +6,8 @@
 --   fits    what speaks for the job, e.g. 'MPI, C++, Linux clusters'
 --   gap     what speaks against it, e.g. 'asks for 5+ years'
 --
--- '' = the scorer had nothing to say. NULL = scored before this migration:
--- the alert then shows the summary.
+-- '' = the scorer had nothing to say. NULL = scored before this migration.
+-- When both are empty or NULL, the alert shows the summary.
 --
 -- alert_sends: how the alert looked. A send can make two requests: when
 -- Telegram refuses the buttons, the alert goes out once more with the
@@ -20,7 +20,7 @@
 --                     '[[{"text":"Open posting","url":"https://..."}]]';
 --                     NULL = no buttons
 --   buttons_refused   why Telegram refused the buttons, in its own words;
---                     NULL = it did not
+--                     NULL = it did not, or it said the same without them
 --
 -- The alerts sent before rang and had no buttons, as the defaults say.
 

@@ -43,11 +43,11 @@ const hiddenTag = "hidden job"
 // topFitMarker starts the message of a top fit (Alert.IsTopFit).
 const topFitMarker = "🟢 TOP FIT"
 
-// message is one alert as Telegram gets it.
-type message struct {
+// alertMessage is one alert as Telegram gets it.
+type alertMessage struct {
 	text     string          // plain text (no parse_mode), so "<b>" or "*" in a job's text arrive as they are
 	entities []messageEntity // the bold title of a top fit; nil = nothing is bold
-	buttons  []button        // one row below the text; nil = no buttons
+	buttons  []linkButton    // one row below the text; nil = no buttons
 	isSilent bool            // the phone makes no sound
 }
 
@@ -59,8 +59,8 @@ type messageEntity struct {
 	Length int    `json:"length"`
 }
 
-// button opens an address when it is pressed.
-type button struct {
+// linkButton is a button that opens an address.
+type linkButton struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
 }
@@ -80,7 +80,7 @@ type button struct {
 // Each field is put on one line, so a newline in a job's title cannot add a
 // line that looks like one of ours. A text field longer than its max…Length
 // is cut.
-func buildMessage(alert match.Alert) message {
+func buildMessage(alert match.Alert) alertMessage {
 	title := toShortLine(alert.Title, maxTitleLength)
 	company := toShortLine(alert.Company, maxCompanyLength)
 	location := toShortLine(alert.Location, maxLocationLength)
@@ -90,7 +90,7 @@ func buildMessage(alert match.Alert) message {
 	}
 
 	if !alert.IsTopFit {
-		return message{
+		return alertMessage{
 			text: joinLines(
 				fmt.Sprintf("%.1f  %s", alert.Overall, title),
 				joinParts(company, location, hidden),
@@ -104,7 +104,7 @@ func buildMessage(alert match.Alert) message {
 	heading := fmt.Sprintf("%s %.1f", topFitMarker, alert.Overall)
 	employmentType := toShortLine(toPlainWords(alert.EmploymentType), maxEmploymentTypeLength)
 	scores := alert.Scores
-	topFit := message{
+	topFit := alertMessage{
 		text: joinLines(
 			heading,
 			title,
@@ -149,9 +149,9 @@ func shortReason(alert match.Alert) string {
 
 // addressButtons are the buttons of an alert: the company's posting, and
 // our job page when notify.base_url is set.
-func addressButtons(alert match.Alert) []button {
-	var buttons []button
-	for _, candidate := range []button{
+func addressButtons(alert match.Alert) []linkButton {
+	var buttons []linkButton
+	for _, candidate := range []linkButton{
 		{Text: "Open posting", URL: toOneLine(alert.PostingURL)},
 		{Text: "Details", URL: toOneLine(alert.JobPageURL)},
 	} {
@@ -165,13 +165,13 @@ func addressButtons(alert match.Alert) []button {
 // withAddressesAsText returns the message with a line "Open posting: <URL>"
 // per button instead of the buttons, for when Telegram refuses them. The
 // text is cut at maxMessageLength only if the URLs alone are huge.
-func (m message) withAddressesAsText() message {
-	for _, button := range m.buttons {
-		m.text = joinLines(m.text, labelLine(button.Text, button.URL))
+func (message alertMessage) withAddressesAsText() alertMessage {
+	for _, button := range message.buttons {
+		message.text = joinLines(message.text, labelLine(button.Text, button.URL))
 	}
-	m.text = cutToLength(m.text, maxMessageLength)
-	m.buttons = nil
-	return m
+	message.text = cutToLength(message.text, maxMessageLength)
+	message.buttons = nil
+	return message
 }
 
 // DescribeAlert shows the message of one alert as text, for `gogetjob
@@ -187,10 +187,14 @@ func DescribeAlert(alert match.Alert) string {
 	for _, button := range message.buttons {
 		description += fmt.Sprintf("\n[ %s ] %s", button.Text, button.URL)
 	}
+	sound, bold := "rings", "nothing is bold"
 	if message.isSilent {
-		return description + "\n\n(silent)"
+		sound = "silent"
 	}
-	return description + "\n\n(rings, the title is bold)"
+	if len(message.entities) > 0 {
+		bold = "the title is bold"
+	}
+	return fmt.Sprintf("%s\n\n(%s, %s)", description, sound, bold)
 }
 
 // labelLine is "label: text", or "" when text is "".

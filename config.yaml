@@ -130,6 +130,8 @@ notify:
 
   # The web UI as your phone reaches it (Tailscale): each alert gets a
   # button "Details" that opens <base_url>/jobs/<id>. Not set: no button.
+  # The host name needs a dot (the full Tailscale name): Telegram refuses a
+  # button without one, and then the alert shows its addresses as text.
   # base_url: http://gogetjob.example.test:8080
 
 serve:

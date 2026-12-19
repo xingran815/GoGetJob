@@ -143,17 +143,21 @@ func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFa
 	message := buildMessage(alert)
 	facts, err := s.sendMessage(ctx, alert.JobID, message)
 
-	var badRequest badRequestError
-	if len(message.buttons) == 0 || !errors.As(err, &badRequest) {
+	var refusal badRequestError
+	if len(message.buttons) == 0 || !errors.As(err, &refusal) {
 		return facts, err
 	}
 	facts, err = s.sendMessage(ctx, alert.JobID, message.withAddressesAsText())
-	facts.ButtonsRefused = badRequest.description
+	var secondRefusal badRequestError
+	if errors.As(err, &secondRefusal) && secondRefusal == refusal {
+		return facts, err // refused without buttons too: they were not the reason
+	}
+	facts.ButtonsRefused = refusal.description
 	return facts, err
 }
 
 // sendMessage sends one sendMessage request with the alert of job jobID.
-func (s *Sender) sendMessage(ctx context.Context, jobID int64, message message) (match.AlertSendFacts, error) {
+func (s *Sender) sendMessage(ctx context.Context, jobID int64, message alertMessage) (match.AlertSendFacts, error) {
 	facts := match.AlertSendFacts{MessageText: message.text, IsSilent: message.isSilent}
 	request := sendMessageRequest{
 		ChatID:      s.chatID,
@@ -163,7 +167,7 @@ func (s *Sender) sendMessage(ctx context.Context, jobID int64, message message) 
 		LinkPreview: linkPreviewOptions{IsDisabled: true},
 	}
 	if len(message.buttons) > 0 {
-		keyboard, err := json.Marshal([][]button{message.buttons}) // one row
+		keyboard, err := json.Marshal([][]linkButton{message.buttons}) // one row
 		if err != nil {
 			return facts, fmt.Errorf("telegram: job %d: encode buttons: %w", jobID, err)
 		}
