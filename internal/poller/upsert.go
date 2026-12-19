@@ -112,7 +112,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 		//   - no applications row yet (first-seen job, or one that predates
 		//     migration 003) → insert it with state 'new';
 		//   - row exists and the content changed → back to 'new', but only
-		//     from the Phase 2 states; notified and later belong to later phases;
+		//     from the Phase 2 states; a notified job stays notified;
 		//   - row exists, content unchanged → nothing.
 		// In the ON CONFLICT part, a plain column (state) is the stored row.
 		changed := contentChangedAt == now // also true for a first-seen job

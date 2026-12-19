@@ -38,6 +38,7 @@
 
 <h2>Progress</h2>
 <form class="progress" method="post" action="/jobs/{{.Job.ID}}/progress">
+  <input type="hidden" name="shown_progress" value="{{.Job.Progress}}">
   <select name="progress" aria-label="Progress" autocomplete="off">
     {{range .ProgressMenu}}<option value="{{.}}"{{if eq . $.Job.Progress}} selected{{end}}>{{.Label}}</option>
     {{end}}

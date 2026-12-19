@@ -282,7 +282,7 @@ type sendRecord struct {
 //	a systemic error             → row unchanged, the run stops
 //	any other error              → stays 'scored', attempts + 1, error saved
 //
-// In every line the send also gets its alert_sends row (saveAlertSend,
+// A job that got progress since the load is skipped (#72). In every line the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
 // the attempts need is saved already. No send starts after a stop, so a
 // stop makes no row for the jobs after it.
@@ -295,6 +295,15 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		alert := job.Alert
 		if err := ctx.Err(); err != nil {
 			return counts, fmt.Errorf("notify: stopped: %w", err)
+		}
+		// Again, because the sends before this one can take a minute.
+		hasProgress, err := loadHasProgress(ctx, db, alert.JobID)
+		if err != nil {
+			return counts, err
+		}
+		if hasProgress {
+			log.Printf("match: notify skipped job=%d: it got progress since the load", alert.JobID)
+			continue
 		}
 
 		start := time.Now() // only for the duration: stored times come from the run's clock
@@ -345,6 +354,15 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		}
 	}
 	return counts, nil
+}
+
+// loadHasProgress reports whether the job has progress now (hasNoProgress).
+func loadHasProgress(ctx context.Context, db *sql.DB, jobID int64) (hasProgress bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT NOT `+hasNoProgress+` FROM applications a WHERE a.job_id = ?`, jobID).Scan(&hasProgress)
+	if err != nil {
+		return false, fmt.Errorf("notify: load progress of job %d: %w", jobID, err)
+	}
+	return hasProgress, nil
 }
 
 // saveNotified moves a job whose alert went out to 'notified': attempts,
