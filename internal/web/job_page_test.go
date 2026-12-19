@@ -107,7 +107,7 @@ func mustExec(t *testing.T, db *sql.DB, query string, args ...any) (newID int64)
 // addJob adds job in state 'scored' and returns its id.
 func addJob(t *testing.T, db *sql.DB, job testJob) int64 {
 	t.Helper()
-	companyID := mustExec(t, db, `INSERT INTO companies (name, ats, ats_slug) VALUES (?, 'greenhouse', 'examplo')`, job.company)
+	companyID := mustExec(t, db, `INSERT INTO companies (name, ats, ats_slug) VALUES (?, 'greenhouse', ?)`, job.company, job.company)
 	jobID := mustExec(t, db, `
 		INSERT INTO jobs (company_id, source_job_id, title, url, description, content_hash, first_seen_at, last_seen_at)
 		VALUES (?, '1', ?, ?, ?, 'hash', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z')`,
@@ -187,15 +187,19 @@ func TestJobPage_OlderScoresAreAList(t *testing.T) {
 	db, _ := newTestDB(t)
 	jobID := addJob(t, db, goodJob())
 	older := scoreOf(t, goodAnswer(), 4.2)
-	older.summary, older.promptVersion, older.createdAt = "Old summary.", "score-v2-00000002", "2026-12-02T07:00:00Z"
+	// Saved first, with the later time: the newest is the highest id.
+	older.summary, older.promptVersion, older.createdAt = "Old summary.", "score-v2-00000002", "2026-12-05T07:00:00Z"
 	addScore(t, db, jobID, older)
 	addScore(t, db, jobID, scoreOf(t, goodAnswer(), 7.8))
+	otherJob := goodJob()
+	otherJob.company = "Other Examplo"
+	addScore(t, db, addJob(t, db, otherJob), scoreOf(t, goodAnswer(), 1.1))
 
 	page := getJobPage(t, db, jobID)
 
 	wantTexts(t, page, `<span class="score">7.8</span>`, "Made-up summary.",
-		"<li>2026-12-02 07:00 UTC: 4.2, prompt score-v2-00000002</li>")
-	wantNoTexts(t, page, "Old summary.", `<span class="score">4.2</span>`)
+		"<li>2026-12-05 07:00 UTC: 4.2, prompt score-v2-00000002</li>")
+	wantNoTexts(t, page, "Old summary.", `<span class="score">4.2</span>`, "1.1")
 }
 
 func TestJobPage_JobWithoutAScore(t *testing.T) {
@@ -238,7 +242,7 @@ func TestJobPage_Cap(t *testing.T) {
 		name    string
 		overall float64
 		change  func(answer *match.JobScore)
-		want    string // "" = the page does not say cappedLine
+		want    string // a want that does not start with cappedLine: the page must not say cappedLine
 	}{
 		{"a good job is not capped", 7.8, func(*match.JobScore) {}, ""},
 		{"location verdict not_eligible", 3, func(answer *match.JobScore) { answer.LocationVerdict = "not_eligible" },
@@ -248,7 +252,8 @@ func TestJobPage_Cap(t *testing.T) {
 			answer.RedFlags = []match.RedFlag{dealBreaker}
 		}, "capped at 3: seniority fit is 1 (2 or less rules a job out); deal-breaker: unpaid work<"},
 		{"a low score without a reason is not capped", 2.5, func(*match.JobScore) {}, ""},
-		{"a score saved before #63 is above the cap", 7.4, func(answer *match.JobScore) { answer.Categories.SeniorityFit.Score = 1 }, ""},
+		{"a score saved before the cap existed is above it", 7.4, func(answer *match.JobScore) { answer.Categories.SeniorityFit.Score = 1 },
+			"saved without the cap, a new score would get at most 3: seniority fit is 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -260,11 +265,10 @@ func TestJobPage_Cap(t *testing.T) {
 
 			page := getJobPage(t, db, jobID)
 
-			if tt.want == "" {
-				wantNoTexts(t, page, cappedLine)
-				return
-			}
 			wantTexts(t, page, tt.want)
+			if !strings.HasPrefix(tt.want, cappedLine) {
+				wantNoTexts(t, page, cappedLine)
+			}
 		})
 	}
 }
@@ -332,6 +336,8 @@ func TestJobPage_ScriptInAnyTextIsEscaped(t *testing.T) {
 	score := scoreOf(t, answer, 3)
 	score.summary, score.salary = script("summary"), script("salary")
 	addScore(t, db, jobID, score)
+	mustExec(t, db, `UPDATE jobs SET location = ?, employment_type = ?`, script("location"), script("employment type"))
+	mustExec(t, db, `UPDATE applications SET reason = ?, error = ?`, script("state reason"), script("error"))
 
 	status, body := get(t, db, fmt.Sprintf("/jobs/%d", jobID))
 
@@ -339,7 +345,8 @@ func TestJobPage_ScriptInAnyTextIsEscaped(t *testing.T) {
 		t.Fatalf("status = %d, want 200", status)
 	}
 	wantNoTexts(t, body, "<script")
-	for _, place := range []string{"company", "title", "text", "reason", "quote", "flag", "flag quote", "summary", "salary", "url"} {
+	for _, place := range []string{"company", "title", "text", "reason", "quote", "flag", "flag quote", "summary", "salary", "url",
+		"location", "employment type", "state reason", "error"} {
 		wantTexts(t, body, "&lt;script&gt;alert(&#39;"+place+"&#39;)&lt;/script&gt;")
 	}
 }

@@ -99,6 +99,21 @@ func TestReadSavedScore_KeepsAndMarksARedFlagWithAnInventedQuote(t *testing.T) {
 	}
 }
 
+func TestReadSavedScore_CategoriesAreTheCheckedOnes(t *testing.T) {
+	answer := savedScoreAnswer()
+	checkedCategories := toJSON(t, answer.Categories)
+	answer.Categories.TechFit.Evidence = append(answer.Categories.TechFit.Evidence, "an invented quote")
+
+	saved, err := ReadSavedScore(checkedCategories, toJSON(t, answer), savedScoreJobText)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := saved.Categories.TechFit.Evidence; !slices.Equal(got, []string{"You run GPU clusters."}) {
+		t.Errorf("tech_fit quotes = %q, want only the checked one", got)
+	}
+}
+
 func TestReadSavedScore_AnswerThatCannotBeReadInFullIsAnError(t *testing.T) {
 	answer := savedScoreAnswer()
 	otherScores := answer.Categories
