@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"gogetjob/internal/board"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -26,12 +27,12 @@ const companyUsage = `usage:
   gogetjob company deactivate <id>              the poll skips the board; its listed jobs are delisted
   gogetjob company activate <id>                the poll reads the board again`
 
-// runCompany handles `gogetjob company ...` until the web UI manages
-// companies (Phase 3). args are the words after "company". sources are the
-// ATS clients: `add` asks the company's client whether the slug is well
-// formed, before anything is stored. Then it reads the list of a JSON-LD
-// board once and prints what the list holds (describeList). What it prints
-// goes to out (main: os.Stdout).
+// runCompany handles `gogetjob company ...`; the page /companies of the web
+// UI does the same with the same functions (#75). args are the words after
+// "company". sources are the ATS clients: `add` asks the company's client
+// whether the slug is well formed, before anything is stored. Then it reads
+// the list of a JSON-LD board once and prints what the list holds
+// (describeList). What it prints goes to out (main: os.Stdout).
 func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(companyUsage)
@@ -43,7 +44,7 @@ func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Sourc
 			return errors.New(companyUsage)
 		}
 		ats, slug, name := args[1], args[2], strings.Join(args[3:], " ")
-		if err := checkSlug(sources, ats, slug); err != nil {
+		if err := board.CheckSlug(sources, ats, slug); err != nil {
 			return err
 		}
 		id, err := store.AddCompany(ctx, db, name, ats, slug)
@@ -105,33 +106,6 @@ func switchCompany(ctx context.Context, db *sql.DB, args []string, out io.Writer
 	return nil
 }
 
-// checkSlug asks the client of ats whether slug has the form that ATS
-// needs. An ATS with no such rule, or with no client, passes: an unknown
-// ATS is refused by store.AddCompany.
-func checkSlug(sources map[string]source.Source, ats, slug string) error {
-	slugChecker, ok := sources[ats].(source.SlugChecker)
-	if !ok {
-		return nil
-	}
-	if err := slugChecker.CheckSlug(slug); err != nil {
-		return fmt.Errorf("%s slug %q: %w", ats, slug, err)
-	}
-	return nil
-}
-
-// jobURLLister is an optional extra of a Source: a client that can read
-// the list of a board's job page URLs without reading a job page (JSON-LD).
-// It is declared here, where it is used.
-type jobURLLister interface {
-	ListJobURLs(ctx context.Context, slug string) ([]string, error)
-}
-
-var _ jobURLLister = (*source.JSONLD)(nil)
-
-// listCheckTimeout is how long describeList may take. A sitemap index
-// needs one request per child sitemap, a second apart.
-const listCheckTimeout = time.Minute
-
 // useAListOfJobPages is the advice in every warning about a wrong list page.
 const useAListOfJobPages = "use the sitemap or the careers page whose ItemList names the job pages"
 
@@ -148,42 +122,25 @@ const useAListOfJobPages = "use the sitemap or the careers page whose ItemList n
 //
 // An ATS whose client cannot list job URLs gets "" and no request.
 func describeList(ctx context.Context, sources map[string]source.Source, ats, slug string, companyID int64) string {
-	lister, ok := sources[ats].(jobURLLister)
-	if !ok {
+	if _, ok := sources[ats].(board.JobURLLister); !ok {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, listCheckTimeout)
-	defer cancel()
 	// Two requests to one site are as far apart as in a poll.
-	ctx = source.WithRequestPacer(ctx, source.NewRequestPacer(poller.DefaultRequestDelay))
-
-	jobURLs, err := lister.ListJobURLs(ctx, slug)
+	reader := board.Reader{Sources: sources, Pacer: source.NewRequestPacer(poller.DefaultRequestDelay)}
+	reading, err := reader.Read(ctx, ats, slug)
 	switch {
 	case err != nil:
 		return fmt.Sprintf("warning: the list cannot be read: %v. Unless the site is only slow, down or limiting requests for a moment, "+
 			"the slug is wrong, and every poll fails this board. %s", err, howToCorrectSlug(companyID))
-	case len(jobURLs) == 0:
+	case reading.IsListWithoutJobURLs:
 		// The case a poll cannot tell from a board without jobs (#31, point 7).
 		return "warning: the list has 0 job URLs. If the company has open jobs, the slug is the wrong page: " + useAListOfJobPages + ". " +
 			"As it is, the poll fails this board for a day and then takes it as a board without jobs. " + howToCorrectSlug(companyID)
-	case namesOnlyItsOwnPage(slug, jobURLs):
+	case reading.NamesOnlyItsOwnPage:
 		return "warning: the list names only its own page, not job pages. The slug is the wrong page: " + useAListOfJobPages + ". " +
 			"As it is, every poll finds no job there and takes this as a board without jobs. " + howToCorrectSlug(companyID)
 	}
-	return fmt.Sprintf("job URLs in the list: %d (first: %s)", len(jobURLs), jobURLs[0])
-}
-
-// namesOnlyItsOwnPage reports whether every job URL is the list page
-// itself (the slug without its "#filter"): a home page whose ItemList
-// lists only that home page.
-func namesOnlyItsOwnPage(slug string, jobURLs []string) bool {
-	listURL, _, _ := strings.Cut(slug, "#")
-	for _, jobURL := range jobURLs {
-		if strings.TrimSuffix(jobURL, "/") != strings.TrimSuffix(listURL, "/") {
-			return false
-		}
-	}
-	return true
+	return fmt.Sprintf("job URLs in the list: %d (first: %s)", reading.JobCount, reading.FirstJobURL)
 }
 
 // howToCorrectSlug says what to do after a warning. A slug is never changed:
