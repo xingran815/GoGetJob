@@ -89,8 +89,8 @@ line.
   `testdata/`, tests for 404, 429, an empty board and a too-large body, and its name added wherever the others
   are listed (the `companies.ats` CHECK in a new migration, `company add`, `CLAUDE.md`).
 - Names: a decision is `keep`, `drop` or `unknown`; states are the DB values of
-  `internal/store/migrations/003_match_states.sql` (`new`, `detailed`, `filtered_out`, `scored`, `notified`,
-  `approved`, `applying`, `submitted`, `failed`, `skipped`). Report a second word for an idea that already has
+  `internal/store/migrations/004_detail_stage.sql` (`new`, `kept`, `detailed`, `filtered_out`, `scored`,
+  `notified`, `approved`, `applying`, `submitted`, `failed`, `skipped`). Report a second word for an idea that already has
   one, an abbreviation that must be decoded, or a function whose name doesn't say what it does. One Nit per name, with the proposed name.
 - A rename mixed into a behaviour change: say so once, in the summary. Renames belong in their own commit.
 - Error strings: lower case, no trailing period, they name the thing that failed (`"delist jobs for company
