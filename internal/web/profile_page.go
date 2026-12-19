@@ -34,6 +34,13 @@ const (
 // times on its way, because the browser writes "\n" as "%0D%0A".
 const maxProfileFormBytes = 1 << 20
 
+// partTitles are the headings, in the order of the page.
+var partTitles = []struct{ part, title string }{
+	{partScoreProfile, "Scoring profile"},
+	{partWordLists, "Word lists"},
+	{partAlertLine, "Alert line"},
+}
+
 var profileTemplate = parsePage("profile.html")
 
 // ProfileFiles is what the page /profile changes, and the readers of the
@@ -72,6 +79,16 @@ type profileDraft struct {
 // IsAlertLine reports whether the draft holds two numbers instead of a text.
 func (draft profileDraft) IsAlertLine() bool { return draft.Part == partAlertLine }
 
+// Title is the heading of the draft's part.
+func (draft profileDraft) Title() string {
+	for _, known := range partTitles {
+		if known.part == draft.Part {
+			return known.title
+		}
+	}
+	return ""
+}
+
 // profilePage is what templates/profile.html shows.
 type profilePage struct {
 	Message string // why an edit was refused; "" = it was not
@@ -81,7 +98,6 @@ type profilePage struct {
 // profilePart is one part with its form.
 type profilePart struct {
 	profileDraft
-	Title    string
 	Path     string
 	Problem  string // what is wrong with the file as it is now; "" = nothing
 	IsSaved  bool   // the save just worked
@@ -152,12 +168,8 @@ func (handler profileHandler) answerWithDraft(w http.ResponseWriter, status int,
 // loadPage reads the three files and their old versions.
 func (handler profileHandler) loadPage() (profilePage, error) {
 	var page profilePage
-	for _, part := range []struct{ name, title string }{
-		{partScoreProfile, "Scoring profile"},
-		{partWordLists, "Word lists"},
-		{partAlertLine, "Alert line"},
-	} {
-		file := handler.files.file(part.name)
+	for _, known := range partTitles {
+		file := handler.files.file(known.part)
 		content, err := file.Read()
 		if err != nil {
 			return profilePage{}, err
@@ -166,8 +178,8 @@ func (handler profileHandler) loadPage() (profilePage, error) {
 		if err != nil {
 			return profilePage{}, err
 		}
-		view := profilePart{Title: part.title, Path: file.Path()}
-		view.profileDraft, err = handler.draftOf(part.name, content.Text)
+		view := profilePart{Path: file.Path()}
+		view.profileDraft, err = handler.draftOf(known.part, content.Text)
 		if err != nil {
 			view.Problem = err.Error()
 		}

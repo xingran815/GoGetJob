@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -164,26 +165,50 @@ func decodeStrictYAML(data []byte, target any) error {
 	if _, isTypeError := errors.AsType[*yaml.TypeError](err); isTypeError {
 		return err // valid YAML with a wrong key or value: its lines are right
 	}
-	// For broken YAML the parser names a line before the mistake, or none.
+	// For broken YAML the parser often names a line before the mistake, or none.
 	message := yamlLinePrefix.ReplaceAllString(err.Error(), "")
-	return fmt.Errorf("line %d: %s", findBrokenLine(data), message)
+	first, last := findBrokenLines(data, err)
+	if first < last {
+		return fmt.Errorf("lines %d to %d: %s", first, last, message)
+	}
+	return fmt.Errorf("line %d: %s", last, message)
 }
 
 // yamlLinePrefix is how a syntax error of the YAML parser begins.
 var yamlLinePrefix = regexp.MustCompile(`^yaml: (line \d+: )?`)
 
-// findBrokenLine returns the number of the line that breaks the YAML in data:
-// the one after the longest part from the top that is still valid.
-func findBrokenLine(data []byte) int {
-	lines := bytes.SplitAfter(data, []byte("\n"))
-	for count := len(lines) - 1; count > 0; count-- {
+// maxBrokenPart is how many lines back findBrokenLines looks for the start of
+// the broken part: each step parses the file again.
+const maxBrokenPart = 500
+
+// findBrokenLines returns where the YAML in data breaks. last is the line where
+// the parser gives up with parseErr. first is where the broken part begins: the
+// line of a bracket or a quote that is still open there, else the same line.
+func findBrokenLines(data []byte, parseErr error) (first, last int) {
+	lines := bytes.SplitAfter(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	parseTop := func(lineCount int) error {
 		var node yaml.Node
-		err := yaml.NewDecoder(bytes.NewReader(bytes.Join(lines[:count], nil))).Decode(&node)
-		if err == nil || errors.Is(err, io.EOF) {
-			return count + 1
+		err := yaml.NewDecoder(bytes.NewReader(bytes.Join(lines[:lineCount], nil))).Decode(&node)
+		if errors.Is(err, io.EOF) {
+			return nil // only comments
+		}
+		return err
+	}
+	// The parser reads from the top, so every part that holds the mistake
+	// gives the same error.
+	last = 1 + sort.Search(len(lines)-1, func(i int) bool {
+		err := parseTop(i + 1)
+		return err != nil && err.Error() == parseErr.Error()
+	})
+	for first = last; first > max(1, last-maxBrokenPart); first-- {
+		if parseTop(first-1) == nil {
+			return first, last
 		}
 	}
-	return 1
+	if first == 1 {
+		return first, last
+	}
+	return last, last // a very long list: its start is not worth the wait
 }
 
 // loadPollConfig reads the poll settings from the YAML file at path, and

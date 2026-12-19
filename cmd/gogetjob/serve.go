@@ -112,7 +112,7 @@ func initBoardReader(configPath string) (board.Reader, error) {
 }
 
 // versionsFolder holds the old versions of the profile files. It is next to
-// the database, because that folder is git-ignored and stays on the machine.
+// the database. They are private: .gitignore has data/ and /versions/.
 const versionsFolder = "versions"
 
 // newProfileFiles names the files that the page /profile changes: the ones

@@ -23,21 +23,28 @@ import (
 // PreviewedJob is one job that a change of the word lists would treat in
 // another way.
 type PreviewedJob struct {
-	ID          int64
-	Company     string
-	Title       string
-	Location    string
-	State       string         // applications.state, e.g. "kept"
-	Reason      string         // the word that drops it, e.g. "title: recruiter"
-	Progress    store.Progress // none = the owner has not started to work on it
-	IsLiked     bool           // his newest answer is a like
-	IsDelisted  bool           // no longer on the company's board
-	departments []string
-	typeName    string // jobs.employment_type
+	ID             int64
+	Company        string
+	Title          string
+	Location       string
+	State          string         // applications.state, e.g. "kept"
+	Reason         string         // the word that drops it, e.g. "title: recruiter"
+	Progress       store.Progress // none = the owner has not started to work on it
+	IsLiked        bool           // his newest answer is a like
+	IsDelisted     bool           // no longer on the company's board
+	departments    []string
+	employmentType string // jobs.employment_type
 }
 
 // IsAlerted reports whether the job had its alert.
 func (job PreviewedJob) IsAlerted() bool { return job.State == stateNotified }
+
+// IsScored reports whether the job has a score and no alert: it waits below the
+// alert line, or for its turn.
+func (job PreviewedJob) IsScored() bool { return job.State == stateScored }
+
+// IsDropped reports whether the pre-filter or the detail stage dropped the job.
+func (job PreviewedJob) IsDropped() bool { return job.State == stateFilteredOut }
 
 // IsNew reports whether the next pre-filter run judges the job.
 func (job PreviewedJob) IsNew() bool { return job.State == stateNew }
@@ -52,7 +59,7 @@ func (job PreviewedJob) Matters() bool { return job.IsAlerted() || job.IsLiked |
 // judge is decide for the job, with the words of cfg.
 func (job PreviewedJob) judge(cfg PrefilterConfig) (decision, string) {
 	return decide(PrefilterJob{ID: job.ID, Title: job.Title, Departments: job.departments,
-		Location: job.Location, EmploymentType: job.typeName}, cfg)
+		Location: job.Location, EmploymentType: job.employmentType}, cfg)
 }
 
 // WordListsPreview is what new word lists would change, compared with the old
@@ -82,14 +89,13 @@ func PreviewWordLists(ctx context.Context, db *sql.DB, oldLists, newLists Prefil
 		}
 		oldDecision, oldReason := job.judge(oldLists)
 		newDecision, newReason := job.judge(newLists)
-		isDroppedSoFar := job.State == stateFilteredOut
 		switch {
-		case !isDroppedSoFar && newDecision == decisionDrop && oldDecision == decisionDrop:
+		case !job.IsDropped() && newDecision == decisionDrop && oldDecision == decisionDrop:
 			preview.DroppedByOld++
-		case !isDroppedSoFar && newDecision == decisionDrop:
+		case !job.IsDropped() && newDecision == decisionDrop:
 			job.Reason = newReason
 			preview.Dropped = append(preview.Dropped, job)
-		case isDroppedSoFar && newDecision != decisionDrop && oldDecision == decisionDrop:
+		case job.IsDropped() && newDecision != decisionDrop && oldDecision == decisionDrop:
 			job.Reason = oldReason
 			preview.Kept = append(preview.Kept, job)
 		}
@@ -141,7 +147,7 @@ func loadJobsToPreview(ctx context.Context, db *sql.DB) ([]PreviewedJob, error) 
 	for rows.Next() {
 		var job PreviewedJob
 		var departmentsJSON string
-		if err := rows.Scan(&job.ID, &job.Company, &job.Title, &job.Location, &job.typeName,
+		if err := rows.Scan(&job.ID, &job.Company, &job.Title, &job.Location, &job.employmentType,
 			&departmentsJSON, &job.State, &job.Progress, &job.IsLiked, &job.IsDelisted); err != nil {
 			return nil, fmt.Errorf("preview: load jobs: scan: %w", err)
 		}
@@ -160,10 +166,10 @@ const previewedDays = 7
 // AlertLinePreview is what one alert line does. A job posted in several
 // cities counts once everywhere.
 type AlertLinePreview struct {
-	LastDays     int // alerts of the last previewedDays days: jobs scored or alerted then that reach the line
-	LastDaysTop  int // top fits of them: their alert rings
-	ReadyJobs    int // jobs that wait in 'scored' and reach the line
-	NextRunSends int // of the ready ones: what the next run sends, at most cfg.MaxPerRun
+	AlertsLastDays  int // jobs of the last previewedDays days that reach the line: alerted then, or scored then and ready
+	TopFitsLastDays int // top fits of them: their alert rings
+	ReadyJobs       int // jobs that wait in 'scored' and reach the line
+	NextRunSends    int // of the ready ones: what the next run sends, at most cfg.MaxPerRun
 }
 
 // PreviewAlertLine says what the thresholds of cfg do. The jobs that the next
@@ -183,18 +189,19 @@ func PreviewAlertLine(ctx context.Context, db *sql.DB, cfg NotifyConfig, now tim
 		if overall < cfg.MinOverall-overallTolerance {
 			continue
 		}
-		preview.LastDays++
+		preview.AlertsLastDays++
 		if overall >= cfg.TopOverall-overallTolerance {
-			preview.LastDaysTop++
+			preview.TopFitsLastDays++
 		}
 	}
 	return preview, nil
 }
 
 // loadBestOverallOfLastDays returns the highest newest score of each job that
-// had its alert in the last previewedDays days, or was scored then and still
-// waits below the line. Not a posting that joined the alert of another one,
-// and not a new city of a job alerted before: neither would get an alert.
+// had its alert in the last previewedDays days, or was scored then and can
+// still get one. Not a posting that joined the alert of another one, and not
+// what the notify stage leaves alone (loadGroupsToSend): a new city of a job
+// alerted before, a job with progress, a delisted or a stuck one.
 func loadBestOverallOfLastDays(ctx context.Context, db *sql.DB, now time.Time) (map[jobKey]float64, error) {
 	alertedJobs, err := loadAlertedJobs(ctx, db, now.Add(-alertedJobSilence))
 	if err != nil {
@@ -206,8 +213,8 @@ func loadBestOverallOfLastDays(ctx context.Context, db *sql.DB, now time.Time) (
 		FROM applications a
 		JOIN jobs j ON j.id = a.job_id`+newestScoreJoin+`
 		WHERE (a.state = ? AND a.reason IS NULL AND a.state_changed_at >= ?)
-		   OR (a.state = ? AND s.created_at >= ?)`,
-		stateNotified, since, stateScored, since)
+		   OR (a.state = ? AND s.created_at >= ? AND j.delisted_at IS NULL AND a.attempts < ? AND `+hasNoProgress+`)`,
+		stateNotified, since, stateScored, since, maxNotifyAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("preview: load the scores of the last days: %w", err)
 	}

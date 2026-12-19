@@ -128,6 +128,8 @@ func renderPageWithStatus(w http.ResponseWriter, status int, page *template.Temp
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// No other site may show a page in a frame and lead the owner's clicks to it.
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if _, err := body.WriteTo(w); err != nil {
 		log.Printf("web: write %s: %v", page.Name(), err)

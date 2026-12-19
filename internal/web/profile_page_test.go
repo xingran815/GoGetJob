@@ -279,6 +279,20 @@ func TestProfilePage_OldAlertLineKeepsOtherSettings(t *testing.T) {
 	test.wantFile("config.yaml", "notify:\n  min_overall: 6\n  top_overall: 8\nworkday:\n  python: new/python\n")
 }
 
+// A browser sends "\r\n" for each line break, whatever the file holds.
+func TestProfilePage_FileKeepsItsLineBreaks(t *testing.T) {
+	test := newProfileTest(t)
+	test.write("score-profile.md", "# About me\r\nI like GPUs.\r\n")
+
+	page, saveForm := test.preview(partScoreProfile, test.editForm(partScoreProfile, url.Values{"text": {"# About me\nI like MPI.\n"}}))
+	if strings.Contains(page, "</small> # About me") {
+		t.Errorf("the preview shows a line that did not change:\n%s", page)
+	}
+	wantSaved(t, test.post("/profile/"+partScoreProfile, saveForm), partScoreProfile)
+
+	test.wantFile("score-profile.md", "# About me\r\nI like MPI.\r\n")
+}
+
 func TestProfilePage_SaveNeedsThePreviewOfThisText(t *testing.T) {
 	for _, edit := range partEdits {
 		t.Run(edit.part, func(t *testing.T) {
@@ -443,6 +457,20 @@ func TestProfilePage_BrokenFilesAreShown(t *testing.T) {
 	}
 	test.wantFile("score-profile.md", "I like GPUs.\n")
 	test.wantFile("prefilter.yaml", testListsText)
+}
+
+// A page in a frame of another site could lead the owner's clicks to "Save".
+func TestPages_CannotBeFramed(t *testing.T) {
+	test := newProfileTest(t)
+	for _, path := range []string{"/profile", "/companies"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Host = testOwnHost
+		answer := httptest.NewRecorder()
+		test.handler.ServeHTTP(answer, request)
+		if got := answer.Header().Get("Content-Security-Policy"); answer.Code != http.StatusOK || got != "frame-ancestors 'none'" {
+			t.Errorf("%s: status %d, Content-Security-Policy = %q", path, answer.Code, got)
+		}
+	}
 }
 
 func TestProfilePage_PreviewNamesTheJobs(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 )
 
 // maxShownJobs is how many jobs one list of the preview names. The jobs that
-// matter come first, so a cut leaves out only others.
+// matter come first, so a cut leaves them out last.
 const maxShownJobs = 300
 
 // Messages of a refused edit.
@@ -178,8 +178,12 @@ func (handler profileHandler) answerFileChanged(w http.ResponseWriter, draft pro
 // An error says what the poll would refuse.
 func (handler profileHandler) newFileText(draft profileDraft, currentText string) (string, error) {
 	if !draft.IsAlertLine() {
-		_, err := handler.draftOf(draft.Part, draft.Text)
-		return draft.Text, err
+		newText := strings.ReplaceAll(draft.Text, "\r\n", "\n")
+		if strings.Contains(currentText, "\r\n") { // the file keeps its kind of line break
+			newText = strings.ReplaceAll(newText, "\n", "\r\n")
+		}
+		_, err := handler.draftOf(draft.Part, newText)
+		return newText, err
 	}
 	newLine, err := parseAlertLine(draft)
 	if err != nil {
@@ -305,9 +309,9 @@ func listPreviewedJobs(jobs []match.PreviewedJob) previewedJobs {
 		switch {
 		case job.IsAlerted():
 			counts["alerted"]++
-		case job.State == "scored":
+		case job.IsScored():
 			counts["scored"]++
-		case job.State == "filtered_out":
+		case job.IsDropped():
 			counts["dropped so far"]++
 		default:
 			counts["waiting"]++

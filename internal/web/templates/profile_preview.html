@@ -1,7 +1,7 @@
 {{define "title"}}Preview{{end}}
 
 {{define "main"}}
-<h1>Preview: not saved yet</h1>
+<h1>{{.Title}}: preview, not saved yet</h1>
 
 {{with .WordLists}}
 <h2>Would drop {{.Dropped.Total}} job{{if ne .Dropped.Total 1}}s{{end}}{{with .Dropped.Summary}}: {{.}}{{end}}</h2>
@@ -9,7 +9,7 @@
 <h2>Would keep {{.Kept.Total}} dropped job{{if ne .Kept.Total 1}}s{{end}}</h2>
 {{template "jobs" .Kept}}
 <p>These are the differences to the lists in the file. The next poll judges only the {{.NewJobs}} job{{if ne .NewJobs 1}}s{{end}} in state “new”;
-every other job stays as it is until the company changes it.</p>
+a job in state “kept” is judged again only if its details bring a new employment type or place. Every other job stays as it is until the company changes it.</p>
 {{with .DroppedByOld}}<p>{{.}} more would be dropped by the old and the new lists alike.</p>{{end}}
 {{if .IsKeepPlacesChanged}}<p class="warning">location.keep changed: the poll reads Workday boards by these countries. Jobs of a country you take out are no longer read and become delisted.</p>{{end}}
 {{end}}
@@ -19,8 +19,8 @@ every other job stays as it is until the company changes it.</p>
 <tr><th></th><th>now</th><th>new</th></tr>
 <tr><th>alert from (min_overall)</th><td>{{.OldLine.MinOverall}}</td><td>{{.NewLine.MinOverall}}</td></tr>
 <tr><th>top fit from (top_overall)</th><td>{{.OldLine.TopOverall}}</td><td>{{.NewLine.TopOverall}}</td></tr>
-<tr><th>alerts of the last 7 days</th><td>{{.Old.LastDays}}</td><td>{{.New.LastDays}}</td></tr>
-<tr><th>top fits of them</th><td>{{.Old.LastDaysTop}}</td><td>{{.New.LastDaysTop}}</td></tr>
+<tr><th>alerts for the jobs of the last 7 days</th><td>{{.Old.AlertsLastDays}}</td><td>{{.New.AlertsLastDays}}</td></tr>
+<tr><th>top fits of them</th><td>{{.Old.TopFitsLastDays}}</td><td>{{.New.TopFitsLastDays}}</td></tr>
 <tr><th>waiting jobs that reach the line</th><td>{{.Old.ReadyJobs}}</td><td>{{.New.ReadyJobs}}</td></tr>
 <tr><th>sent by the next poll</th><td>{{.Old.NextRunSends}}</td><td>{{.New.NextRunSends}}</td></tr>
 </table>
