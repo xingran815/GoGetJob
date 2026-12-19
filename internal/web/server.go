@@ -1,9 +1,10 @@
 // Package web is the web UI behind `gogetjob serve`. NewHandler answers the
-// requests; Serve runs it until it is told to stop. It only reads the
-// database (issue #42).
+// requests; Serve runs it until it is told to stop. Of the database it
+// changes only the feedback table (issues #42 and #73).
 //
-//	GET /jobs/{id}          one job with its newest score (job_page.go)
-//	GET /static/style.css   the CSS of every page
+//	GET /jobs/{id}             one job with its newest score (job_page.go)
+//	POST /jobs/{id}/feedback   like or dislike (feedback.go)
+//	GET /static/style.css      the CSS of every page
 //
 // A page is one file in templates/ that defines "title" and "main";
 // templates/layout.html is the frame around both. Text from a job or the
@@ -45,14 +46,17 @@ var staticFiles embed.FS
 
 // NewHandler returns the handler for every address of the web UI. Each
 // address it does not know is a 404. allowedHosts are the Host headers it
-// answers, e.g. "100.64.0.7:8080"; every other one gets 421.
+// answers, e.g. "100.64.0.7:8080"; every other one gets 421. A form that
+// another site sends is refused with 403: the web UI has no login, so a
+// page open in the owner's browser could otherwise answer for him.
 func NewHandler(db *sql.DB, allowedHosts []string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
+	mux.Handle("POST /jobs/{id}/feedback", feedbackHandler{db: db})
 	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, staticFiles, "static/style.css")
 	})
-	return onlyAllowedHosts(allowedHosts, mux)
+	return onlyAllowedHosts(allowedHosts, http.NewCrossOriginProtection().Handler(mux))
 }
 
 // onlyAllowedHosts passes a request on to next only when its Host header is

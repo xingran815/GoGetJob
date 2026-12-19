@@ -62,8 +62,8 @@ type Sender interface {
 // alert_sends row of the send, without what the stage knows itself. Never
 // the bot token or the chat id.
 //
-// Telegram can refuse the buttons; the Sender then sends the alert once more
-// with the addresses as text. The facts are those of the last request.
+// Telegram can refuse the buttons; the Sender then sends the alert again with
+// fewer of them. The facts are those of the last request.
 type AlertSendFacts struct {
 	MessageText       string // the exact text sent; "" = the send stopped before a text was built
 	IsSilent          bool   // sent without a sound

@@ -207,8 +207,8 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
 - **Slugs from the web UI** (Phase 3): today only `company add` takes a
   slug. When the web UI does, refuse hosts that resolve to loopback,
   private, link-local or CGNAT addresses: a `net.Dialer.Control` check
-  after DNS (it also catches a DNS answer that changes later). Add CSRF
-  protection to that form. The check must cover the list read of
+  after DNS (it also catches a DNS answer that changes later). Requests from
+  other sites are refused for every form already (#73). The check must cover the list read of
   `company add` too (#31, point 7): it shows the count and the first URL
   of whatever the slug's page answers.
 - **Job text is hostile**: the site writes it. Phase 3 shows it with

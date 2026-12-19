@@ -1,7 +1,7 @@
 package web
 
-// The job page, GET /jobs/{id}: one job, its state, its newest score in
-// full and its older scores as a list. An alert links to it
+// The job page, GET /jobs/{id}: one job, its state, like and dislike, its
+// newest score in full and its older scores as a list. An alert links to it
 // (notify.base_url). The rules and their tests are in job_page_test.go.
 
 import (
@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"gogetjob/internal/match"
+	"gogetjob/internal/store"
 )
 
 var jobTemplate = parsePage("job.html")
@@ -22,13 +23,15 @@ var jobTemplate = parsePage("job.html")
 // jobPage is what templates/job.html shows.
 type jobPage struct {
 	Job         jobDetails
-	NewestScore *newestScore // nil = not scored yet
-	OlderScores []scoreRow   // newest first
+	Feedback    *store.Feedback // the answer that counts; nil = none yet
+	NewestScore *newestScore    // nil = not scored yet
+	OlderScores []scoreRow      // newest first
 }
 
 // jobDetails is one job with its company and its applications row. "" =
 // unknown, or NULL in the database.
 type jobDetails struct {
+	ID             int64
 	Company        string
 	Title          string
 	Location       string
@@ -125,11 +128,15 @@ func loadJobPage(ctx context.Context, db *sql.DB, jobID int64) (jobPage, error) 
 	if err != nil {
 		return jobPage{}, err
 	}
+	feedback, err := store.LoadNewestFeedback(ctx, db, jobID)
+	if err != nil {
+		return jobPage{}, err
+	}
 	scores, err := loadScoreRows(ctx, db, jobID)
 	if err != nil {
 		return jobPage{}, err
 	}
-	page := jobPage{Job: job}
+	page := jobPage{Job: job, Feedback: feedback}
 	if len(scores) == 0 {
 		return page, nil
 	}
@@ -149,7 +156,7 @@ func loadJobPage(ctx context.Context, db *sql.DB, jobID int64) (jobPage, error) 
 
 // loadJobDetails reads one job, whatever its state, listed or not.
 func loadJobDetails(ctx context.Context, db *sql.DB, jobID int64) (jobDetails, error) {
-	var job jobDetails
+	job := jobDetails{ID: jobID}
 	// LEFT JOIN: a job delisted before migration 003 has no applications row.
 	err := db.QueryRowContext(ctx, `
 		SELECT c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
