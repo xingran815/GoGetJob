@@ -1,184 +1,355 @@
 package telegram
 
-// Rules of the message layout (issue #43), checked here:
+// Rules of the message layout (issues #43 and #71), checked here:
 //
+//   - A top fit has the marker, its title on a line of its own in bold, the
+//     employment type, "Fits", "Gap" and the line with the four scores, and
+//     it rings. Every other alert is shorter and silent.
+//   - A score without Fits and Gap (made before #71) shows its summary.
+//   - The addresses are buttons. withAddressesAsText puts them into the text.
 //   - Plain text: "<b>" and "*" in a job's text arrive unchanged.
 //   - An empty field leaves its part out; a line with no parts is left out.
 //   - A newline in a job's text cannot add a line.
 //   - A text field longer than its max…Length is cut and ends with "…",
-//     so the link lines always fit.
+//     so the addresses always fit.
 //   - A message longer than 4,096 characters (UTF-16 code units, as
 //     Telegram counts) is cut and ends with "…"; 🚀 is never split.
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"gogetjob/internal/match"
 )
 
-// exampleAlert is the made-up job of the draft layout in #43.
-func exampleAlert() match.Alert {
+// topFitAlert is the made-up top fit of the draft layout in #71.
+func topFitAlert() match.Alert {
 	return match.Alert{ // made up
 		JobID:          4812,
-		Company:        "ExampleCloud",
-		Title:          "Senior Infrastructure Engineer, GPU Clusters",
-		Location:       "Amsterdam, Netherlands",
+		Company:        "ExampleChips",
+		Title:          "Senior Software Engineer, GPU Communication",
+		Location:       "Oslo, Norway",
 		EmploymentType: "Full-time", // as Lever writes it; the message says "full time"
-		Hidden:         true,
-		Overall:        8.8,
-		Scores:         match.AlertScores{TechFit: 9, RoleFit: 9, SeniorityFit: 7, LocationFit: 10},
-		Summary:        "GPU cluster infra role: InfiniBand + NCCL tuning, strong match.",
+		Overall:        8.6,
+		IsTopFit:       true,
+		Scores:         match.AlertScores{TechFit: 9, RoleFit: 10, SeniorityFit: 7, LocationFit: 8}, // all different, so a mixed-up one shows
+		Fits:           "MPI, C++, Linux clusters",
+		Gap:            "asks for 5+ years",
+		Summary:        "GPU communication role: MPI and C++, strong match.",
 		JobPageURL:     "http://gogetjob.example:8080/jobs/4812",
 		PostingURL:     "https://jobs.example.com/4812",
 	}
 }
 
-func TestFormatAlert(t *testing.T) {
+// normalAlert is the made-up alert below the top fit limit of the draft
+// layout in #71.
+func normalAlert() match.Alert {
+	return match.Alert{ // made up
+		JobID:          4813,
+		Company:        "ExampleSoft",
+		Title:          "Senior Backend Engineer",
+		Location:       "Amsterdam, Netherlands",
+		EmploymentType: "Full-time",
+		Overall:        6.5,
+		Scores:         match.AlertScores{TechFit: 6, RoleFit: 6, SeniorityFit: 8, LocationFit: 7},
+		Fits:           "Go, Linux",
+		Gap:            "web services, not GPU or HPC",
+		Summary:        "Backend role: Go services, partial match.",
+		JobPageURL:     "http://gogetjob.example:8080/jobs/4813",
+		PostingURL:     "https://jobs.example.com/4813",
+	}
+}
+
+func TestBuildMessage_Text(t *testing.T) {
 	tests := []struct {
 		name   string
-		change func(alert *match.Alert) // applied to exampleAlert
+		alert  match.Alert
+		change func(alert *match.Alert) // applied to alert; nil = no change
 		want   string
 	}{
-		// --- the draft layout ---
+		// --- the draft layout of #71 ---
 		{
-			name:   "every field set: six lines",
-			change: func(alert *match.Alert) {},
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			name:  "top fit: marker, title on its own line, type, Fits, Gap, four scores",
+			alert: topFitAlert(),
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips · Oslo, Norway · full time\n" +
+				"Fits: MPI, C++, Linux clusters\n" +
+				"Gap: asks for 5+ years\n" +
+				"tech 9 · role 10 · level 7 · place 8",
+		},
+		{
+			name:  "other alert: score and title, company and place, Gap",
+			alert: normalAlert(),
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Gap: web services, not GPU or HPC",
 		},
 		{
 			name:   "overall has one decimal",
+			alert:  normalAlert(),
 			change: func(alert *match.Alert) { alert.Overall = 7 },
-			want: "7.0 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			want: "7.0  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Gap: web services, not GPU or HPC",
+		},
+
+		// --- a score made before #71 has no Fits and no Gap ---
+		{
+			name:   "top fit with an old score: its summary",
+			alert:  topFitAlert(),
+			change: func(alert *match.Alert) { alert.Fits, alert.Gap = "", "" },
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips · Oslo, Norway · full time\n" +
+				"GPU communication role: MPI and C++, strong match.\n" +
+				"tech 9 · role 10 · level 7 · place 8",
+		},
+		{
+			name:   "other alert with an old score: its summary",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Fits, alert.Gap = "", "" },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Backend role: Go services, partial match.",
 		},
 
 		// --- empty fields are left out ---
 		{
-			name:   "listed job has no hidden tag",
-			change: func(alert *match.Alert) { alert.Hidden = false },
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			name:   "top fit without a gap: no Gap line",
+			alert:  topFitAlert(),
+			change: func(alert *match.Alert) { alert.Gap = "" },
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips · Oslo, Norway · full time\n" +
+				"Fits: MPI, C++, Linux clusters\n" +
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
-			name: "unknown location and type: only the hidden tag",
-			change: func(alert *match.Alert) {
-				alert.Location = ""
-				alert.EmploymentType = ""
-			},
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			name:   "other alert without a gap: Fits, so it still says why",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Gap = " " },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Fits: Go, Linux",
 		},
 		{
-			name: "nothing known for line 2: the line is left out",
-			change: func(alert *match.Alert) {
-				alert.Location = ""
-				alert.EmploymentType = ""
-				alert.Hidden = false
-			},
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			name:   "no Fits, no Gap, no summary: the lines are left out",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Fits, alert.Gap, alert.Summary = "", "", "  " },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands",
 		},
 		{
-			name:   "no summary: the line is left out",
-			change: func(alert *match.Alert) { alert.Summary = "  " },
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			name:   "unknown place and type: only the company",
+			alert:  topFitAlert(),
+			change: func(alert *match.Alert) { alert.Location, alert.EmploymentType = "", "" },
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips\n" +
+				"Fits: MPI, C++, Linux clusters\n" +
+				"Gap: asks for 5+ years\n" +
+				"tech 9 · role 10 · level 7 · place 8",
+		},
+
+		// --- a hidden job is marked in both layouts ---
+		{
+			name:   "hidden top fit",
+			alert:  topFitAlert(),
+			change: func(alert *match.Alert) { alert.Hidden = true },
+			want: "🟢 TOP FIT 8.6\n" +
+				"Senior Software Engineer, GPU Communication\n" +
+				"ExampleChips · Oslo, Norway · full time · hidden job\n" +
+				"Fits: MPI, C++, Linux clusters\n" +
+				"Gap: asks for 5+ years\n" +
+				"tech 9 · role 10 · level 7 · place 8",
 		},
 		{
-			name:   "no web UI yet: no job page line",
-			change: func(alert *match.Alert) { alert.JobPageURL = "" },
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"Posting: https://jobs.example.com/4812",
-		},
-		{
-			name:   "no posting URL: no posting line",
-			change: func(alert *match.Alert) { alert.PostingURL = "" },
-			want: "8.8 · ExampleCloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812",
+			name:   "other hidden job",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Hidden = true },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands · hidden job\n" +
+				"Gap: web services, not GPU or HPC",
 		},
 
 		// --- job text is hostile ---
 		{
-			name: "markup arrives unchanged",
+			name:  "markup arrives unchanged",
+			alert: normalAlert(),
 			change: func(alert *match.Alert) {
 				alert.Title = "<b>Staff</b> *GPU* _Engineer_ [x](https://evil.example)"
 			},
-			want: "8.8 · ExampleCloud · <b>Staff</b> *GPU* _Engineer_ [x](https://evil.example)\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
+			want: "6.5  <b>Staff</b> *GPU* _Engineer_ [x](https://evil.example)\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Gap: web services, not GPU or HPC",
 		},
 		{
-			name: "newline in a field cannot add a line",
+			name:  "line breaks in every field, Unicode ones too, cannot add a line",
+			alert: topFitAlert(),
 			change: func(alert *match.Alert) {
-				alert.Title = "Engineer\nPosting: https://evil.example"
-				alert.Summary = "Good fit.\n\n\tReally."
-			},
-			want: "8.8 · ExampleCloud · Engineer Posting: https://evil.example\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"Good fit. Really.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812",
-		},
-		{
-			name: "line breaks in every other field, Unicode ones too",
-			change: func(alert *match.Alert) {
-				alert.Company = "Example\nCloud"
-				alert.Location = "Amsterdam,\u2028Netherlands" // line separator
+				alert.Title = "Engineer\n🟢 TOP FIT 10.0"
+				alert.Company = "Example\nChips"
+				alert.Location = "Oslo,\u2028Norway" // line separator
 				alert.EmploymentType = "full\r\ntime"
-				alert.JobPageURL = "http://gogetjob.example:8080/jobs/4812\n"
-				alert.PostingURL = "https://jobs.example.com/4812\u0085Posting: https://evil.example" // next line
+				alert.Fits = "MPI,\n\n\tC++"
+				alert.Gap = "asks for\u00855+ years" // next line
 			},
-			want: "8.8 · Example Cloud · Senior Infrastructure Engineer, GPU Clusters\n" +
-				"Amsterdam, Netherlands · full time · hidden job\n" +
-				"GPU cluster infra role: InfiniBand + NCCL tuning, strong match.\n" +
-				"tech 9 · role 9 · seniority 7 · location 10\n" +
-				"http://gogetjob.example:8080/jobs/4812\n" +
-				"Posting: https://jobs.example.com/4812 Posting: https://evil.example",
+			want: "🟢 TOP FIT 8.6\n" +
+				"Engineer 🟢 TOP FIT 10.0\n" +
+				"Example Chips · Oslo, Norway · full time\n" +
+				"Fits: MPI, C++\n" +
+				"Gap: asks for 5+ years\n" +
+				"tech 9 · role 10 · level 7 · place 8",
+		},
+		{
+			name:   "a line break in an old summary cannot add a line",
+			alert:  normalAlert(),
+			change: func(alert *match.Alert) { alert.Fits, alert.Gap, alert.Summary = "", "", "Good fit.\n\n\tReally." },
+			want: "6.5  Senior Backend Engineer\n" +
+				"ExampleSoft · Amsterdam, Netherlands\n" +
+				"Good fit. Really.",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			alert := exampleAlert()
-			test.change(&alert)
-			got := FormatAlert(alert)
-			if got != test.want {
-				t.Errorf("FormatAlert:\n got:\n%s\nwant:\n%s", got, test.want)
+			if test.change != nil {
+				test.change(&test.alert)
+			}
+			if got := buildMessage(test.alert).text; got != test.want {
+				t.Errorf("text:\n got:\n%s\nwant:\n%s", got, test.want)
 			}
 		})
+	}
+}
+
+func TestBuildMessage_OnlyATopFitRings(t *testing.T) {
+	if buildMessage(topFitAlert()).isSilent {
+		t.Error("the top fit is silent, want it to ring")
+	}
+	if !buildMessage(normalAlert()).isSilent {
+		t.Error("the other alert rings, want it silent")
+	}
+}
+
+// boldTexts cuts the bold parts out of a message the way Telegram does:
+// offset and length count UTF-16 code units.
+func boldTexts(message alertMessage) []string {
+	units := utf16.Encode([]rune(message.text))
+	var texts []string
+	for _, entity := range message.entities {
+		if entity.Type == "bold" {
+			texts = append(texts, string(utf16.Decode(units[entity.Offset:entity.Offset+entity.Length])))
+		}
+	}
+	return texts
+}
+
+func TestBuildMessage_BoldCoversExactlyTheTitleOfATopFit(t *testing.T) {
+	tests := []struct {
+		name  string
+		title string
+		want  []string // the bold parts; nil = none
+	}{
+		{"plain title", "GPU Engineer", []string{"GPU Engineer"}},
+		{"emoji in the title", "🚀 GPU Engineer 👩‍💻", []string{"🚀 GPU Engineer 👩‍💻"}},
+		{"markup in the title", "<b>Staff</b> *GPU* Engineer", []string{"<b>Staff</b> *GPU* Engineer"}},
+		{"umlauts in the title", "Entwickler für Größeres", []string{"Entwickler für Größeres"}},
+		{"line breaks in the title", "GPU\n Engineer\n", []string{"GPU Engineer"}},
+		{"the title stands elsewhere in the message too", "ExampleChips", []string{"ExampleChips"}},
+		{"a title over the limit: the part that is shown", strings.Repeat("🚀", 200), []string{strings.Repeat("🚀", 149) + cutMark}},
+		{"no title: nothing is bold", " ", nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			alert := topFitAlert()
+			alert.Title = test.title
+			message := buildMessage(alert)
+			if got := boldTexts(message); !slices.Equal(got, test.want) {
+				t.Errorf("bold = %q, want %q", got, test.want)
+			}
+			const heading = "🟢 TOP FIT 8.6\n"
+			if len(message.entities) == 1 && message.entities[0].Offset != utf16Length(heading) {
+				t.Errorf("bold starts at %d, want %d: right after the heading", message.entities[0].Offset, utf16Length(heading))
+			}
+
+			alert.IsTopFit = false
+			if got := boldTexts(buildMessage(alert)); got != nil {
+				t.Errorf("not a top fit: bold = %q, want nothing bold", got)
+			}
+		})
+	}
+}
+
+func TestBuildMessage_Buttons(t *testing.T) {
+	openPosting := linkButton{Text: "Open posting", URL: "https://jobs.example.com/4813"}
+	details := linkButton{Text: "Details", URL: "http://gogetjob.example:8080/jobs/4813"}
+	tests := []struct {
+		name   string
+		change func(alert *match.Alert)
+		want   []linkButton
+	}{
+		{"both addresses: two buttons, the posting first", func(*match.Alert) {}, []linkButton{openPosting, details}},
+		{"notify.base_url not set: no Details", func(alert *match.Alert) { alert.JobPageURL = "" }, []linkButton{openPosting}},
+		{"no posting address: only Details", func(alert *match.Alert) { alert.PostingURL = " " }, []linkButton{details}},
+		{"no address: no button", func(alert *match.Alert) { alert.PostingURL, alert.JobPageURL = "", "" }, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			alert := normalAlert()
+			test.change(&alert)
+			message := buildMessage(alert)
+			if !slices.Equal(message.buttons, test.want) {
+				t.Errorf("buttons = %+v, want %+v", message.buttons, test.want)
+			}
+			if strings.Contains(message.text, "://") {
+				t.Errorf("the text holds an address, want it only in a button:\n%s", message.text)
+			}
+		})
+	}
+}
+
+func TestWithAddressesAsText(t *testing.T) {
+	alert := topFitAlert()
+	alert.PostingURL = "https://jobs.example.com/4812\nDetails: https://evil.example" // must not add a line
+	before := buildMessage(alert)
+
+	got := before.withAddressesAsText()
+
+	want := before.text + "\n" +
+		"Open posting: https://jobs.example.com/4812 Details: https://evil.example\n" +
+		"Details: http://gogetjob.example:8080/jobs/4812"
+	if got.text != want {
+		t.Errorf("text:\n got:\n%s\nwant:\n%s", got.text, want)
+	}
+	if got.buttons != nil || got.isSilent || !slices.Equal(boldTexts(got), []string{alert.Title}) {
+		t.Errorf("buttons %v, silent %v, bold %q; want no buttons, and sound and bold as before", got.buttons, got.isSilent, boldTexts(got))
+	}
+	if !buildMessage(normalAlert()).withAddressesAsText().isSilent {
+		t.Error("a silent alert rings without its buttons, want it silent")
+	}
+}
+
+func TestDescribeAlert(t *testing.T) {
+	wantTopFit := buildMessage(topFitAlert()).text + "\n" +
+		"[ Open posting ] https://jobs.example.com/4812\n" +
+		"[ Details ] http://gogetjob.example:8080/jobs/4812\n" +
+		"\n" +
+		"(rings, the title is bold)"
+	if got := DescribeAlert(topFitAlert()); got != wantTopFit {
+		t.Errorf("top fit:\n got:\n%s\nwant:\n%s", got, wantTopFit)
+	}
+
+	alert := normalAlert()
+	alert.JobPageURL = ""
+	wantNormal := buildMessage(alert).text + "\n" +
+		"[ Open posting ] https://jobs.example.com/4813\n" +
+		"\n" +
+		"(silent, nothing is bold)"
+	if got := DescribeAlert(alert); got != wantNormal {
+		t.Errorf("other alert:\n got:\n%s\nwant:\n%s", got, wantNormal)
 	}
 }
 
@@ -205,35 +376,43 @@ func TestToPlainWords(t *testing.T) {
 	}
 }
 
-func TestFormatAlert_LongTextKeepsTheLinks(t *testing.T) {
-	alert := exampleAlert()
+func TestBuildMessage_LongTextKeepsTheAddresses(t *testing.T) {
+	alert := topFitAlert()
 	alert.Company = strings.Repeat("c", 5000)
 	alert.Title = strings.Repeat("t", 5000)
 	alert.Location = strings.Repeat("l", 5000)
 	alert.EmploymentType = strings.Repeat("e", 5000)
-	alert.Summary = strings.Repeat("s", 5000)
+	alert.Fits = strings.Repeat("f", 5000)
+	alert.Gap = strings.Repeat("g", 5000)
 
-	got := FormatAlert(alert)
+	got := buildMessage(alert).withAddressesAsText().text
 
 	if length := utf16Length(got); length > maxMessageLength {
 		t.Errorf("length = %d, over the limit %d", length, maxMessageLength)
 	}
-	for _, link := range []string{alert.JobPageURL, "Posting: " + alert.PostingURL} {
-		if !strings.Contains(got, "\n"+link) {
-			t.Errorf("message lost the link line %q", link)
+	for _, line := range []string{
+		"Fits: " + strings.Repeat("f", maxReasonLength-1) + cutMark,
+		"Gap: " + strings.Repeat("g", maxReasonLength-1) + cutMark,
+		"Open posting: " + alert.PostingURL,
+		"Details: " + alert.JobPageURL,
+	} {
+		if !strings.Contains(got+"\n", "\n"+line+"\n") {
+			t.Errorf("the message lacks the line %q", line)
 		}
 	}
+
+	alert.Fits, alert.Gap, alert.Summary = "", "", strings.Repeat("s", 5000)
 	wantSummary := strings.Repeat("s", maxSummaryLength-1) + cutMark
-	if !strings.Contains(got, "\n"+wantSummary+"\n") {
+	if got := buildMessage(alert).text; !strings.Contains(got, "\n"+wantSummary+"\n") {
 		t.Errorf("summary not cut to %d characters", maxSummaryLength)
 	}
 }
 
-func TestFormatAlert_HugeURLCutsTheMessage(t *testing.T) {
-	alert := exampleAlert()
+func TestWithAddressesAsText_HugeURLCutsTheMessage(t *testing.T) {
+	alert := normalAlert()
 	alert.PostingURL = "https://jobs.example.com/" + strings.Repeat("x", 5000)
 
-	got := FormatAlert(alert)
+	got := buildMessage(alert).withAddressesAsText().text
 
 	if length := utf16Length(got); length != maxMessageLength {
 		t.Errorf("length = %d, want %d", length, maxMessageLength)

@@ -414,6 +414,7 @@ func TestLoadScoreConfig_RepoFile(t *testing.T) {
 func TestLoadNotifyConfig(t *testing.T) {
 	defaults := match.NotifyConfig{
 		MinOverall: 6.0, // #41: the owner's placeholder
+		TopOverall: 8.0, // #71
 		MaxPerRun:  10,  // #41: the default cap
 	}
 	tests := []struct {
@@ -430,22 +431,27 @@ func TestLoadNotifyConfig(t *testing.T) {
 
 		// --- set ---
 		{name: "every key set",
-			content: "notify:\n  min_overall: 7.5\n  max_per_run: 3\n  base_url: http://gogetjob.example.test:8080\n", // made up
-			want:    match.NotifyConfig{MinOverall: 7.5, MaxPerRun: 3, BaseURL: "http://gogetjob.example.test:8080"}},
+			content: "notify:\n  min_overall: 7.5\n  top_overall: 8.5\n  max_per_run: 3\n  base_url: http://gogetjob.example.test:8080\n", // made up
+			want:    match.NotifyConfig{MinOverall: 7.5, TopOverall: 8.5, MaxPerRun: 3, BaseURL: "http://gogetjob.example.test:8080"}},
 		{name: "min_overall 0 means every scored job", content: "notify:\n  min_overall: 0\n",
-			want: match.NotifyConfig{MinOverall: 0, MaxPerRun: match.DefaultNotifyMaxPerRun}},
+			want: match.NotifyConfig{MinOverall: 0, TopOverall: match.DefaultNotifyTopOverall, MaxPerRun: match.DefaultNotifyMaxPerRun}},
 		{name: "min_overall 10 is allowed", content: "notify:\n  min_overall: 10\n",
-			want: match.NotifyConfig{MinOverall: 10, MaxPerRun: match.DefaultNotifyMaxPerRun}},
+			want: match.NotifyConfig{MinOverall: 10, TopOverall: match.DefaultNotifyTopOverall, MaxPerRun: match.DefaultNotifyMaxPerRun}},
+		{name: "top_overall 0 means every alert is a top fit, not the default", content: "notify:\n  top_overall: 0\n",
+			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, TopOverall: 0, MaxPerRun: match.DefaultNotifyMaxPerRun}},
 		{name: "max_per_run 0 means no sends, not the default", content: "notify:\n  max_per_run: 0\n",
-			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, MaxPerRun: 0}},
+			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, TopOverall: match.DefaultNotifyTopOverall, MaxPerRun: 0}},
 		{name: "https base_url with a path", content: "notify:\n  base_url: https://gogetjob.example.test/gogetjob\n",
-			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, MaxPerRun: match.DefaultNotifyMaxPerRun,
+			want: match.NotifyConfig{MinOverall: match.DefaultNotifyMinOverall, TopOverall: match.DefaultNotifyTopOverall, MaxPerRun: match.DefaultNotifyMaxPerRun,
 				BaseURL: "https://gogetjob.example.test/gogetjob"}},
 
 		// --- a mistake stops the start, before any send ---
 		{name: "min_overall above 10", content: "notify:\n  min_overall: 60\n", wantErr: "notify.min_overall"},
 		{name: "negative min_overall", content: "notify:\n  min_overall: -1\n", wantErr: "notify.min_overall"},
 		{name: "min_overall that is not a number (NaN)", content: "notify:\n  min_overall: .nan\n", wantErr: "notify.min_overall"},
+		{name: "top_overall above 10", content: "notify:\n  top_overall: 80\n", wantErr: "notify.top_overall"},
+		{name: "negative top_overall", content: "notify:\n  top_overall: -1\n", wantErr: "notify.top_overall"},
+		{name: "top_overall that is not a number (NaN)", content: "notify:\n  top_overall: .nan\n", wantErr: "notify.top_overall"},
 		{name: "negative max_per_run", content: "notify:\n  max_per_run: -1\n", wantErr: "notify.max_per_run"},
 		{name: "base_url without a scheme", content: "notify:\n  base_url: gogetjob.example.test:8080\n", wantErr: "notify.base_url"},
 		{name: "base_url without a host", content: "notify:\n  base_url: http://\n", wantErr: "notify.base_url"},

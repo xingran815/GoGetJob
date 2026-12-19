@@ -117,13 +117,21 @@ notify:
   # scored before, once each. Default: 6.0.
   # min_overall: 6.0
 
-  # Most alerts in one poll run, highest overall first; the others wait
-  # for the next run. Failed sends count too (a job gets at most 3).
-  # 0 = no alerts.
+  # Lowest overall (0 to 10) of a top fit. Its alert has a green marker, a
+  # bold title and the four scores, and it rings; the others are shorter and
+  # silent. The exact score counts, not the one shown: 7.95 is shown as 8.0,
+  # but does not reach 8.0. Default: 8.0.
+  # top_overall: 8.0
+
+  # Most alerts in one poll run: the jobs with the highest overall, the
+  # best one sent last. The others wait for the next run. Failed sends count
+  # too (a job gets at most 3). 0 = no alerts.
   # max_per_run: 10
 
-  # The web UI as your phone reaches it (Tailscale): each alert links to
-  # <base_url>/jobs/<id>. Not set: alerts carry no link.
+  # The web UI as your phone reaches it (Tailscale): each alert gets a
+  # button "Details" that opens <base_url>/jobs/<id>. Not set: no button.
+  # The host name needs a dot (the full Tailscale name): Telegram refuses a
+  # button without one, and then the alert shows its addresses as text.
   # base_url: http://gogetjob.example.test:8080
 
 serve:

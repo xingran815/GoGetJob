@@ -14,23 +14,23 @@ import (
 
 // RunNotifyDebug builds the alert for job jobID from its newest scores
 // row, whatever the job's state, and prints to out the scores row's id and
-// the message text formatAlert writes for it (telegram.FormatAlert in
-// gogetjob). It sends nothing and writes nothing. baseURL is notify.base_url.
+// what describeAlert writes about it (telegram.DescribeAlert in gogetjob).
+// It sends nothing and writes nothing. Of cfg it uses TopOverall and BaseURL.
 //
 // An unknown job id is an error, and so is a job without a scores row.
-func RunNotifyDebug(ctx context.Context, db *sql.DB, jobID int64, baseURL string, formatAlert func(Alert) string, out io.Writer) error {
+func RunNotifyDebug(ctx context.Context, db *sql.DB, jobID int64, cfg NotifyConfig, describeAlert func(Alert) string, out io.Writer) error {
 	scoresID, err := findNewestScoresID(ctx, db, jobID)
 	if err != nil {
 		return err
 	}
-	alert, err := loadAlert(ctx, db, jobID, scoresID, baseURL)
+	alert, err := loadAlert(ctx, db, jobID, scoresID, cfg)
 	if err != nil {
 		return err
 	}
 
 	printField(out, "job", fmt.Sprint(jobID))
 	printField(out, "scores row", fmt.Sprint(scoresID))
-	printPart(out, "message", formatAlert(alert))
+	printPart(out, "message", describeAlert(alert))
 	fmt.Fprintln(out, "\nnothing sent, nothing saved")
 	return nil
 }
@@ -58,7 +58,7 @@ func findNewestScoresID(ctx context.Context, db *sql.DB, jobID int64) (scoresID 
 
 // loadAlert reads the alert of job jobID built from scores row scoresID,
 // the same columns the notify stage reads (alertColumns).
-func loadAlert(ctx context.Context, db *sql.DB, jobID, scoresID int64, baseURL string) (Alert, error) {
+func loadAlert(ctx context.Context, db *sql.DB, jobID, scoresID int64, cfg NotifyConfig) (Alert, error) {
 	var alert Alert
 	var categoriesJSON string
 	err := db.QueryRowContext(ctx, `
@@ -70,7 +70,7 @@ func loadAlert(ctx context.Context, db *sql.DB, jobID, scoresID int64, baseURL s
 	if err != nil {
 		return Alert{}, fmt.Errorf("notify: load alert of job %d: %w", jobID, err)
 	}
-	if err := completeAlert(&alert, categoriesJSON, baseURL); err != nil {
+	if err := completeAlert(&alert, categoriesJSON, cfg); err != nil {
 		return Alert{}, fmt.Errorf("notify: load alert: %w", err)
 	}
 	return alert, nil

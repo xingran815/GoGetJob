@@ -200,7 +200,8 @@ the token.
    ```
 
    Edit it on the VM, or in the Mac's `.env` and `scp` it as above.
-5. **Check.** From the Mac, one made-up alert to the real chat:
+5. **Check.** From the Mac, two made-up alerts to the real chat: a silent
+   one, then a top fit that rings:
 
    ```bash
    ( set -a; . ./.env; set +a; TELEGRAM_LIVE=1 go test ./internal/telegram -run TestSend_Live -count=1 -v )
@@ -225,13 +226,23 @@ the token.
   - network or Telegram down (timeout, 5xx): nothing to do
 - Telegram rejects one alert's text (400 "message is too long" or an empty
   text): only that job fails; the next polls try it again, 3 tries in all.
+- Telegram refuses a button (any other 400, e.g. because the host name in
+  `notify.base_url` has no dot): the alert goes out once more, with the
+  addresses as text. The log line `match: notify buttons refused` and
+  `alert_sends.buttons_refused` say why (#71).
+- Only a top fit rings (`notify.top_overall`, default 8.0). The best job of a
+  run is sent last, so it is the last message in the chat (#71).
+- Set `notify.top_overall` in `config.yaml` only after the new binary is
+  there: an older one stops every poll on a key it does not know. Before a
+  rollback, delete the key.
 
 ## Alert record and debug run (#59)
 
 Every alert send is recorded in the database, always: table `alert_sends`,
 one row per send, failed ones too (the exact text, the `scores` row it was
 built from, Telegram's status and message id, the error, `is_systemic`,
-the duration). Never the token or the chat ID. `migrate` creates it (010);
+the duration, whether it was silent, its buttons). Never the token or the
+chat ID. `migrate` creates it (010, 012);
 `poll.sh` runs it before every poll. Rows are never deleted: only good jobs
 get an alert, so the table stays small.
 
@@ -243,9 +254,9 @@ get an alert, so the table stays small.
   ```
 
 - See the alert one job would get, whatever its state, from its newest
-  `scores` row: it prints the message text and the `scores` row id. It
-  sends nothing and writes nothing, so it needs no `.env`. A job without
-  a `scores` row is an error.
+  `scores` row: it prints the message text, the buttons, whether it rings,
+  and the `scores` row id. It sends nothing and writes nothing, so it needs
+  no `.env`. A job without a `scores` row is an error.
 
   ```bash
   ssh <vm> 'cd gogetjob && bin/gogetjob notify -job 123'
@@ -274,7 +285,7 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
 
    ```yaml
    notify:
-     base_url: http://gogetjob.example.test:8080   # the VM's Tailscale name, as the phone reaches it
+     base_url: http://gogetjob.example.test:8080   # the VM's full Tailscale name (with dots), as the phone reaches it
    serve:
      addr: 100.64.0.7:8080                         # the VM's Tailscale address
    ```

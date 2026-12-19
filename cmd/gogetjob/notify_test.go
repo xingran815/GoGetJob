@@ -5,9 +5,10 @@ package main
 // Rules these tests check:
 //
 //   - -job N is required, N a job id above 0; no other argument.
-//   - It prints the message text Telegram would get (telegram.FormatAlert)
-//     and the scores row id, and changes no table. It sends no request,
-//     even with the Telegram variables set (smoke_notify_test.go).
+//   - It prints the message Telegram would get (telegram.DescribeAlert),
+//     built with notify.top_overall and notify.base_url, and the scores row
+//     id, and changes no table. It sends no request, even with the Telegram
+//     variables set (smoke_notify_test.go).
 //   - A job without a scores row is an error.
 //
 // What the debug run prints in detail: internal/match/alert_sends_test.go.
@@ -18,6 +19,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -64,13 +67,36 @@ func TestRunNotifyDebug_PrintsTheTextAndChangesNoTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runNotifyDebug: %v", err)
 	}
-	for _, want := range []string{"8.5 · ", "HPC Engineer", "Made-up summary.", fmt.Sprintf("scores row:     %d", scoresID)} {
+	for _, want := range []string{"🟢 TOP FIT 8.5\n", "HPC Engineer", "Made-up summary.", "[ Open posting ] ", "(rings, ", fmt.Sprintf("scores row:     %d", scoresID)} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, &out)
 		}
 	}
 	if after := countAllRows(t, db); after != before {
 		t.Errorf("row counts changed: before %s, after %s", before, after)
+	}
+}
+
+// 8.5 is a top fit with the default limit, but not with this config.
+func TestRunNotifyDebug_UsesTheConfig(t *testing.T) {
+	db := newTestDB(t)
+	jobID := addJobToDebug(t, db)
+	addScoresRowToDebug(t, db, jobID)
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	config := "notify:\n  top_overall: 9\n  base_url: http://gogetjob.example.test:8080\n" // made up
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+
+	if err := runNotifyDebug(context.Background(), db, configPath, jobID, &out); err != nil {
+		t.Fatalf("runNotifyDebug: %v", err)
+	}
+
+	for _, want := range []string{"8.5  HPC Engineer\n", "(silent, ", fmt.Sprintf("[ Details ] http://gogetjob.example.test:8080/jobs/%d\n", jobID)} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the output lacks %q:\n%s", want, &out)
+		}
 	}
 }
 

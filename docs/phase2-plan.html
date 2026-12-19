@@ -732,7 +732,7 @@ CREATE INDEX idx_applications_state ON applications(state);
 <pre><code>{
   "type": "object",
   "additionalProperties": false,
-  "required": ["categories", "red_flags", "location_verdict", "employment_type", "salary", "summary"],
+  "required": ["categories", "red_flags", "location_verdict", "employment_type", "salary", "summary", "fits", "gap"],
   "properties": {
     "categories": {
       "type": "object",
@@ -763,7 +763,9 @@ CREATE INDEX idx_applications_state ON applications(state);
         "source": { "type": "string", "enum": ["job_text", "none"] }
       }
     },
-    "summary": { "type": "string", "description": "1-2 lines for the alert" }
+    "summary": { "type": "string", "description": "1-2 lines about the job" },
+    "fits":    { "type": "string" },   // a few words for the alert (#71)
+    "gap":     { "type": "string" }
   },
   "$defs": {
     "category": {
@@ -779,7 +781,7 @@ CREATE INDEX idx_applications_state ON applications(state);
   }
 }</code></pre>
 <p class="small">The <code>//</code> comments are for this page only; the real schema file has none. Default weights (config): tech 0.40, role 0.25, seniority 0.20, location 0.15.</p>
-<p class="small">Where it is stored: <code>scores.categories</code> = the categories object; <code>reasoning</code> = summary; <code>salary_estimate</code> = salary.text; <code>result_json</code> = the whole reply; plus model, prompt_version, token counts.</p>
+<p class="small">Where it is stored: <code>scores.categories</code> = the categories object; <code>reasoning</code> = summary; <code>fits</code>, <code>gap</code>; <code>salary_estimate</code> = salary.text; <code>result_json</code> = the whole reply; plus model, prompt_version, token counts.</p>
 
 <!-- ============================================================ -->
 <h2 id="example">9. Example: one job, end to end</h2>
@@ -826,7 +828,9 @@ match: prefilter checked=4 dropped=2 kept=2</code></pre>
   "location_verdict": "eligible",
   "employment_type": "full_time",
   "salary": { "text": null, "source": "none" },
-  "summary": "GPU cluster infra role in Amsterdam: InfiniBand + NCCL tuning, strong match."
+  "summary": "GPU cluster infra role in Amsterdam: InfiniBand + NCCL tuning, strong match.",
+  "fits": "GPU clusters, InfiniBand, NCCL",
+  "gap": "asks for 5+ years"
 }</code></pre>
   </div>
   <div class="arrow">↓</div>

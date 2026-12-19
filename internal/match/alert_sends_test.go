@@ -9,6 +9,8 @@ package match
 //     from (the job's newest), Telegram's HTTP status (NULL when no answer
 //     came), Telegram's message id (NULL when the send failed), the error,
 //     is_systemic, the duration, sent_at = the run's clock.
+//   - The row also says whether the alert was silent, which buttons it had
+//     (NULL = none) and why Telegram refused them (NULL = it did not) (#71).
 //   - is_systemic = 1 when no attempt was counted: a systemic error, or the
 //     run was cancelled during the send. The job's attempts stay as they
 //     were (the rules of notify_test.go).
@@ -52,13 +54,17 @@ type storedSend struct {
 	Error             sql.NullString
 	IsSystemic        bool
 	DurationMS        int64
+	IsSilent          bool
+	Buttons           sql.NullString
+	ButtonsRefused    sql.NullString
 }
 
 // getAlertSends returns the alert_sends rows of one job, oldest first.
 func getAlertSends(t *testing.T, db *sql.DB, jobID int64) []storedSend {
 	t.Helper()
 	rows, err := db.Query(`
-		SELECT job_id, sent_at, scores_id, message_text, http_status, telegram_message_id, error, is_systemic, duration_ms
+		SELECT job_id, sent_at, scores_id, message_text, http_status, telegram_message_id, error, is_systemic, duration_ms,
+		       is_silent, buttons, buttons_refused
 		FROM alert_sends
 		WHERE job_id = ?
 		ORDER BY id`, jobID)
@@ -70,7 +76,7 @@ func getAlertSends(t *testing.T, db *sql.DB, jobID int64) []storedSend {
 	for rows.Next() {
 		var s storedSend
 		if err := rows.Scan(&s.JobID, &s.SentAt, &s.ScoresID, &s.MessageText, &s.HTTPStatus, &s.TelegramMessageID,
-			&s.Error, &s.IsSystemic, &s.DurationMS); err != nil {
+			&s.Error, &s.IsSystemic, &s.DurationMS, &s.IsSilent, &s.Buttons, &s.ButtonsRefused); err != nil {
 			t.Fatal(err)
 		}
 		sends = append(sends, s)
@@ -105,6 +111,9 @@ func getNewestScoresID(t *testing.T, db *sql.DB, jobID int64) int64 {
 // nullInt is a non-NULL sql.NullInt64.
 func nullInt(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: true} }
 
+// nullText is a non-NULL sql.NullString.
+func nullText(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+
 // runAt is the run's clock as the stage writes it.
 func runAt(now time.Time) string { return now.UTC().Format(time.RFC3339) }
 
@@ -134,12 +143,53 @@ func TestAlertSends_SendThatWorksIsRecorded(t *testing.T) {
 		HTTPStatus:        nullInt(200),
 		TelegramMessageID: nullInt(fakeMessageID(job)),
 		DurationMS:        got.DurationMS, // checked below
+		IsSilent:          true,           // 7.8 is not a top fit
+		Buttons:           nullText(fakeButtonsJSON),
 	}
 	if got != want {
 		t.Errorf("alert_sends row:\n got  %+v\n want %+v", got, want)
 	}
 	if got.DurationMS < sendTime.Milliseconds() {
 		t.Errorf("duration_ms = %d, want at least %d: the send took that long", got.DurationMS, sendTime.Milliseconds())
+	}
+}
+
+// factsSender gives every send the same facts; no send fails.
+type factsSender struct{ facts AlertSendFacts }
+
+func (s factsSender) Send(context.Context, Alert) (AlertSendFacts, error) { return s.facts, nil }
+
+func TestAlertSends_SoundAndButtonsAreRecorded(t *testing.T) {
+	const refusal = "Bad Request: BUTTON_URL_INVALID"
+	tests := []struct {
+		name  string
+		facts AlertSendFacts
+		want  storedSend // only the three columns of #71
+	}{
+		{"it rang, with buttons", AlertSendFacts{ButtonsJSON: fakeButtonsJSON}, storedSend{Buttons: nullText(fakeButtonsJSON)}},
+		{"silent, no buttons", AlertSendFacts{IsSilent: true}, storedSend{IsSilent: true}},
+		{"the buttons were refused", AlertSendFacts{ButtonsRefused: refusal}, storedSend{ButtonsRefused: nullText(refusal)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			job := addScoredJob(t, db, addScoreCompany(t, db), 1, notifyJob{overall: 8})
+			logOutput := captureLog(t)
+
+			err := RunNotify(context.Background(), db, NotifyConfig{Sender: factsSender{tt.facts}, MaxPerRun: 1}, notifyNow)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := getOnlyAlertSend(t, db, job)
+			if got.IsSilent != tt.want.IsSilent || got.Buttons != tt.want.Buttons || got.ButtonsRefused != tt.want.ButtonsRefused {
+				t.Errorf("is_silent %v, buttons %v, buttons_refused %v; want %v, %v, %v",
+					got.IsSilent, got.Buttons, got.ButtonsRefused, tt.want.IsSilent, tt.want.Buttons, tt.want.ButtonsRefused)
+			}
+			if isLogged := strings.Contains(logOutput.String(), "buttons refused job=1"); isLogged != tt.want.ButtonsRefused.Valid {
+				t.Errorf("refused buttons in the log = %v, want %v\nlog:\n%s", isLogged, tt.want.ButtonsRefused.Valid, logOutput)
+			}
+		})
 	}
 }
 
@@ -203,8 +253,8 @@ func TestAlertSends_EverySendKeepsItsOwnRow(t *testing.T) {
 func TestAlertSends_SystemicErrorIsRecordedAndCountsNoAttempt(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	first := addScoredJob(t, db, company, 1, notifyJob{overall: 9, attempts: 1})
-	second := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
+	first := addScoredJob(t, db, company, 1, notifyJob{overall: 8, attempts: 1})
+	second := addScoredJob(t, db, company, 2, notifyJob{overall: 9})
 	sender := newFakeSender()
 	sender.failSystemic(first)
 	captureLog(t)
@@ -251,8 +301,8 @@ func TestAlertSends_RunCancelledBeforeASendMakesNoRow(t *testing.T) {
 func TestAlertSends_SendCutOffByTheCancelIsRecorded(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	first := addScoredJob(t, db, company, 1, notifyJob{overall: 9})
-	second := addScoredJob(t, db, company, 2, notifyJob{overall: 8})
+	first := addScoredJob(t, db, company, 1, notifyJob{overall: 8})
+	second := addScoredJob(t, db, company, 2, notifyJob{overall: 9})
 	sender := newFakeSender()
 	ctx, cancel := context.WithCancel(context.Background())
 	sender.duringSend = func(context.Context, testAlert) { cancel() }
@@ -395,11 +445,14 @@ func TestAlertSends_FailedJobSaveStillRecordsTheSend(t *testing.T) {
 // 6. The debug run
 // ---------------------------------------------------------------------------
 
-// debugFormat stands in for telegram.FormatAlert: it shows the fields the
+// debugFormat stands in for telegram.DescribeAlert: it shows the fields the
 // tests check.
 func debugFormat(alert Alert) string {
-	return fmt.Sprintf("debug text: job %d, %.1f, %s, %s", alert.JobID, alert.Overall, alert.Summary, alert.JobPageURL)
+	return fmt.Sprintf("debug text: job %d, %.1f, top fit %v, %s, %s", alert.JobID, alert.Overall, alert.IsTopFit, alert.Summary, alert.JobPageURL)
 }
+
+// debugNotifyConfig is the part of the config the debug run uses.
+var debugNotifyConfig = NotifyConfig{TopOverall: 7.5, BaseURL: testBaseURL}
 
 // tableCounts returns the row count of every table, to show that a run
 // wrote nothing.
@@ -437,12 +490,12 @@ func TestRunNotifyDebug_PrintsTheAlertOfTheNewestScoresRowAndWritesNothing(t *te
 	countsBefore := tableCounts(t, db)
 	var out bytes.Buffer
 
-	err := RunNotifyDebug(context.Background(), db, job, testBaseURL, debugFormat, &out)
+	err := RunNotifyDebug(context.Background(), db, job, debugNotifyConfig, debugFormat, &out)
 
 	if err != nil {
 		t.Fatalf("RunNotifyDebug: %v", err)
 	}
-	wantText := fmt.Sprintf("debug text: job %d, 7.8, Newer summary., %s/jobs/%d", job, testBaseURL, job)
+	wantText := fmt.Sprintf("debug text: job %d, 7.8, top fit true, Newer summary., %s/jobs/%d", job, testBaseURL, job)
 	for _, want := range []string{wantText, fmt.Sprintf("scores row:     %d", newest)} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the output lacks %q:\n%s", want, &out)
@@ -459,7 +512,7 @@ func TestRunNotifyDebug_PrintsTheAlertOfTheNewestScoresRowAndWritesNothing(t *te
 func TestRunNotifyDebug_UnknownJobIsAnError(t *testing.T) {
 	db := newTestDB(t)
 
-	err := RunNotifyDebug(context.Background(), db, 42, testBaseURL, debugFormat, &bytes.Buffer{})
+	err := RunNotifyDebug(context.Background(), db, 42, debugNotifyConfig, debugFormat, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "job 42 not found") {
 		t.Errorf("err = %v, want \"job 42 not found\"", err)
@@ -472,7 +525,7 @@ func TestRunNotifyDebug_JobWithoutScoresRowIsAnError(t *testing.T) {
 	job := addScoreJob(t, db, company, 1, scoreJob{state: "detailed"})
 	var out bytes.Buffer
 
-	err := RunNotifyDebug(context.Background(), db, job, testBaseURL, debugFormat, &out)
+	err := RunNotifyDebug(context.Background(), db, job, debugNotifyConfig, debugFormat, &out)
 
 	if err == nil || !strings.Contains(err.Error(), "no scores row") {
 		t.Errorf("err = %v, want one that says the job has no scores row", err)
