@@ -45,7 +45,7 @@ type jobDetails struct {
 	ChangedAt      string // the last change of title, location or text (content_changed_at)
 	Text           string // jobs.description, plain text
 	State          string // "" = the job has no applications row
-	StateReason    string // why it was filtered out, e.g. "location: US only"
+	StateReason    string // why it was filtered out, e.g. "location: US only", or why it had no alert of its own: "same job as 4812"
 	StateError     string // the last failed try
 	Attempts       int    // failed tries since the last success
 	Progress       store.Progress
