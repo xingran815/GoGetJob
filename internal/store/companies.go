@@ -71,7 +71,7 @@ func (c Company) FailingDays(now time.Time) (int, error) {
 	if unreadFor <= failingAfter {
 		return 0, nil
 	}
-	return int(unreadFor.Hours() / 24), nil
+	return int(unreadFor / (24 * time.Hour)), nil
 }
 
 // AddCompany inserts an active company and returns its id. An ats not in
