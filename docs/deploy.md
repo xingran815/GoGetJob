@@ -184,12 +184,16 @@ the token.
    of the shell history and is gone from the terminal afterwards.
 
    ```bash
-   ( set -a; . ./.env; set +a; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" -d 'allowed_updates=["message"]' )
+   ( set -a; . ./.env; set +a; curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getUpdates" -d 'allowed_updates=["message","callback_query"]' )
    ```
 
-   If `gogetjob serve` already runs with this bot (#73), stop it first and
-   start it again afterwards: only one program at a time may ask for updates,
-   and `serve` asks only for taps.
+   Keep `callback_query` (the taps on the buttons, #73) in that list: Telegram
+   remembers the list and throws everything else away.
+
+   If `gogetjob serve` already runs with this bot, stop it first and start it
+   again afterwards: only one program at a time may ask for updates. `serve`
+   asks only for taps, so the first answer can be empty: send the bot a new
+   message and run the command again.
 
    The answer has `"chat":{"id":123456789,...}`: that number is the chat
    ID. An empty `"result":[]` means step 2 is missing, or was more than
