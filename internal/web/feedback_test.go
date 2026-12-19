@@ -22,10 +22,10 @@ import (
 	"gogetjob/internal/store"
 )
 
-// postFeedback sends the form to path, as a browser on our page does: it
+// postForm sends the form to path, as a browser on our page does: it
 // names the page's own address as the origin. header replaces or adds
 // headers; "" removes one.
-func postFeedback(db *sql.DB, path string, form url.Values, header map[string]string) *httptest.ResponseRecorder {
+func postForm(db *sql.DB, path string, form url.Values, header map[string]string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "http://"+request.Host)
@@ -60,14 +60,14 @@ func TestFeedback_PressIsSavedAndShown(t *testing.T) {
 	wantTexts(t, page, "no answer yet", `<form class="feedback" method="post" action="`+path+`/feedback">`,
 		`<textarea id="reason" name="reason"`, `<button name="verdict" value="like">👍 Like</button>`, `<button name="verdict" value="dislike">👎 Not for me</button>`)
 
-	answer := postFeedback(db, path+"/feedback", url.Values{"verdict": {"like"}, "reason": {""}}, nil)
+	answer := postForm(db, path+"/feedback", url.Values{"verdict": {"like"}, "reason": {""}}, nil)
 	if answer.Code != http.StatusSeeOther || answer.Header().Get("Location") != path {
 		t.Fatalf("status %d, Location %q; want 303 back to %s", answer.Code, answer.Header().Get("Location"), path)
 	}
 	wantTexts(t, getJobPage(t, db, jobID), "👍 Liked (20")
 
 	// He changes his mind. The newest answer counts.
-	postFeedback(db, path+"/feedback", url.Values{"verdict": {"dislike"}, "reason": {"  <b>too much</b>\r\ntravel "}}, nil)
+	postForm(db, path+"/feedback", url.Values{"verdict": {"dislike"}, "reason": {"  <b>too much</b>\r\ntravel "}}, nil)
 	page = getJobPage(t, db, jobID)
 	wantTexts(t, page, "👎 Not for me: <b>too much</b> travel (20")
 	wantNoTexts(t, page, "👍 Liked")
@@ -115,7 +115,7 @@ func TestFeedback_RequestFromAnotherSiteIsRefused(t *testing.T) {
 			db, _ := newTestDB(t)
 			jobID := addJob(t, db, goodJob())
 
-			answer := postFeedback(db, fmt.Sprintf("/jobs/%d/feedback", jobID), url.Values{"verdict": {"like"}}, test.header)
+			answer := postForm(db, fmt.Sprintf("/jobs/%d/feedback", jobID), url.Values{"verdict": {"like"}}, test.header)
 
 			if answer.Code != test.wantStatus {
 				t.Errorf("status = %d, want %d", answer.Code, test.wantStatus)
@@ -143,12 +143,12 @@ func TestFeedback_FormThatIsNotOursSavesNothing(t *testing.T) {
 		{"no verdict", path, url.Values{"reason": {"x"}}, http.StatusBadRequest},
 		{"unknown verdict", path, url.Values{"verdict": {"love"}}, http.StatusBadRequest},
 		{"verdict only in the address", path + "?verdict=like", nil, http.StatusBadRequest},
-		{"reason too long", path, url.Values{"verdict": {"like"}, "reason": {strings.Repeat("ä", maxReasonLength+1)}}, http.StatusBadRequest},
-		{"form too large", path, url.Values{"verdict": {"like"}, "reason": {strings.Repeat(" ", maxFeedbackFormBytes)}}, http.StatusBadRequest},
+		{"reason too long", path, url.Values{"verdict": {"like"}, "reason": {strings.Repeat("ä", maxOwnWordsLength+1)}}, http.StatusBadRequest},
+		{"form too large", path, url.Values{"verdict": {"like"}, "reason": {strings.Repeat(" ", maxFormBytes)}}, http.StatusBadRequest},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if answer := postFeedback(db, test.path, test.form, nil); answer.Code != test.wantStatus {
+			if answer := postForm(db, test.path, test.form, nil); answer.Code != test.wantStatus {
 				t.Errorf("status = %d, want %d", answer.Code, test.wantStatus)
 			}
 		})
@@ -157,8 +157,8 @@ func TestFeedback_FormThatIsNotOursSavesNothing(t *testing.T) {
 		t.Errorf("%d feedback rows, want none", count)
 	}
 
-	longest := url.Values{"verdict": {"like"}, "reason": {strings.Repeat("ä", maxReasonLength)}}
-	if answer := postFeedback(db, path, longest, nil); answer.Code != http.StatusSeeOther {
+	longest := url.Values{"verdict": {"like"}, "reason": {strings.Repeat("ä", maxOwnWordsLength)}}
+	if answer := postForm(db, path, longest, nil); answer.Code != http.StatusSeeOther {
 		t.Errorf("the longest reason: status = %d, want 303", answer.Code)
 	}
 }
@@ -166,7 +166,7 @@ func TestFeedback_FormThatIsNotOursSavesNothing(t *testing.T) {
 func TestFeedback_DatabaseErrorIs500(t *testing.T) {
 	db, _ := newTestDB(t)
 	db.Close()
-	if answer := postFeedback(db, "/jobs/1/feedback", url.Values{"verdict": {"like"}}, nil); answer.Code != http.StatusInternalServerError {
+	if answer := postForm(db, "/jobs/1/feedback", url.Values{"verdict": {"like"}}, nil); answer.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", answer.Code)
 	}
 }

@@ -221,6 +221,7 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 // 'scored' whose newest scores row has overall >= cfg.MinOverall to
 // cfg.Sender: the cfg.MaxPerRun jobs with the highest overall, the best one
 // last. When a run stops in the middle, the best one waits for the next run.
+// A job with progress (#72) gets no alert and waits in 'scored'.
 // A job with maxNotifyAttempts failed sends gets none: it is stuck. See
 // sendAlerts for what each send does.
 //
@@ -241,7 +242,7 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 //
 //	match: notify checked=N sent=N failed=N below=N waiting=N stuck=N
 //
-//	checked  listed jobs in state 'scored'
+//	checked  listed jobs in state 'scored' without progress
 //	sent     sends that worked; the job is now 'notified' (unless its state
 //	         changed during the send: then a log line says so)
 //	failed   sends that failed for this job; attempts + 1
@@ -250,6 +251,8 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 //	stuck    good jobs with maxNotifyAttempts failed sends: no send
 //
 // Jobs left over after a stop are in no counter: the returned error says why.
+// A job that got progress during the run is only in checked, and a log line
+// says so.
 func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time) error {
 	if cfg.Sender == nil {
 		log.Print("match: notify skipped: no sender configured")
