@@ -15,7 +15,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -73,8 +75,7 @@ var errOtherCheckRuns = errors.New("another board is being checked right now: wa
 // boardChecker reads new boards, one at a time, so that the pauses between
 // two requests hold across checks. It remembers only the last check.
 type boardChecker struct {
-	sources map[string]source.Source
-	pacer   *source.RequestPacer // used only by the one running check
+	reader board.Reader // used only by the one running check
 
 	mu   sync.Mutex // guards last and what it points at
 	last *boardCheck
@@ -104,12 +105,27 @@ func (checker *boardChecker) start(form companyForm) (checkID string, err error)
 // context of the request: the browser has its answer long before. It ends
 // after board.ReadTimeout.
 func (checker *boardChecker) run(check *boardCheck, form companyForm) {
-	reading, err := board.Read(context.Background(), checker.sources, checker.pacer, form.ATS, form.Slug)
+	reading, err := checker.readBoard(form)
+	if err != nil {
+		log.Printf("web: check of a new board failed ats=%s slug=%q: %q", form.ATS, form.Slug, err.Error())
+	}
 
 	checker.mu.Lock()
 	defer checker.mu.Unlock()
 	check.Reading, check.Err = reading, err
 	check.IsRunning, check.finishedAt = false, time.Now()
+}
+
+// readBoard reads the board in form. A panic in a client becomes an error:
+// outside a request nothing else would catch it, and it would end `serve`.
+func (checker *boardChecker) readBoard(form companyForm) (reading board.Reading, err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("the client of %s crashed: %v", form.ATS, cause)
+			debug.PrintStack()
+		}
+	}()
+	return checker.reader.Read(context.Background(), form.ATS, form.Slug)
 }
 
 // find returns a copy of the check with this id.
@@ -141,7 +157,7 @@ func (handler checkCompanyHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		Slug: strings.TrimSpace(r.PostForm.Get("slug")),
 		Name: strings.Join(strings.Fields(r.PostForm.Get("name")), " "),
 	}
-	if err := checkCompanyForm(handler.checker.sources, form); err != nil {
+	if err := checkCompanyForm(handler.checker.reader.Sources, form); err != nil {
 		renderCompaniesPage(w, r, handler.db, http.StatusBadRequest, companiesPage{Form: form, Message: err.Error()})
 		return
 	}

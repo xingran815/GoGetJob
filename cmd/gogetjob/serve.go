@@ -8,6 +8,7 @@ package main
 // cmd/gogetjob/smoke_serve_test.go.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -18,8 +19,9 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
-	"time"
 
+	"gogetjob/internal/board"
+	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
 	"gogetjob/internal/telegram"
 	"gogetjob/internal/web"
@@ -40,7 +42,7 @@ func runServe(db *sql.DB, configPath string) error {
 	if err != nil && !errors.Is(err, telegram.ErrNotConfigured) {
 		return fmt.Errorf("serve: %w", err)
 	}
-	sources, requestDelay, err := initServeSources(configPath)
+	boardReader, err := initBoardReader(configPath)
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -62,7 +64,7 @@ func runServe(db *sql.DB, configPath string) error {
 		receiving.Go(func() { tapReceiver.Run(ctx) })
 	}
 
-	err = web.Serve(ctx, listener, web.NewHandler(db, sources, requestDelay))
+	err = web.Serve(ctx, listener, web.NewHandler(db, boardReader))
 	stop() // also ends the receiver when the web server failed
 	receiving.Wait()
 	if err != nil {
@@ -72,20 +74,24 @@ func runServe(db *sql.DB, configPath string) error {
 	return nil
 }
 
-// initServeSources builds the clients that check a new board on the page
-// /companies, and returns the poll's pause between two requests. They send
-// as the poll does, Workday through the Python worker. They need no
-// pre-filter words: a check only counts the jobs of the whole board.
-func initServeSources(configPath string) (sources map[string]source.Source, requestDelay time.Duration, err error) {
+// initBoardReader builds what checks a new board on the page /companies. It
+// sends as the poll does: same pause, same deadline, Workday through the
+// Python worker. It needs no pre-filter words: a check only counts the jobs
+// of the whole board.
+func initBoardReader(configPath string) (board.Reader, error) {
 	pollCfg, maxBodyBytes, err := loadPollConfig(configPath)
 	if err != nil {
-		return nil, 0, err
+		return board.Reader{}, err
 	}
 	workdayPython, err := loadWorkdayPython(configPath)
 	if err != nil {
-		return nil, 0, err
+		return board.Reader{}, err
 	}
-	sources = initSources(nil, maxBodyBytes, nil, source.JSONLDConfig{})
+	sources := initSources(nil, maxBodyBytes, nil, source.JSONLDConfig{})
 	sendWorkdayThroughPython(sources, workdayPython, maxBodyBytes, nil)
-	return sources, pollCfg.RequestDelay, nil
+	return board.Reader{
+		Sources:      sources,
+		Pacer:        source.NewRequestPacer(pollCfg.RequestDelay),
+		FetchTimeout: cmp.Or(pollCfg.FetchTimeout, poller.DefaultFetchTimeout),
+	}, nil
 }

@@ -1672,4 +1672,10 @@ func TestWorkday_CountJobsSendsOneRequest(t *testing.T) {
 	if _, err := limited.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); !errors.Is(err, ErrRateLimited) || log.count() != 1 {
 		t.Errorf("a 429: err = %v after %d requests, want ErrRateLimited after 1", err, log.count())
 	}
+
+	// Fetch refuses this page, so the check must not count it.
+	odd, _ := newTestWorkday(t, wdServe(`{"total":5,"jobPostings":[{"title":"a"}]}`))
+	if jobCount, err := odd.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); err == nil {
+		t.Errorf("a page without job paths: %d jobs, want an error", jobCount)
+	}
 }

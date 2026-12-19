@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"gogetjob/internal/source"
 )
@@ -61,7 +63,7 @@ func TestRead_CountsWithTheCheapestWayOfTheClient(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sources := map[string]source.Source{"greenhouse": tt.client}
-			got, err := Read(context.Background(), sources, nil, "greenhouse", listURL)
+			got, err := Reader{Sources: sources}.Read(context.Background(), "greenhouse", listURL)
 			if err != nil || got != tt.want {
 				t.Errorf("Read = %+v, %v; want %+v", got, err, tt.want)
 			}
@@ -70,12 +72,47 @@ func TestRead_CountsWithTheCheapestWayOfTheClient(t *testing.T) {
 }
 
 func TestRead_FailureIsAnError(t *testing.T) {
-	sources := map[string]source.Source{"greenhouse": plainBoard{err: source.ErrRateLimited}}
-	if _, err := Read(context.Background(), sources, nil, "greenhouse", "acme"); !errors.Is(err, source.ErrRateLimited) {
+	reader := Reader{Sources: map[string]source.Source{"greenhouse": plainBoard{err: source.ErrRateLimited}}}
+	if _, err := reader.Read(context.Background(), "greenhouse", "acme"); !errors.Is(err, source.ErrRateLimited) {
 		t.Errorf("err = %v, want the 429", err)
 	}
-	if _, err := Read(context.Background(), sources, nil, "lever", "acme"); err == nil {
+	if _, err := reader.Read(context.Background(), "lever", "acme"); err == nil {
 		t.Error("an ats without a client: err = nil, want an error")
+	}
+}
+
+// silentBoard never answers.
+type silentBoard struct{ plainBoard }
+
+func (silentBoard) Fetch(ctx context.Context, _ string) ([]source.Job, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// slowBoard names its own deadline, longer than the poll's.
+type slowBoard struct{ silentBoard }
+
+func (slowBoard) FetchTimeout() time.Duration { return 30 * time.Second }
+
+// A board too slow for the poll would be saved and then fail every poll.
+func TestRead_GivesAFetchTheDeadlineOfThePoll(t *testing.T) {
+	tests := []struct {
+		name   string
+		client source.Source
+		want   time.Duration
+	}{
+		{"the poll's fetch timeout", silentBoard{}, 8 * time.Second},
+		{"a slow client: not the poll's, but at most one minute", slowBoard{}, ReadTimeout},
+	}
+	for _, tt := range tests {
+		synctest.Test(t, func(t *testing.T) {
+			reader := Reader{Sources: map[string]source.Source{"greenhouse": tt.client}, FetchTimeout: 8 * time.Second}
+			start := time.Now()
+			_, err := reader.Read(t.Context(), "greenhouse", "acme")
+			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != tt.want {
+				t.Errorf("%s: err = %v after %v, want a timeout after %v", tt.name, err, took, tt.want)
+			}
+		})
 	}
 }
 

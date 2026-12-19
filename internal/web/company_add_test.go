@@ -25,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gogetjob/internal/board"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -78,7 +79,7 @@ func newAddTest(t *testing.T, client source.Source) addTest {
 		"jsonld":     client,
 		"workday":    source.NewWorkday(nil, 0, nil),
 	}
-	return addTest{t: t, db: db, handler: NewHandler(db, sources, 0)}
+	return addTest{t: t, db: db, handler: NewHandler(db, board.Reader{Sources: sources})}
 }
 
 // post sends a form as our own page does; header adds to it.
@@ -205,18 +206,21 @@ func (board *pacedBoard) Fetch(ctx context.Context, _ string) ([]source.Job, err
 // The pause of the poll also holds between two checks.
 func TestAddCompany_PausesBetweenTwoChecks(t *testing.T) {
 	const requestDelay = 300 * time.Millisecond
-	board := &pacedBoard{}
-	test := newAddTest(t, board)
-	test.handler = NewHandler(test.db, map[string]source.Source{"greenhouse": board}, requestDelay)
+	paced := &pacedBoard{}
+	test := newAddTest(t, paced)
+	test.handler = NewHandler(test.db, board.Reader{
+		Sources: map[string]source.Source{"greenhouse": paced},
+		Pacer:   source.NewRequestPacer(requestDelay),
+	})
 
 	for _, slug := range []string{"acme", "other"} {
 		test.waitForResult(test.startCheck(companyFormOf("greenhouse", slug, "Acme")))
 	}
 
-	if len(board.requestTimes) != 2 {
-		t.Fatalf("%d requests, want 2", len(board.requestTimes))
+	if len(paced.requestTimes) != 2 {
+		t.Fatalf("%d requests, want 2", len(paced.requestTimes))
 	}
-	if gap := board.requestTimes[1].Sub(board.requestTimes[0]); gap < requestDelay {
+	if gap := paced.requestTimes[1].Sub(paced.requestTimes[0]); gap < requestDelay {
 		t.Errorf("the two requests are %v apart, want at least %v", gap, requestDelay)
 	}
 }
@@ -315,24 +319,26 @@ func TestAddCompany_SecondClickStartsNothingNew(t *testing.T) {
 
 	close(board.mayAnswer)
 	wantTexts(t, test.waitForResult(checkPath), "<strong>1 job</strong> found")
-	if second := test.startCheck(form); second != checkPath {
-		t.Errorf("a second click right after the check: %s, want the first check %s", second, checkPath)
-	}
 	if reads := board.reads.Load(); reads != 1 {
 		t.Errorf("the board was read %d times, want once", reads)
 	}
 	test.wantCompanies(0)
 }
 
-// Later the same form is a new try, and the old page can save nothing more.
+// The second click can come right after a fast check. Later the same form is
+// a new try, and the old page can save nothing more.
 func TestBoardChecker_LaterTryIsANewCheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		board := &fakeBoard{}
-		checker := &boardChecker{sources: map[string]source.Source{"greenhouse": board}}
+		fake := &fakeBoard{}
+		checker := &boardChecker{reader: board.Reader{Sources: map[string]source.Source{"greenhouse": fake}}}
 		form := companyForm{ATS: "greenhouse", Slug: "acme", Name: "Acme"}
 		firstID, err := checker.start(form)
 		if err != nil {
 			t.Fatal(err)
+		}
+		synctest.Wait()
+		if clickedID, err := checker.start(form); err != nil || clickedID != firstID {
+			t.Errorf("a second click right after the check: %q, %v; want the first check", clickedID, err)
 		}
 		time.Sleep(doubleClickWindow)
 
@@ -345,10 +351,21 @@ func TestBoardChecker_LaterTryIsANewCheck(t *testing.T) {
 			t.Error("the first check is still known")
 		}
 		synctest.Wait()
-		if reads := board.reads.Load(); reads != 2 {
+		if reads := fake.reads.Load(); reads != 2 {
 			t.Errorf("the board was read %d times, want 2", reads)
 		}
 	})
+}
+
+// crashingBoard is a client with a bug.
+type crashingBoard struct{ fakeBoard }
+
+func (*crashingBoard) Fetch(context.Context, string) ([]source.Job, error) { panic("made-up bug") }
+
+func TestAddCompany_CrashOfAClientIsAFailedCheck(t *testing.T) {
+	test := newAddTest(t, &crashingBoard{})
+	page := test.waitForResult(test.startCheck(companyFormOf("greenhouse", "acme", "Acme")))
+	wantTexts(t, page, "Not added: the board cannot be read", "the client of greenhouse crashed: made-up bug")
 }
 
 func TestAddCompany_UnknownCheckSavesNothing(t *testing.T) {
