@@ -373,10 +373,9 @@ func saveSendFailure(ctx context.Context, db *sql.DB, jobID int64, sendErr error
 
 // saveAlertSend records one send that started (#59): one alert_sends row
 // with the text, sound and buttons, Telegram's answer, the error and the
-// job's scores row.
-// sentAt is the run's clock, the same for every send of the run. Never the
-// bot token or the chat id: neither is in AlertSendFacts. Rules:
-// alert_sends_test.go.
+// job's scores row. sentAt is the run's clock, the same for every send of
+// the run. Never the bot token or the chat id: neither is in AlertSendFacts.
+// Rules: alert_sends_test.go.
 func saveAlertSend(ctx context.Context, db *sql.DB, job scoredJob, record sendRecord, sentAt string) error {
 	var errorOrNull any // nil = NULL
 	if record.err != nil {

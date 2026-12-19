@@ -197,15 +197,20 @@ func TestSend_MarkupArrivesUnchanged(t *testing.T) {
 
 // --- refused buttons (#71) ---
 
-// refusedButton is Telegram's answer to a button with a host name without a dot.
-const refusedButton = `{"ok":false,"error_code":400,"description":"Bad Request: inline keyboard button URL 'http://examplehost:8080/jobs/4812' is invalid: Wrong HTTP URL"}`
+// wrongHTTPURL is what Telegram says about a button whose host name has no dot.
+const wrongHTTPURL = "Bad Request: inline keyboard button URL 'http://examplehost:8080/jobs/4812' is invalid: Wrong HTTP URL"
 
-// refuseButtons answers a request that has buttons with refusal, and every
-// other one with next.
+// answerError answers every request with an error the way Telegram writes it.
+func answerError(status int, description string) http.HandlerFunc {
+	return answerWith(status, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q}`, status, description))
+}
+
+// refuseButtons answers a request that has buttons with a 400 that says
+// refusal, and every other one with next.
 func refuseButtons(refusal string, next http.HandlerFunc) func(body map[string]any) http.HandlerFunc {
 	return func(body map[string]any) http.HandlerFunc {
 		if _, hasButtons := body["reply_markup"]; hasButtons {
-			return answerWith(http.StatusBadRequest, refusal)
+			return answerError(http.StatusBadRequest, refusal)
 		}
 		return next
 	}
@@ -216,14 +221,13 @@ func TestSend_RefusedButtonsLeadToOneAlertWithTheAddressesAsText(t *testing.T) {
 		name    string
 		refusal string // Telegram's description
 	}{
-		{"a host name without a dot", "Bad Request: inline keyboard button URL 'http://examplehost:8080/jobs/4812' is invalid: Wrong HTTP URL"},
+		{"a host name without a dot", wrongHTTPURL},
 		{"the short wording", "Bad Request: BUTTON_URL_INVALID"},
 		{"a wording nobody has seen yet", "Bad Request: some new reason"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			answer := fmt.Sprintf(`{"ok":false,"error_code":400,"description":%q}`, test.refusal)
-			sender, fake := newFakeTelegramByBody(t, refuseButtons(answer, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`)))
+			sender, fake := newFakeTelegramByBody(t, refuseButtons(test.refusal, answerWith(http.StatusOK, `{"ok":true,"result":{"message_id":4711}}`)))
 			alert := topFitAlert()
 
 			facts, err := sender.Send(context.Background(), alert)
@@ -259,13 +263,13 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 		wantStatus   int
 		wantSystemic bool
 	}{
-		{"the chat is the problem", answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights"}`), http.StatusBadRequest, true},
-		{"the text is too long with the addresses", answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: message is too long"}`), http.StatusBadRequest, false},
-		{"Telegram is down", answerWith(http.StatusInternalServerError, `{"ok":false}`), http.StatusInternalServerError, true},
+		{"the chat is the problem", answerError(http.StatusBadRequest, "Bad Request: not enough rights"), http.StatusBadRequest, true},
+		{"the text is too long with the addresses", answerError(http.StatusBadRequest, "Bad Request: message is too long"), http.StatusBadRequest, false},
+		{"Telegram is down", answerError(http.StatusInternalServerError, "Internal Server Error"), http.StatusInternalServerError, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			sender, fake := newFakeTelegramByBody(t, refuseButtons(refusedButton, test.second))
+			sender, fake := newFakeTelegramByBody(t, refuseButtons(wrongHTTPURL, test.second))
 
 			facts, err := sender.Send(context.Background(), topFitAlert())
 
@@ -283,9 +287,6 @@ func TestSend_SecondRequestThatFailsDecidesTheError(t *testing.T) {
 }
 
 func TestSend_NoSecondRequestWhenTheButtonsCannotBeTheReason(t *testing.T) {
-	answer := func(status int, description string) http.HandlerFunc {
-		return answerWith(status, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":%q}`, status, description))
-	}
 	noButtons := normalAlert()
 	noButtons.PostingURL, noButtons.JobPageURL = "", ""
 	tests := []struct {
@@ -293,12 +294,12 @@ func TestSend_NoSecondRequestWhenTheButtonsCannotBeTheReason(t *testing.T) {
 		alert   match.Alert
 		handler http.HandlerFunc
 	}{
-		{"the alert has no buttons", noButtons, answer(http.StatusBadRequest, "Bad Request: some new reason")},
-		{"Telegram rejected the text", topFitAlert(), answer(http.StatusBadRequest, "Bad Request: message is too long")},
-		{"wrong chat ID", topFitAlert(), answer(http.StatusBadRequest, "Bad Request: chat not found")},
-		{"bad token", topFitAlert(), answer(http.StatusUnauthorized, "Unauthorized")},
-		{"rate limit", topFitAlert(), answer(http.StatusTooManyRequests, "Too Many Requests")},
-		{"Telegram is down: the alert may be out", topFitAlert(), answer(http.StatusInternalServerError, "Internal Server Error")},
+		{"the alert has no buttons", noButtons, answerError(http.StatusBadRequest, "Bad Request: some new reason")},
+		{"Telegram rejected the text", topFitAlert(), answerError(http.StatusBadRequest, "Bad Request: message is too long")},
+		{"wrong chat ID", topFitAlert(), answerError(http.StatusBadRequest, "Bad Request: chat not found")},
+		{"bad token", topFitAlert(), answerError(http.StatusUnauthorized, "Unauthorized")},
+		{"rate limit", topFitAlert(), answerError(http.StatusTooManyRequests, "Too Many Requests")},
+		{"Telegram is down: the alert may be out", topFitAlert(), answerError(http.StatusInternalServerError, "Internal Server Error")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
