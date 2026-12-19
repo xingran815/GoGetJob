@@ -34,7 +34,8 @@ const goodAnswer = `{"categories": {` +
 	`"seniority_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}, ` +
 	`"location_fit": {"score": 9, "evidence": [], "reason": "Made-up reason, long enough."}}, ` +
 	`"red_flags": [], "location_verdict": "eligible", "employment_type": "full_time", ` +
-	`"salary": {"text": null, "source": "none"}, "summary": "Made-up summary of the job."}`
+	`"salary": {"text": null, "source": "none"}, "summary": "Made-up summary of the job.", ` +
+	`"fits": "made-up fits", "gap": "made-up gap"}`
 
 // goodScorer gives every job goodAnswer.
 type goodScorer struct{}
@@ -69,7 +70,8 @@ func (s *recordingSender) Send(_ context.Context, alert match.Alert) (match.Aler
 
 // testNotifyConfig is the notify config of #41 with sender.
 func testNotifyConfig(sender match.Sender) match.NotifyConfig {
-	return match.NotifyConfig{Sender: sender, MinOverall: match.DefaultNotifyMinOverall, MaxPerRun: match.DefaultNotifyMaxPerRun}
+	return match.NotifyConfig{Sender: sender, MinOverall: match.DefaultNotifyMinOverall,
+		TopOverall: match.DefaultNotifyTopOverall, MaxPerRun: match.DefaultNotifyMaxPerRun}
 }
 
 // The job is kept, detailed and scored in the same run, so it is alerted

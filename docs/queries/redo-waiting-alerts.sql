@@ -17,7 +17,7 @@
 --
 -- Deploy first: the old binary would score them without the new caps. The
 -- lock is the one of poll.sh: it waits for a poll that still runs. A second
--- run changes nothing, because the new scores are score-v3-.
+-- run changes nothing, because the new scores are score-v3- or later.
 
 .bail on
 .timeout 5000

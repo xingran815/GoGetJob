@@ -219,13 +219,15 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 
 // RunNotify is the notify stage: it hands each listed job in state
 // 'scored' whose newest scores row has overall >= cfg.MinOverall to
-// cfg.Sender, highest overall first, at most cfg.MaxPerRun sends. A job
-// with maxNotifyAttempts failed sends gets none: it is stuck. See
+// cfg.Sender: the cfg.MaxPerRun jobs with the highest overall, the best one
+// last. When a run stops in the middle, the best one waits for the next run.
+// A job with maxNotifyAttempts failed sends gets none: it is stuck. See
 // sendAlerts for what each send does.
 //
 // At least once: a job is saved as 'notified' only after its send worked.
 // A crash between the two sends it again next run; the other order could
-// lose an alert. A systemic error (ErrNotifySystemic) or a cancelled run
+// lose an alert. A systemic error (ErrNotifySystemic), an unclear refusal
+// (ErrNotifyUnclear) while no send reached the chat, or a cancelled run
 // stops the run, and RunNotify returns it, so the poll ends with an error
 // you can see.
 //

@@ -576,6 +576,20 @@ func TestRealScorer_Request(t *testing.T) {
 		}
 	})
 
+	// Without the keys, a new score would look like one made before #71.
+	t.Run("the answer must have fits and gap", func(t *testing.T) {
+		request := sendJob(t, cfg, realScorerJob)
+		var schema struct {
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(request.OutputConfig.Format.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(schema.Required, "fits") || !slices.Contains(schema.Required, "gap") {
+			t.Errorf("required fields = %q, want fits and gap among them", schema.Required)
+		}
+	})
+
 	// Without the key, a deal-breaker would decode as a guess and not cap (#63).
 	t.Run("every red flag must say whether it is a deal-breaker", func(t *testing.T) {
 		request := sendJob(t, cfg, realScorerJob)
@@ -877,6 +891,8 @@ func answerTextWith(t *testing.T, change func(*JobScore)) string {
 		EmploymentType:  "full_time",
 		Salary:          Salary{Source: "none"},
 		Summary:         "Made-up job, made-up answer.",
+		Fits:            "made-up fits",
+		Gap:             "made-up gap",
 	}
 	change(&score)
 	text, err := json.Marshal(score)

@@ -18,14 +18,15 @@ package match
 //     attempts 0, error NULL, state_changed_at = now. Both in one
 //     transaction. Old scores rows of the job stay.
 //     Plan, section 8: categories = the answer's "categories" object,
-//     reasoning = summary, salary_estimate = salary.text, result_json =
+//     reasoning = summary, fits, gap, salary_estimate = salary.text, result_json =
 //     the answer. Lesson deck: created_at = now.
 //   - A score outside 0 to 10, or an answer that does not parse → an error
 //     for this job. Lesson deck: a missing score is an error too, not a 0.
 //   - A broken answer is an error for this job too (#64): all four scores 0
 //     and not "not_eligible", a summary or reason under 20 characters, or
 //     "eligible" with location_fit 0. The error names the rule.
-//   - Junk at the end of the summary is cut off before it is saved (#64).
+//   - Junk at the end of the summary, fits and gap is cut off before they
+//     are saved (#64). fits or gap may be empty: there is nothing to say (#71).
 //   - Error for this job (also a call that ran into its own deadline) →
 //     state stays 'detailed', attempts + 1, error saved, no scores row.
 //     The run goes on.
@@ -275,6 +276,7 @@ func scoredRow(now time.Time) scoreStateRow {
 type storedScore struct {
 	Overall                                 float64
 	Categories, Reasoning                   string
+	Fits, Gap                               sql.NullString
 	SalaryEstimate                          sql.NullString
 	Model, PromptVersion, CreatedAt         string
 	ResultJSON                              sql.NullString
@@ -285,7 +287,7 @@ type storedScore struct {
 func getStoredScores(t *testing.T, db *sql.DB, jobID int64) []storedScore {
 	t.Helper()
 	rows, err := db.Query(`
-		SELECT overall, categories, reasoning, salary_estimate, model, prompt_version, created_at,
+		SELECT overall, categories, reasoning, fits, gap, salary_estimate, model, prompt_version, created_at,
 		       result_json, input_tokens, cached_tokens, output_tokens
 		FROM scores
 		WHERE job_id = ?
@@ -297,7 +299,7 @@ func getStoredScores(t *testing.T, db *sql.DB, jobID int64) []storedScore {
 	var scores []storedScore
 	for rows.Next() {
 		var s storedScore
-		if err := rows.Scan(&s.Overall, &s.Categories, &s.Reasoning, &s.SalaryEstimate, &s.Model, &s.PromptVersion, &s.CreatedAt,
+		if err := rows.Scan(&s.Overall, &s.Categories, &s.Reasoning, &s.Fits, &s.Gap, &s.SalaryEstimate, &s.Model, &s.PromptVersion, &s.CreatedAt,
 			&s.ResultJSON, &s.InputTokens, &s.CachedTokens, &s.OutputTokens); err != nil {
 			t.Fatal(err)
 		}
@@ -474,6 +476,9 @@ func TestScore_Success(t *testing.T) {
 		}
 		if score.Reasoning != result.Summary {
 			t.Errorf("reasoning = %q, want the answer's summary %q", score.Reasoning, result.Summary)
+		}
+		if score.Fits != nullText(result.Fits) || score.Gap != nullText(result.Gap) {
+			t.Errorf("fits %v, gap %v, want the answer's %q, %q", score.Fits, score.Gap, result.Fits, result.Gap)
 		}
 		if score.SalaryEstimate.String != "100k to 120k" {
 			t.Errorf("salary_estimate = %v, want the answer's salary text %q", score.SalaryEstimate, "100k to 120k")
@@ -874,7 +879,7 @@ func TestScore_AnswerCloseToABrokenOneIsSaved(t *testing.T) {
 // 3b. Junk at the end of the summary is cut off; the answer is kept as it came
 // ---------------------------------------------------------------------------
 
-func TestTrimSummaryJunk(t *testing.T) {
+func TestTrimJunkAtEnd(t *testing.T) {
 	tests := []struct {
 		name    string
 		summary string
@@ -913,27 +918,33 @@ func TestTrimSummaryJunk(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := trimSummaryJunk(tt.summary); got != tt.want {
-				t.Errorf("trimSummaryJunk(%q) = %q, want %q", tt.summary, got, tt.want)
+			if got := trimJunkAtEnd(tt.summary); got != tt.want {
+				t.Errorf("trimJunkAtEnd(%q) = %q, want %q", tt.summary, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestScore_SummaryIsSavedWithoutJunkAndTheAnswerAsItCame(t *testing.T) {
+func TestScore_TextsAreSavedWithoutJunkAndTheAnswerAsItCame(t *testing.T) {
 	const summary = "GPU cluster role in Example City."
 	db := newTestDB(t)
 	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
 	result := goodScoreResult()
 	result.Summary = summary + "}</br>"
+	result.Fits = "needs C++}</br>"
+	result.Gap = " }" // nothing but junk: no gap
 	scorer := newFakeScorer()
 	scorer.answerWith(1, result)
 	captureLog(t)
 
 	runScoreStage(t, db, scorer, oneWorkerConfig(), scoreNow)
 
-	if got := getOnlyScore(t, db, id).Reasoning; got != summary {
-		t.Errorf("scores.reasoning = %q, want %q", got, summary)
+	got := getOnlyScore(t, db, id)
+	if got.Reasoning != summary {
+		t.Errorf("scores.reasoning = %q, want %q", got.Reasoning, summary)
+	}
+	if got.Fits != nullText("needs C++") || got.Gap != nullText("") {
+		t.Errorf("scores.fits = %v, scores.gap = %v, want \"needs C++\" and an empty text, not NULL", got.Fits, got.Gap)
 	}
 	wantText(t, "answer_text", getOnlyScoreCall(t, db, id).AnswerText, answerJSON(result))
 }
@@ -1975,7 +1986,7 @@ func TestScore_NoScorerLogsOneLineAndDoesNothing(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 13. prompt_version: "score-v3-" + first 8 hex digits of the
+// 13. prompt_version: "score-v5-" + first 8 hex digits of the
 //     profile's SHA-256, so editing the profile changes it
 // ---------------------------------------------------------------------------
 
@@ -1984,8 +1995,8 @@ func TestPromptVersion(t *testing.T) {
 
 	t.Run("prefix plus first 8 hex digits of SHA-256", func(t *testing.T) {
 		// "abc" is the standard SHA-256 test text: its hash starts with ba7816bf.
-		if got := promptVersion("abc"); got != "score-v3-ba7816bf" {
-			t.Errorf(`promptVersion("abc") = %q, want "score-v3-ba7816bf"`, got)
+		if got := promptVersion("abc"); got != "score-v5-ba7816bf" {
+			t.Errorf(`promptVersion("abc") = %q, want "score-v5-ba7816bf"`, got)
 		}
 	})
 

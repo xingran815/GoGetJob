@@ -1,5 +1,5 @@
 -- alert-sends.sql: what the notify stage sent to Telegram (issue #59).
--- Read-only. Needs a migrated DB (010_alert_sends.sql). Rows are never
+-- Read-only. Needs a migrated DB (012_alert_layout.sql). Rows are never
 -- deleted.
 --
 --   sqlite3 -readonly data/gogetjob.db < docs/queries/alert-sends.sql
@@ -10,7 +10,8 @@
 .mode line
 
 .print '== all sends of one job (job 123), oldest first =='
-SELECT id, sent_at, scores_id, http_status, telegram_message_id, error, is_systemic, duration_ms, message_text
+SELECT id, sent_at, scores_id, http_status, telegram_message_id, error, is_systemic, duration_ms,
+       is_silent, buttons, buttons_refused, message_text
 FROM alert_sends
 WHERE job_id = 123
 ORDER BY sent_at, id;

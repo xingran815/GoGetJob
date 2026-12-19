@@ -262,6 +262,7 @@ func (a fakeScorerAdapter) Score(ctx context.Context, job JobToScore) (ScoreAnsw
 // The fields are the notify.* keys of config.yaml named in #41.
 type testNotifyConfig struct {
 	MinOverall float64 // notify.min_overall: the lowest overall that gets an alert
+	TopOverall float64 // notify.top_overall: the lowest overall of a top fit
 	MaxPerRun  int     // notify.max_per_run: the most sends in one run, failed ones included
 	BaseURL    string  // notify.base_url: the web UI; a job's page is BaseURL + "/jobs/<id>"
 }
@@ -273,6 +274,7 @@ type testNotifyConfig struct {
 func callNotifyStage(ctx context.Context, db *sql.DB, sender *fakeSender, cfg testNotifyConfig, now time.Time) error {
 	stageCfg := NotifyConfig{
 		MinOverall: cfg.MinOverall,
+		TopOverall: cfg.TopOverall,
 		MaxPerRun:  cfg.MaxPerRun,
 		BaseURL:    cfg.BaseURL,
 	}
@@ -288,7 +290,8 @@ type fakeSenderAdapter struct {
 }
 
 // Send turns the alert into a testAlert and passes it to the fake. The
-// fake's systemic error becomes ErrNotifySystemic; both stay in the chain.
+// fake's systemic error becomes ErrNotifySystemic, its unclear refusal
+// ErrNotifyUnclear; both errors stay in the chain.
 // The facts are the fake's (fakeSendFacts), with or without an error.
 func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) (AlertSendFacts, error) {
 	err := a.fake.send(ctx, testAlert{
@@ -299,15 +302,21 @@ func (a fakeSenderAdapter) Send(ctx context.Context, alert Alert) (AlertSendFact
 		EmploymentType: alert.EmploymentType,
 		Hidden:         alert.Hidden,
 		Overall:        alert.Overall,
+		IsTopFit:       alert.IsTopFit,
 		// AlertScores has the same fields as testCategoryScores, so Go converts it directly.
 		Scores:     testCategoryScores(alert.Scores),
+		Fits:       alert.Fits,
+		Gap:        alert.Gap,
 		Summary:    alert.Summary,
 		PostingURL: alert.PostingURL,
 		JobPageURL: alert.JobPageURL,
 	})
-	facts := fakeSendFacts(alert.JobID, err)
+	facts := fakeSendFacts(alert.JobID, alert.IsTopFit, err)
 	if errors.Is(err, errFakeSendSystemic) {
 		return facts, fmt.Errorf("%w: %w", ErrNotifySystemic, err)
+	}
+	if errors.Is(err, errFakeSendUnclear) {
+		return facts, fmt.Errorf("%w: %w", ErrNotifyUnclear, err)
 	}
 	return facts, err
 }
