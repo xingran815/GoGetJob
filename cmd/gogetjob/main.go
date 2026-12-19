@@ -6,7 +6,7 @@
 //	gogetjob score     score -job N[,N...]: send these jobs to the model
 //	                   now, one call each, and print everything about the
 //	                   calls (debugging)
-//	gogetjob notify    notify -job N: print the alert one job would get;
+//	gogetjob notify    notify -job N: print the alert of one posting alone;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
 //	                   (until the web UI does it)

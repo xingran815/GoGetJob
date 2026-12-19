@@ -60,7 +60,7 @@ go run ./cmd/gogetjob migrate    # create/upgrade the DB
 go run ./cmd/gogetjob poll -stages detail,score,notify   # only these stages; names: fetch, prefilter, detail, score, notify
                                                         # pipeline order whatever the typed order; no -stages = all five
 go run ./cmd/gogetjob score -job N[,N...]   # debug: score these jobs now and print everything; writes no score, changes no state
-go run ./cmd/gogetjob notify -job N         # debug: print the alert job N would get; sends nothing, writes nothing
+go run ./cmd/gogetjob notify -job N         # debug: print the alert of job N alone, without its other cities; sends nothing, writes nothing
 go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby, lever, personio, smartrecruiters, workday, jsonld
                                                         # workday slug: tenant/wdN/site, e.g. acme/wd1/AcmeCareers
                                                         # jsonld slug: the https list URL, a sitemap or a careers page
