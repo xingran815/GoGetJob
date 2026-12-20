@@ -264,7 +264,7 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
   (`source.WithAnswerTimeout`). Else a pause of 5 s would use up the 8 s of a
   board with two list requests.
 - The lock is looked at with a shared `flock` that is given back at once, so a
-  poll can start at any moment.
+  poll can start at any moment (but see `poll.sh` in `docs/deploy.md`).
 - `vetted_at` and `next_vet_at` count from the start of the run.
 
 Config, block `discover` of `config.yaml`:

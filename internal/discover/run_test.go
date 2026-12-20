@@ -6,10 +6,13 @@ package discover
 //   - Each ATS has one worker: its boards are vetted one after the other, and
 //     the workers of two ATSs run at the same time.
 //   - A worker pauses before every request except its first.
+//   - A board whose status changed during its vet is passed over.
 //   - A 429 saves the board as incomplete and stops its host for the run: the
 //     whole ATS, one Workday tenant (source.HostPerBoard), or one JSON-LD site
 //     (source.PoolNamer).
-//   - No request starts while the poll holds its lock.
+//   - No request starts while the poll holds its lock, also inside a board. A
+//     lock that cannot be read stops the run at its start, and later counts as
+//     held.
 //   - A cancelled run saves no half result.
 //   - A database error stops its worker and is returned.
 //
@@ -114,12 +117,13 @@ type boardRequest struct {
 	sentAt, doneAt time.Time
 }
 
-// fakeATS plays a client with one request per board.
+// fakeATS plays a client with one request per board, or two.
 type fakeATS struct {
-	answerTime time.Duration
-	titles     map[string][]string // the jobs of a board, by slug; a missing board is empty
-	errs       map[string]error    // by slug
-	onRequest  func(slug string)   // runs inside every request; nil = nothing
+	hasTwoPages bool // a board needs two requests
+	answerTime  time.Duration
+	titles      map[string][]string // the jobs of a board, by slug; a missing board is empty
+	errs        map[string]error    // by slug
+	onRequest   func(slug string)   // runs inside every request; nil = nothing
 
 	mu       sync.Mutex
 	requests []boardRequest
@@ -128,8 +132,25 @@ type fakeATS struct {
 func (f *fakeATS) Name() string { return "fake" }
 
 func (f *fakeATS) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
-	if err := source.WaitBeforeRequest(ctx); err != nil {
+	if f.hasTwoPages {
+		if err := f.answerOneRequest(ctx, slug); err != nil {
+			return nil, err
+		}
+	}
+	if err := f.answerOneRequest(ctx, slug); err != nil {
 		return nil, err
+	}
+	var jobs []source.Job
+	for _, title := range f.titles[slug] {
+		jobs = append(jobs, source.Job{Title: title})
+	}
+	return jobs, f.errs[slug]
+}
+
+// answerOneRequest sends and notes one request, as every real client does.
+func (f *fakeATS) answerOneRequest(ctx context.Context, slug string) error {
+	if err := source.WaitBeforeRequest(ctx); err != nil {
+		return err
 	}
 	sentAt := time.Now()
 	if f.onRequest != nil {
@@ -139,12 +160,7 @@ func (f *fakeATS) Fetch(ctx context.Context, slug string) ([]source.Job, error) 
 	f.mu.Lock()
 	f.requests = append(f.requests, boardRequest{slug, sentAt, time.Now()})
 	f.mu.Unlock()
-
-	var jobs []source.Job
-	for _, title := range f.titles[slug] {
-		jobs = append(jobs, source.Job{Title: title})
-	}
-	return jobs, f.errs[slug]
+	return nil
 }
 
 // slugs returns the boards asked, in the order of the answers.
@@ -220,16 +236,20 @@ func TestRun_CountsEachResult(t *testing.T) {
 }
 
 func TestRun_OldestFirstAtMostMaxBoardsPerRun(t *testing.T) {
-	for maxBoards, want := range map[int][]string{0: nil, 2: {"first", "second"}, 9: {"first", "second", "third"}} {
+	for maxBoards, want := range map[int]struct{ lever, ashby []string }{
+		0: {nil, nil},
+		2: {[]string{"first"}, []string{"second"}}, // 2 in all, not 2 per ATS
+		9: {[]string{"first", "third"}, []string{"second"}},
+	} {
 		db := newTestDB(t)
-		addCandidates(t, db, "lever/first", "lever/second", "lever/third")
-		lever := &fakeATS{}
-		cfg := testConfig(map[string]source.Source{"lever": lever})
+		addCandidates(t, db, "lever/first", "ashby/second", "lever/third")
+		lever, ashby := &fakeATS{}, &fakeATS{}
+		cfg := testConfig(map[string]source.Source{"lever": lever, "ashby": ashby})
 		cfg.MaxBoardsPerRun = maxBoards
 
 		mustRun(t, t.Context(), db, cfg, runNow)
-		if got := lever.slugs(); !slices.Equal(got, want) {
-			t.Errorf("at most %d boards: asked %q, want %q", maxBoards, got, want)
+		if !slices.Equal(lever.slugs(), want.lever) || !slices.Equal(ashby.slugs(), want.ashby) {
+			t.Errorf("at most %d boards: asked %q and %q, want %q and %q", maxBoards, lever.slugs(), ashby.slugs(), want.lever, want.ashby)
 		}
 	}
 }
@@ -306,6 +326,9 @@ func TestRun_PausesBeforeEveryRequestButTheFirst(t *testing.T) {
 				t.Errorf("request %d came %v after the answer before it, want 5s to 7s", i+1, gap)
 			}
 		}
+		if took := time.Since(start); took <= 10*time.Second {
+			t.Errorf("3 requests took %v, want more than 2 times 5s: request_jitter adds a random part", took)
+		}
 	})
 }
 
@@ -367,36 +390,36 @@ func holdLock(t *testing.T, path string) (release func()) {
 	return func() { file.Close() }
 }
 
-// A poll runs when the run begins, and a second one begins during board a's
-// request: that request ends, and the next one waits.
+// A poll runs when the run begins, and a second one begins during the first
+// request of board a: that request ends, and the second one waits.
 func TestRun_NoRequestStartsWhileThePollRuns(t *testing.T) {
 	logOutput := captureLog(t)
 	db := newTestDB(t)
-	addCandidates(t, db, "lever/a", "lever/b", "ashby/a")
+	addCandidates(t, db, "lever/a", "ashby/a")
 	lockPath := filepath.Join(t.TempDir(), "poll.lock")
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		release := holdLock(t, lockPath)
 		time.AfterFunc(65*time.Second, release)
-		lever, ashby := &fakeATS{answerTime: time.Second}, &fakeATS{}
-		lever.onRequest = func(slug string) {
-			if slug == "a" {
+		lever, ashby := &fakeATS{answerTime: time.Second, hasTwoPages: true}, &fakeATS{}
+		lever.onRequest = func(string) {
+			if len(lever.requests) == 0 {
 				time.AfterFunc(45*time.Second, holdLock(t, lockPath))
 			}
 		}
 		cfg := testConfig(map[string]source.Source{"lever": lever, "ashby": ashby})
-		cfg.PollLock, cfg.PollWait = lockPath, 30*time.Second
+		cfg.PollLock, cfg.PollWait = lockPath, 20*time.Second
 		cfg.Vet.FetchTimeout = 10 * time.Second // shorter than the wait for the poll
 
 		mustRun(t, t.Context(), db, cfg, runNow)
 
-		// The lock is looked at every 30 s: 0, 30, 60, 90 s. It is free at 65 s.
-		// At 91 s the second poll holds it, until 135 s; looked at 121, 151 s.
+		// The lock is looked at every 20 s: 0, 20, 40, 60, 80 s. It is free at
+		// 65 s. From 80 to 125 s the second poll holds it: 81, 101, 121, 141 s.
 		for _, want := range []struct {
 			ats     *fakeATS
 			request int
 			sentAt  time.Duration
-		}{{lever, 0, 90 * time.Second}, {lever, 1, 151 * time.Second}} {
+		}{{lever, 0, 80 * time.Second}, {lever, 1, 141 * time.Second}} {
 			if got := want.ats.requests[want.request].sentAt.Sub(start); got != want.sentAt {
 				t.Errorf("lever request %d went out after %v, want %v", want.request+1, got, want.sentAt)
 			}
@@ -405,8 +428,8 @@ func TestRun_NoRequestStartsWhileThePollRuns(t *testing.T) {
 			t.Errorf("the ashby request went out after %v, while the first poll ran", got)
 		}
 	})
-	if got := candidateStatuses(t, db); got["lever/a"] != "no_match" || got["lever/b"] != "no_match" || got["ashby/a"] != "no_match" {
-		t.Errorf("statuses = %v, want all no_match: the wait is not the board's fault", got)
+	if got := candidateStatuses(t, db); got["lever/a"] != "no_match" || got["ashby/a"] != "no_match" {
+		t.Errorf("statuses = %v, want both no_match: the wait is not the board's fault", got)
 	}
 	if !strings.Contains(logOutput.String(), "a poll is running") {
 		t.Errorf("the log does not say why the run waits:\n%s", logOutput)
@@ -441,8 +464,55 @@ func TestRun_AMissingPollLockFileIsLogged(t *testing.T) {
 	}
 }
 
+// "a file, then /poll.lock" is no missing file: it cannot be read.
+func TestRun_APollLockThatCannotBeRead(t *testing.T) {
+	notAFolder := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notAFolder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/a")
+	lever := &fakeATS{}
+	cfg := testConfig(map[string]source.Source{"lever": lever})
+	cfg.PollLock, cfg.PollWait = filepath.Join(notAFolder, "poll.lock"), time.Second
+
+	if _, err := Run(t.Context(), db, cfg, runNow); err == nil || !strings.Contains(err.Error(), cfg.PollLock) {
+		t.Errorf("err = %v, want one that names %s", err, cfg.PollLock)
+	}
+	if len(lever.requests) != 0 {
+		t.Errorf("%d requests were sent, want none", len(lever.requests))
+	}
+
+	synctest.Test(t, func(t *testing.T) { // the lock breaks later, during the run
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		lock := &pollLock{path: cfg.PollLock, wait: cfg.PollWait}
+		if err := lock.WaitUntilOpen(ctx); err == nil {
+			t.Error("the gate opened, want it closed while nobody knows whether a poll runs")
+		}
+	})
+}
+
+// Two workers look at the lock in the same moment: no poll is running.
+func TestPollLock_AnotherLookIsNoPoll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "poll.lock")
+	holdLock(t, path)()
+	otherWorker, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherWorker.Close()
+	if err := syscall.Flock(int(otherWorker.Fd()), syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+
+	if isHeld, err := (&pollLock{path: path}).isHeld(); isHeld || err != nil {
+		t.Errorf("isHeld = %v, %v; want false", isHeld, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
-// 5. Stop, and a broken database
+// 5. Stop, a changed status, and a broken database
 // ---------------------------------------------------------------------------
 
 // Board a was incomplete before: the cancelled vet must not touch its row.
@@ -480,6 +550,47 @@ func TestRun_ACancelledRunSavesNoHalfResult(t *testing.T) {
 	}
 	if got := candidateStatuses(t, db); got["lever/b"] != "new" || got["ashby/a"] != "new" {
 		t.Errorf("statuses = %v, want lever/b and ashby/a still new", got)
+	}
+}
+
+func TestRun_ACancelEndsTheWaitForThePollAtOnce(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/a")
+	lockPath := filepath.Join(t.TempDir(), "poll.lock")
+	defer holdLock(t, lockPath)()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Minute, cancel)
+		cfg := testConfig(map[string]source.Source{"lever": &fakeATS{}})
+		cfg.PollLock, cfg.PollWait = lockPath, time.Hour
+		start := time.Now()
+		mustRun(t, ctx, db, cfg, runNow)
+		if took := time.Since(start); took != time.Minute {
+			t.Errorf("the run ended after %v, want 1m: with the cancel", took)
+		}
+	})
+	if got := candidateStatuses(t, db)["lever/a"]; got != "new" {
+		t.Errorf("status = %q, want it still new", got)
+	}
+}
+
+// The owner decided on board a while it was vetted: that counts, and the
+// worker goes on.
+func TestRun_ABoardWhoseStatusChangedIsPassedOver(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/a", "lever/b")
+	lever := &fakeATS{onRequest: func(slug string) {
+		if _, err := db.Exec(`UPDATE candidates SET status = 'skipped' WHERE slug = 'a'`); err != nil {
+			t.Error(err)
+		}
+	}}
+
+	summary := mustRun(t, t.Context(), db, testConfig(map[string]source.Source{"lever": lever}), runNow)
+
+	want := map[string]string{"lever/a": "skipped", "lever/b": "no_match"}
+	if got := candidateStatuses(t, db); !reflect.DeepEqual(got, want) || summary.Vetted != 1 {
+		t.Errorf("statuses = %v, summary = %v; want %v and 1 vetted board", got, summary, want)
 	}
 }
 

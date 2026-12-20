@@ -11,19 +11,20 @@ package source
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
-// fakeGate counts how often it is asked and stays closed for closedFor.
+// fakeGate notes when it is asked and then stays closed for closedFor.
 type fakeGate struct {
 	closedFor time.Duration
-	asked     int
+	askedAt   []time.Time
 }
 
 func (g *fakeGate) WaitUntilOpen(ctx context.Context) error {
-	g.asked++
+	g.askedAt = append(g.askedAt, time.Now())
 	return sleepContext(ctx, g.closedFor)
 }
 
@@ -66,8 +67,14 @@ func TestSlowRequestPacer_AsksTheGateOncePerRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if gate.asked != 3 {
-			t.Errorf("the gate was asked %d times for 3 requests, want 3", gate.asked)
+		var askedAfter []time.Duration
+		for _, askedAt := range gate.askedAt {
+			askedAfter = append(askedAfter, askedAt.Sub(start))
+		}
+		// Request 1 goes out at 60 s, request 2 at 121 s. A gate asked before
+		// the pause of 1 s could close during it.
+		if want := []time.Duration{0, 61 * time.Second, 122 * time.Second}; !slices.Equal(askedAfter, want) {
+			t.Errorf("3 requests asked the gate after %v, want %v: once each, after the pause", askedAfter, want)
 		}
 		if took, want := time.Since(start), 3*time.Minute+2*time.Second; took != want {
 			t.Errorf("3 requests took %v, want %v: 3 closed gates and 2 pauses", took, want)
@@ -158,7 +165,7 @@ func TestJSONLDFetch_FollowsTheSlowPacer(t *testing.T) {
 	if err != nil || len(jobs) != 3 {
 		t.Fatalf("Fetch = %d jobs, %v; want 3: the pauses must not use up the timeout", len(jobs), err)
 	}
-	if sent := len(s.seen()) + s.robotsRequests(); gate.asked != sent || sent != 5 {
-		t.Errorf("%d requests, the gate was asked %d times; want 5 and 5", sent, gate.asked)
+	if sent := len(s.seen()) + s.robotsRequests(); len(gate.askedAt) != sent || sent != 5 {
+		t.Errorf("%d requests, the gate was asked %d times; want 5 and 5", sent, len(gate.askedAt))
 	}
 }

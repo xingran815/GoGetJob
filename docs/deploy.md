@@ -556,6 +556,9 @@ and a cron line (`crontab -e`), here every 6 hours:
 - **The poll goes first.** While `poll.sh` holds `data/poll.lock`, `discover`
   sends nothing and looks again every 30 s. The log says `discover: a poll is
   running`. A poll started by hand without `flock` is not seen.
+- In `poll.sh`, change `flock -n` to `flock -w 5` (wait up to 5 s). A look at the
+  lock takes some microseconds; with `-n`, a poll that starts in just that
+  moment is skipped.
 - The log has one line per board and ends with the summary:
 
   ```
