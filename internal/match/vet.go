@@ -3,15 +3,8 @@ package match
 // The vet of a job board that is not in the company list yet (issue #99): read
 // the board once and count its passes, the jobs that fit the owner. It asks
 // the pre-filter the poll asks, so a job the poll would drop is never a pass.
-// The rules and their tests are in vet_test.go.
-//
-//	one job ─┬─ the pre-filter drops it ───────────────────────────▶ no pass
-//	         ├─ a word of `title` in its title ────────────────────▶ pass
-//	         ├─ a word of `strong` in its JD ──────────────────────▶ pass
-//	         ├─ WeakNeeded different words of `weak` in its JD ────▶ pass
-//	         └─ else ──────────────────────────────────────────────▶ no pass
-//
-// JD = job description, the long text of a posting.
+// The diagram of the rules is in docs/design.md, "The vet"; their tests are in
+// vet_test.go. JD = job description, the long text of a posting.
 
 import (
 	"cmp"
