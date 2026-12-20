@@ -1,8 +1,9 @@
 package main
 
-// `gogetjob discover ...` finds job boards for the company list. So far it
-// has one command, `import` (issue #98); the rules and their tests are in
-// discover_test.go.
+// `gogetjob discover ...` finds job boards for the company list: `import`
+// loads a list of them as candidates (issue #98; rules: discover_test.go), and
+// without a further word it vets the candidates that wait (#100; rules:
+// internal/discover/run_test.go).
 
 import (
 	"context"
@@ -10,15 +11,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"gogetjob/internal/board"
+	"gogetjob/internal/discover"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -28,11 +33,41 @@ import (
 const maxBoardFieldLength = 500
 
 const discoverUsage = `usage:
+  gogetjob discover                 vet the candidates that wait: read each board once, slowly
   gogetjob discover import <file>   load a list of job boards as candidates; sends no request
                                     (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
 
-// runDiscover handles `gogetjob discover ...`. args are the words after
-// "discover". sources are the ATS clients, which check the form of a slug.
+// runDiscoverVets handles `gogetjob discover`: one run over the candidates that
+// are due. It prints the summary line to out, also when the run ends early.
+// Ctrl-C and SIGTERM end it at once and are no error; a second signal kills the
+// process.
+func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, out io.Writer) error {
+	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
+	if err != nil {
+		return err
+	}
+	_, maxBodyBytes, err := loadPollConfig(configPath)
+	if err != nil {
+		return err
+	}
+	cfg.Vet.Sources, err = initPollSourcesFromConfig(configPath, maxBodyBytes, prefilterPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop) // after the first signal, the next one kills again
+
+	summary, err := discover.Run(ctx, db, cfg, time.Now())
+	if ctx.Err() != nil {
+		log.Print("discover: stopped by a signal; the boards left are vetted in a later run")
+	}
+	fmt.Fprintln(out, summary)
+	return err
+}
+
+// runDiscover handles `gogetjob discover ...` with a further word. args are the
+// words after "discover". sources are the ATS clients, which check the form of a slug.
 // What it prints goes to out (main: os.Stdout).
 func runDiscover(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string, out io.Writer) error {
 	if len(args) == 0 {

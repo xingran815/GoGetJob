@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"gogetjob/internal/util"
 )
 
 // JSON-LD is not an ATS: it is the schema.org JobPosting block that many
@@ -293,6 +295,9 @@ func (j *JSONLD) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	// 3. The pages that are missing or old. The cache is saved even when
 	// this stops early, so the next poll goes on from here.
 	pages := j.readJobPages(ctx, httpClient, slug, board, cache, jobURLs)
+	if pages.stoppedBy != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		pages.stoppedBy = context.DeadlineExceeded // ctx.Err() of WithAnswerTimeout says Canceled
+	}
 	if err := j.saveCacheIfChanged(slug, cache); err != nil {
 		return nil, err
 	}
@@ -491,7 +496,7 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 			return pages
 		}
 		if reason != nil && pages.firstFailure == "" && result != jobPageRateLimited {
-			pages.firstFailure = pageURL + ": " + reason.Error()
+			pages.firstFailure = shownPageURL(pageURL) + ": " + reason.Error()
 		}
 		switch result {
 		case jobPageHasJob:
@@ -499,7 +504,7 @@ func (j *JSONLD) readJobPages(ctx context.Context, httpClient *http.Client, slug
 		case jobPageHasNoJob:
 			cache.setNoJob(pageURL, j.now())
 		case jobPageRateLimited:
-			pages.rateLimitedBy = fmt.Errorf("%s: %w", pageURL, reason)
+			pages.rateLimitedBy = fmt.Errorf("%s: %w", shownPageURL(pageURL), reason)
 			return pages
 		case jobPageFailed:
 			// A page read before keeps its old entry and read time, so it
@@ -578,7 +583,7 @@ func (j *JSONLD) waitForPage(ctx context.Context, httpClient *http.Client, i int
 	if !hasTimeLeft(ctx, pause+httpClient.Timeout) {
 		return true, nil
 	}
-	if err := sleepContext(ctx, pause); err != nil {
+	if err := pacer.pauseFor(ctx, pause); err != nil {
 		return false, err
 	}
 	pacer.markRequestSent() // the pause above was at least the pacer's
@@ -604,8 +609,15 @@ func (j *JSONLD) countFailedRead(slug string, cache *jsonLDCache, pageURL string
 		return
 	}
 	cache.setNoJob(pageURL, j.now())
-	log.Printf("jsonld %s: page %s failed %d reads in a row; stored as no job here until its next refresh; last reason: %v", slug, pageURL, failures, reason)
+	log.Printf("jsonld %s: page %s failed %d reads in a row; stored as no job here until its next refresh; last reason: %v", slug, shownPageURL(pageURL), failures, reason)
 }
+
+// maxShownURLRunes is how many characters of a page URL a message shows.
+const maxShownURLRunes = 500
+
+// shownPageURL is pageURL for a log line or an error. The site chose it, so it
+// can be endless or hold the start of a terminal command.
+func shownPageURL(pageURL string) string { return util.OneLine(pageURL, maxShownURLRunes) }
 
 // sleepContext waits for d, or less when ctx ends first.
 func sleepContext(ctx context.Context, d time.Duration) error {

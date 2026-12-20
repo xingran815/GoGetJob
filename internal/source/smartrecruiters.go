@@ -514,8 +514,10 @@ func appendWorkplace(location, word string) string {
 // nonEmptyUniqueNames trims the names and drops empty ones and repeats.
 func nonEmptyUniqueNames(names ...string) []string {
 	var kept []string
+	isKept := map[string]bool{} // not slices.Contains: a site can send a million names
 	for _, name := range names {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(kept, name) {
+		if name = strings.TrimSpace(name); name != "" && !isKept[name] {
+			isKept[name] = true
 			kept = append(kept, name)
 		}
 	}

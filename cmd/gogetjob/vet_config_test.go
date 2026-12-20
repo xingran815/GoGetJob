@@ -1,7 +1,7 @@
 package main
 
-// Tests for issue #99: the block `discover` of the config file and the words
-// file of a vet. All words are made up.
+// Tests for issues #99 and #100: the block `discover` of the config file and
+// the words file of a vet. All words are made up.
 
 import (
 	"os"
@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gogetjob/internal/discover"
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/store"
@@ -149,8 +150,74 @@ func TestLoadVetConfig_NeedsThePrefilterFile(t *testing.T) {
 	}
 }
 
+// defaultTestDiscoverConfig is the same for a whole run.
+func defaultTestDiscoverConfig() discover.Config {
+	return discover.Config{
+		Vet:             defaultTestVetConfig(),
+		RequestDelay:    5 * time.Second,
+		RequestJitter:   2 * time.Second,
+		MaxBoardsPerRun: 500,
+		PollLock:        "data/poll.lock",
+		PollWait:        30 * time.Second,
+	}
+}
+
+func TestLoadDiscoverConfig_Values(t *testing.T) {
+	tests := []struct {
+		name         string
+		discoverKeys string
+		change       func(cfg *discover.Config) // what differs from the defaults
+	}{
+		{"no key: the defaults", "", func(*discover.Config) {}},
+		{"every key set", "  request_delay: 9s\n  request_jitter: 4s\n  max_boards_per_run: 7\n  poll_lock: /tmp/my.lock\n  poll_wait: 1m\n  strong_passes: 2\n",
+			func(cfg *discover.Config) {
+				cfg.RequestDelay, cfg.RequestJitter, cfg.PollWait = 9*time.Second, 4*time.Second, time.Minute
+				cfg.MaxBoardsPerRun, cfg.PollLock = 7, "/tmp/my.lock"
+				cfg.Vet.Rules.StrongPasses = 2
+			}},
+		{"0 means none, not the default", "  request_delay: 0s\n  request_jitter: 0s\n  max_boards_per_run: 0\n",
+			func(cfg *discover.Config) { cfg.RequestDelay, cfg.RequestJitter, cfg.MaxBoardsPerRun = 0, 0, 0 }},
+		{"an empty poll_lock switches the check off", "  poll_lock: \"\"\n",
+			func(cfg *discover.Config) { cfg.PollLock = "" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			configPath, prefilterPath := writeVetFiles(t, test.discoverKeys)
+			want := defaultTestDiscoverConfig()
+			test.change(&want)
+
+			cfg, err := loadDiscoverConfig(configPath, prefilterPath)
+			if err != nil {
+				t.Fatalf("loadDiscoverConfig: %v", err)
+			}
+			if !reflect.DeepEqual(cfg, want) {
+				t.Errorf("cfg = %+v\nwant  %+v", cfg, want)
+			}
+		})
+	}
+}
+
+func TestLoadDiscoverConfig_Mistakes(t *testing.T) {
+	for _, test := range []struct{ name, discoverKeys, wantErr string }{
+		{"negative request_delay", "  request_delay: -1s\n", "discover.request_delay: must not be negative"},
+		{"request_jitter without a unit", "  request_jitter: 2\n", "discover.request_jitter: "},
+		{"negative max_boards_per_run", "  max_boards_per_run: -1\n", "discover.max_boards_per_run: must not be negative"},
+		// It would look at the lock without a pause.
+		{"poll_wait 0s", "  poll_wait: 0s\n", "discover.poll_wait: must be greater than 0"},
+		{"a mistake in a key of the vet", "  strong_passes: 0\n", "discover.strong_passes: must be greater than 0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configPath, prefilterPath := writeVetFiles(t, test.discoverKeys)
+			_, err := loadDiscoverConfig(configPath, prefilterPath)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) || !strings.Contains(err.Error(), configPath) {
+				t.Errorf("err = %v, want %q and the file name in it", err, test.wantErr)
+			}
+		})
+	}
+}
+
 // config.yaml shows each key of `discover` commented out, with its default.
-func TestLoadVetConfig_RepoFileShowsTheDefaults(t *testing.T) {
+func TestLoadDiscoverConfig_RepoFileShowsTheDefaults(t *testing.T) {
 	repoConfig, err := os.ReadFile("../../config.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -170,15 +237,15 @@ func TestLoadVetConfig_RepoFileShowsTheDefaults(t *testing.T) {
 		}
 		keys += "  " + shownKey[1] + "\n"
 	}
-	if len(shownKeys) != 7 || wordsKey != "words: "+defaultVetWordsPath {
-		t.Errorf("config.yaml shows %d keys of discover and %q, want 7 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
+	if len(shownKeys) != 12 || wordsKey != "words: "+defaultVetWordsPath {
+		t.Errorf("config.yaml shows %d keys of discover and %q, want 12 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
 	}
 	configPath, prefilterPath := writeVetFiles(t, keys)
-	cfg, err := loadVetConfig(configPath, prefilterPath)
+	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
 	if err != nil {
-		t.Fatalf("loadVetConfig with the keys of config.yaml: %v", err)
+		t.Fatalf("loadDiscoverConfig with the keys of config.yaml: %v", err)
 	}
-	if want := defaultTestVetConfig(); !reflect.DeepEqual(cfg, want) {
+	if want := defaultTestDiscoverConfig(); !reflect.DeepEqual(cfg, want) {
 		t.Errorf("the keys config.yaml shows give %+v\nthe defaults are %+v", cfg, want)
 	}
 }

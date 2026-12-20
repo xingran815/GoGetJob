@@ -147,9 +147,9 @@ serve:
   # addr: 127.0.0.1:8080
 
 discover:
-  # The vet of a job board that is not in the company list yet: read it once
-  # and count its passes, the jobs that fit you. No command uses these keys
-  # yet (#100 will). The passes decide what happens with the board:
+  # `gogetjob discover` vets the job boards that wait as candidates for the
+  # company list: it reads each one once and counts its passes, the jobs that
+  # fit you. The passes decide what happens with the board:
   #   strong_passes or more ─▶ added without a question
   #   fewer, at least 1     ─▶ you are asked
   #   0                     ─▶ vetted again after revet_after
@@ -183,6 +183,24 @@ discover:
   # A vet that did not finish (a 429, a board that is down) is tried again
   # after this time. A Go duration: 24h. Must be greater than 0.
   # retry_after: 24h
+
+  # A worker's pause before every request except its first, also between two
+  # boards: request_delay plus a random part between 0 and request_jitter.
+  # There is one worker per ATS. Go durations: 5s. 0s = none.
+  # request_delay: 5s
+  # request_jitter: 2s
+
+  # Most boards in one run, the ones found first go first. The others wait for
+  # the next run. 0 = none.
+  # max_boards_per_run: 500
+
+  # The file that poll.sh locks while a poll runs (docs/deploy.md), relative to
+  # the folder the command runs in. While it is locked, no request goes out.
+  # "" = send requests during a poll too.
+  # poll_lock: data/poll.lock
+
+  # A poll is running: look again after this time. Must be greater than 0.
+  # poll_wait: 30s
 
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one

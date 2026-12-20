@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gogetjob/internal/discover"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
 )
@@ -291,5 +292,48 @@ func TestDiscoverImport_ADatabaseErrorStopsTheImport(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Errorf("err = %v, want a database error that names line 2", err)
+	}
+}
+
+// twoRequestBoard plays a client that sends two requests per board and notes
+// when they went out.
+type twoRequestBoard struct{ sentAt []time.Time }
+
+func (b *twoRequestBoard) Name() string { return "lever" }
+
+func (b *twoRequestBoard) Fetch(ctx context.Context, _ string) ([]source.Job, error) {
+	for range 2 {
+		if err := source.WaitBeforeRequest(ctx); err != nil {
+			return nil, err
+		}
+		b.sentAt = append(b.sentAt, time.Now())
+	}
+	return nil, nil
+}
+
+// The pause of the config file reaches the requests (#100). A real clock:
+// internal/discover/run_test.go has the exact rules.
+func TestDiscover_PausesAsTheConfigFileSays(t *testing.T) {
+	configPath, prefilterPath := writeVetFiles(t, "  request_delay: 60ms\n  request_jitter: 20ms\n  poll_lock: \"\"\n")
+	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &twoRequestBoard{}
+	cfg.Vet.Sources = map[string]source.Source{"lever": client}
+	db := newTestDB(t)
+	runImport(t, db, "lever one-co\nlever two-co\n") // made up
+
+	if _, err := discover.Run(t.Context(), db, cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(client.sentAt) != 4 {
+		t.Fatalf("%d requests, want 4: 2 boards with 2 each", len(client.sentAt))
+	}
+	for i := 1; i < len(client.sentAt); i++ {
+		if gap := client.sentAt[i].Sub(client.sentAt[i-1]); gap < 60*time.Millisecond {
+			t.Errorf("request %d came %v after the one before, want at least 60ms", i+1, gap)
+		}
 	}
 }

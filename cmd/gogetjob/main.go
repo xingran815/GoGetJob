@@ -10,8 +10,10 @@
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
 //	                   (the page /companies of serve does it too)
-//	gogetjob discover  discover import <file>: load a list of job boards as
-//	                   candidates for the company list; sends no request
+//	gogetjob discover  read the job boards that wait as candidates for the
+//	                   company list, slowly, and judge them (cron);
+//	                   discover import <file>: load a list of job boards as
+//	                   candidates; sends no request
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
 //	                   only); never migrates the database. Its page
@@ -148,9 +150,15 @@ func main() {
 			log.Fatal(err)
 		}
 	case "discover":
-		// The clients only check the slugs here.
-		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
-		if err := runDiscover(context.Background(), db, sources, flag.Args()[1:], os.Stdout); err != nil {
+		var err error
+		if flag.NArg() == 1 {
+			err = runDiscoverVets(db, *configPath, *prefilterPath, os.Stdout)
+		} else {
+			// The clients only check the slugs here.
+			sources := initSources(nil, 0, nil, source.JSONLDConfig{})
+			err = runDiscover(context.Background(), db, sources, flag.Args()[1:], os.Stdout)
+		}
+		if err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
