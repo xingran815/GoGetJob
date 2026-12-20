@@ -513,7 +513,7 @@ scp profile/discover.yaml <vm>:gogetjob/profile/discover.yaml
 | `strong` | in the job description | 1 |
 | `weak` | in the job description | `weak_needed` (3) different ones |
 
-- The vet uses `profile/prefilter.yaml` too: a job the poll would drop is never
+- The vet uses `profile/prefilter.yaml` too: a job the pre-filter drops is never
   a pass. Without either file the vet stops and names the missing one.
 - Broken YAML, an unknown key or three empty lists are an error that names the
   file, and the line when one line is wrong.

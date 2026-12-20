@@ -125,6 +125,20 @@ func TestLoadVetConfig_DefaultDeadlines(t *testing.T) {
 	}
 }
 
+// weak_needed is 3 by default, and the test file has 2 weak words.
+func TestLoadVetConfig_WarnsWhenTheWeakListIsTooShort(t *testing.T) {
+	for discoverKeys, wantWarning := range map[string]bool{"": true, "  weak_needed: 2\n": false} {
+		logOutput := captureLog(t)
+		configPath, prefilterPath := writeVetFiles(t, discoverKeys)
+		if _, err := loadVetConfig(configPath, prefilterPath); err != nil {
+			t.Fatalf("loadVetConfig: %v", err)
+		}
+		if got := strings.Contains(logOutput.String(), "the list weak has 2 words"); got != wantWarning {
+			t.Errorf("with the keys %q: warned = %v, want %v; log: %s", discoverKeys, got, wantWarning, logOutput)
+		}
+	}
+}
+
 // The poll skips the pre-filter without its file. A vet cannot: every job of
 // every place would count.
 func TestLoadVetConfig_NeedsThePrefilterFile(t *testing.T) {

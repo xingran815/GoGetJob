@@ -72,6 +72,11 @@ func requestPacerFrom(ctx context.Context) *RequestPacer {
 	return pacer
 }
 
+// PauseBeforeDeadline makes the pause that is due now, for a caller that gives
+// the next request a deadline of its own: call it before the deadline starts,
+// so that the pause does not use it up. Without a pacer in ctx it does nothing.
+func PauseBeforeDeadline(ctx context.Context) { requestPacerFrom(ctx).Pause(ctx) }
+
 // WaitBeforeRequest is called by every Source right before each request
 // it sends: it pauses when the worker's pacer (in ctx) says a pause is due,
 // then records the request. When ctx has ended it records nothing and

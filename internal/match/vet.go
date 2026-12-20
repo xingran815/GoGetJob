@@ -2,7 +2,12 @@ package match
 
 // The vet of a job board that is not in the company list yet (issue #99): read
 // the board once and count its passes, the jobs that fit the owner. It asks
-// the pre-filter the poll asks, so a job the poll would drop is never a pass.
+// the pre-filter the poll asks, so a job the poll would drop is no pass.
+//
+// A pass by title is judged only by what the list shows: on Workday the real
+// place ("2 Locations") and the employment type come with the JD, which such a
+// job does not need.
+//
 // The diagram of the rules is in docs/design.md, "The vet"; their tests are in
 // vet_test.go. JD = job description, the long text of a posting.
 
@@ -12,7 +17,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -95,10 +99,11 @@ type VetConfig struct {
 // the result, which decides the status it returns (store.SaveVetResult). now
 // is the run's clock, as in the stages. A board that fails is a result too.
 // An error means that nothing was saved: no client for the ATS, a cancelled
-// ctx, or the database.
+// ctx, a database error, or the status changed and no longer allows a vet
+// (store.ErrCandidateRefused).
 //
-// The caller puts the pause between two requests into ctx
-// (source.WithRequestPacer).
+// A pacer in ctx (source.WithRequestPacer) spaces the requests. Between two
+// boards, and between two JDs, its pause is outside the deadlines.
 func VetCandidate(ctx context.Context, db *sql.DB, candidate store.Candidate, cfg VetConfig, now time.Time) (store.VetResult, store.CandidateStatus, error) {
 	client, ok := cfg.Sources[candidate.ATS]
 	if !ok {
@@ -120,14 +125,17 @@ func VetCandidate(ctx context.Context, db *sql.DB, candidate store.Candidate, cf
 // when the list has no JDs (source.DetailFetcher) does it ask for some.
 func vetBoard(ctx context.Context, client source.Source, slug string, cfg VetConfig) store.VetResult {
 	jobs, err := fetchBoard(ctx, client, slug, cfg.FetchTimeout)
-	if errors.Is(err, source.ErrNotFound) {
+	// After the first page a 404 is only about a later request: the board exists.
+	if errors.Is(err, source.ErrNotFound) && !errors.Is(err, source.ErrAfterFirstPage) {
 		return store.VetResult{IsFinished: true, Error: source.ErrNotFound.Error()}
 	}
+	var result store.VetResult
 	if err != nil {
-		return store.VetResult{Error: vetErrorText(err)}
+		setVetError(&result, err)
+		return result
 	}
 
-	result := store.VetResult{JobsSeen: len(jobs)}
+	result.JobsSeen = len(jobs)
 	jdFetcher, isListWithoutJDs := client.(source.DetailFetcher)
 	var jobsToRead []source.Job
 	for _, job := range jobs {
@@ -156,6 +164,7 @@ func fetchBoard(ctx context.Context, client source.Source, slug string, timeout 
 	if slowSource, ok := client.(source.SlowSource); ok {
 		timeout = slowSource.FetchTimeout()
 	}
+	source.PauseBeforeDeadline(ctx)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return client.Fetch(ctx, slug)
@@ -190,32 +199,33 @@ func weakTitlesFirst(jobs []source.Job, weakWords []string) []source.Job {
 }
 
 // readJDs asks for the JDs of jobs one by one and adds what it finds to
-// result. The first line that fits ends it:
+// result. It ends the vet at
 //
-//	the passes reach StrongPasses       → finished
-//	MaxJDsPerBoard requests were sent   → finished, with the passes so far
-//	a 429                               → not finished
-//	MaxFailedInARow requests failed     → not finished
-//	no job is left                      → finished
-//	… and every request failed          → not finished: "0 passes" would be a guess
+//	a 429                                    not finished
+//	MaxFailedInARow failed requests in a row not finished
+//
+// and stops reading at StrongPasses passes, at MaxJDsPerBoard requests, or
+// after the last job. Then the vet is finished, with the passes so far, but
+// not when every request failed: "0 passes" would be a guess.
 func readJDs(ctx context.Context, jdFetcher source.DetailFetcher, slug string, jobs []source.Job, cfg VetConfig, result *store.VetResult) {
-	failedInARow := 0
+	failedRequests, failedInARow := 0, 0
 	var lastFailure error
 	for sentRequests, job := range jobs {
 		if result.Passes >= cfg.Rules.StrongPasses || sentRequests >= cfg.MaxJDsPerBoard || ctx.Err() != nil {
 			break
 		}
+		source.PauseBeforeDeadline(ctx)
 		detail, err := fetchOneDetail(ctx, jdFetcher, keptJob{Slug: slug, SourceJobID: job.SourceJobID, URL: job.URL}, cfg.RequestTimeout)
 		if errors.Is(err, source.ErrRateLimited) {
-			result.Error = vetErrorText(err)
+			setVetError(result, err)
 			return
 		}
 		if err != nil {
-			log.Printf("match: vet board=%q job=%q: job description not read: %v", slug, job.SourceJobID, err)
 			lastFailure = err
+			failedRequests++
 			failedInARow++
 			if failedInARow >= cfg.MaxFailedInARow {
-				result.Error = vetErrorText(fmt.Errorf("%d job descriptions in a row could not be read, the last one: %w", failedInARow, err))
+				setVetError(result, fmt.Errorf("%d job descriptions in a row could not be read, the last one: %w", failedInARow, err))
 				return
 			}
 			continue
@@ -230,16 +240,20 @@ func readJDs(ctx context.Context, jdFetcher source.DetailFetcher, slug string, j
 			addPass(result, job)
 		}
 	}
-	if lastFailure != nil && result.JDsRead == 0 {
-		result.Error = vetErrorText(fmt.Errorf("no job description could be read, the last one: %w", lastFailure))
-		return
+	if failedRequests > 0 {
+		setVetError(result, fmt.Errorf("%d of %d job descriptions could not be read, the last one: %w",
+			failedRequests, failedRequests+result.JDsRead, lastFailure))
 	}
-	result.IsFinished = true
+	result.IsFinished = failedRequests == 0 || result.JDsRead > 0
 }
 
 // maxVetErrorRunes is how many characters of an error candidates.vet_error
 // keeps, as many as companies.last_error.
 const maxVetErrorRunes = 500
 
-// vetErrorText is what candidates.vet_error keeps of err.
-func vetErrorText(err error) string { return util.OneLine(err.Error(), maxVetErrorRunes) }
+// setVetError notes in result what went wrong. It does not decide whether the
+// vet is finished.
+func setVetError(result *store.VetResult, err error) {
+	result.Error = util.OneLine(err.Error(), maxVetErrorRunes)
+	result.IsRateLimited = errors.Is(err, source.ErrRateLimited)
+}

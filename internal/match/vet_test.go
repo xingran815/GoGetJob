@@ -10,9 +10,11 @@ package match
 //     StrongPasses passes, MaxJDsPerBoard requests, or the last job.
 //   - What a JD request brings (place, employment type) goes through the
 //     pre-filter too, as in the detail stage.
-//   - A 429, MaxFailedInARow failed JD requests in a row, or a failed list: the
-//     vet did not finish. Only an unknown board is finished with an error.
-//   - A cancelled run saves nothing.
+//   - A 429, MaxFailedInARow failed JD requests in a row, no JD read at all, or
+//     a failed list: the vet did not finish. An unknown board is finished.
+//   - A pause between two requests does not use up a deadline.
+//   - A cancelled run saves nothing, and neither does a vet whose candidate the
+//     owner decided on in the meantime.
 //
 // JD = job description. All boards, words and places here are made up.
 
@@ -24,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gogetjob/internal/source"
@@ -298,8 +301,8 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 	}
 }
 
-// A job the poll would drop is never a pass: the detail stage drops a job
-// whose real place or employment type comes only with its JD.
+// The detail stage drops a job whose real place or employment type comes only
+// with its JD, so the vet does not count it.
 func TestVetCandidate_TheJDRequestBringsADroppedPlaceOrType(t *testing.T) {
 	board := newBoardWithoutJDs([]string{"Engineer", "Analyst", "Writer"})
 	board.details["1"] = source.Detail{Description: passingJD, Location: "Freedonia"}
@@ -337,12 +340,12 @@ func TestVetCandidate_FinishedIsSavedWithItsFirstPasses(t *testing.T) {
 	}
 }
 
-// Every row but the first two did not finish: such a vet never says no_match,
-// "0 passes".
+// A vet that did not finish never says no_match, "0 passes".
 func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 	var (
 		errNotFound    = fmt.Errorf("lever acme: status 404: %w", source.ErrNotFound)
 		errRateLimited = fmt.Errorf("lever acme: status 429 (no Retry-After): %w", source.ErrRateLimited)
+		errLaterPage   = fmt.Errorf("lever acme: %w: status 404: %w", source.ErrAfterFirstPage, source.ErrNotFound)
 		errServer      = errors.New("lever acme: status 500")
 	)
 	boardWithDetailErrs := func(errs map[string]error) *fakeBoardWithoutJDs {
@@ -362,7 +365,7 @@ func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 		{"unknown board", &fakeBoard{listErr: errNotFound}, store.CandidateNoMatch, "board not found", 0},
 		{"failed JD requests, but never 3 in a row",
 			boardWithDetailErrs(map[string]error{"1": errServer, "2": errServer, "4": errServer, "5": errServer, "7": errServer}),
-			store.CandidateNoMatch, "", 2},
+			store.CandidateNoMatch, "5 of 7 job descriptions could not be read, the last one: lever acme: status 500", 2},
 
 		// --- not finished ---
 		{"429 on the list", &fakeBoard{listErr: errRateLimited}, store.CandidateIncomplete, "rate limited", 0},
@@ -370,11 +373,12 @@ func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 		{"3 failed JD requests in a row",
 			boardWithDetailErrs(map[string]error{"2": errServer, "3": errServer, "4": errNotFound}),
 			store.CandidateIncomplete, "3 job descriptions in a row could not be read", 1},
+		{"404 on a later page of the list", &fakeBoard{listErr: errLaterPage}, store.CandidateIncomplete, "after the first page: status 404", 0},
 		{"any other failure of the list", &fakeBoard{listErr: errServer}, store.CandidateIncomplete, "status 500", 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, saved := vetNewCandidate(t, test.client, testVetConfig())
+			result, saved := vetNewCandidate(t, test.client, testVetConfig())
 			if saved.Status != test.wantStatus || saved.JDsRead != test.wantJDs {
 				t.Errorf("status = %q with %d JDs read, want %q with %d", saved.Status, saved.JDsRead, test.wantStatus, test.wantJDs)
 			}
@@ -384,6 +388,9 @@ func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 			}
 			if !isErrorRight {
 				t.Errorf("vet_error = %q, want %q", saved.VetError, test.wantError)
+			}
+			if wantRateLimited := test.wantError == "rate limited"; result.IsRateLimited != wantRateLimited {
+				t.Errorf("IsRateLimited = %v, want %v", result.IsRateLimited, wantRateLimited)
 			}
 			wantNextVet := vetNow.Add(6 * time.Hour) // RetryAfter
 			if test.wantStatus == store.CandidateNoMatch {
@@ -418,15 +425,28 @@ func TestVetCandidate_NoRequestAfterTheStop(t *testing.T) {
 	}
 }
 
-// A small board has fewer jobs than MaxFailedInARow. When none of its JDs
-// could be read, "0 passes" would be a guess.
+// A small board has fewer jobs than MaxFailedInARow, and a small cap sends
+// fewer requests. When none of them brought a JD, "0 passes" would be a guess.
 func TestVetCandidate_NoJDCouldBeReadIsNotFinished(t *testing.T) {
-	board := newBoardWithoutJDs([]string{"Engineer", "Analyst"})
-	board.details = nil // an empty JD is a failed request too
+	for _, test := range []struct {
+		name           string
+		maxJDsPerBoard int
+		titles         []string
+	}{
+		{"all 2 jobs of the board", 50, []string{"Engineer", "Analyst"}},
+		{"all 2 requests the cap allows", 2, []string{"Engineer", "Analyst", "Writer", "Driver"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testVetConfig()
+			cfg.MaxJDsPerBoard = test.maxJDsPerBoard
+			board := newBoardWithoutJDs(test.titles)
+			board.details = nil // an empty JD is a failed request too
 
-	result, saved := vetNewCandidate(t, board, testVetConfig())
-	if result.IsFinished || saved.Status != store.CandidateIncomplete || !strings.Contains(saved.VetError, "no job description could be read") {
-		t.Errorf("finished = %v, status = %q, vet_error = %q; want an incomplete vet that says why", result.IsFinished, saved.Status, saved.VetError)
+			_, saved := vetNewCandidate(t, board, cfg)
+			if saved.Status != store.CandidateIncomplete || !strings.Contains(saved.VetError, "2 of 2 job descriptions could not be read") {
+				t.Errorf("status = %q, vet_error = %q; want an incomplete vet that says why", saved.Status, saved.VetError)
+			}
+		})
 	}
 }
 
@@ -478,6 +498,16 @@ func TestVetCandidate_NothingIsSaved(t *testing.T) {
 			t.Errorf("JD requests = %d, want none after the cancel", len(board.asked))
 		}
 	})
+	t.Run("the board was added by hand in the meantime", func(t *testing.T) {
+		// SaveVetResult knows which rows are closed; its tests are in internal/store.
+		unknown := before
+		unknown.ID = 99
+		cfg := testVetConfig()
+		cfg.Sources = map[string]source.Source{"lever": &fakeBoard{}}
+		if _, _, err := VetCandidate(t.Context(), db, unknown, cfg, vetNow); !errors.Is(err, store.ErrUnknownCandidate) {
+			t.Errorf("err = %v, want the error of SaveVetResult", err)
+		}
+	})
 	t.Run("no client for the ATS", func(t *testing.T) {
 		if _, _, err := VetCandidate(t.Context(), db, before, testVetConfig(), vetNow); err == nil || !strings.Contains(err.Error(), `no client for ats "lever"`) {
 			t.Errorf("err = %v, want it to name the ATS", err)
@@ -497,19 +527,29 @@ func TestVetCandidate_NothingIsSaved(t *testing.T) {
 // 5. Deadlines
 // ---------------------------------------------------------------------------
 
-// deadlineBoard notes the time each request may take.
+// deadlineBoard notes how much time each request has when it goes out.
 type deadlineBoard struct {
 	fakeBoardWithoutJDs
-	listTime, jdTime time.Duration
+	timesLeft []time.Duration
+}
+
+// noteTimeLeft begins a request as every real client does.
+func (b *deadlineBoard) noteTimeLeft(ctx context.Context) {
+	if source.WaitBeforeRequest(ctx) != nil {
+		b.timesLeft = append(b.timesLeft, 0) // the pause used up the deadline
+		return
+	}
+	deadline, _ := ctx.Deadline()
+	b.timesLeft = append(b.timesLeft, time.Until(deadline))
 }
 
 func (b *deadlineBoard) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
-	b.listTime = timeLeft(ctx)
+	b.noteTimeLeft(ctx)
 	return b.fakeBoardWithoutJDs.Fetch(ctx, slug)
 }
 
 func (b *deadlineBoard) FetchDetail(ctx context.Context, slug string, ref source.JobRef) (source.Detail, error) {
-	b.jdTime = timeLeft(ctx)
+	b.noteTimeLeft(ctx)
 	return b.fakeBoardWithoutJDs.FetchDetail(ctx, slug, ref)
 }
 
@@ -518,30 +558,34 @@ type slowDeadlineBoard struct{ deadlineBoard }
 
 func (b *slowDeadlineBoard) FetchTimeout() time.Duration { return time.Hour }
 
-func timeLeft(ctx context.Context) time.Duration {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return 0
-	}
-	return time.Until(deadline)
-}
-
-func TestVetCandidate_EveryRequestHasADeadline(t *testing.T) {
+// The pause is longer than both deadlines: inside one, it would fail the request.
+func TestVetBoard_EveryRequestHasItsWholeDeadline(t *testing.T) {
+	const pause, listDeadline, jdDeadline = time.Minute, 3 * time.Second, 2 * time.Second
 	cfg := testVetConfig()
-	cfg.FetchTimeout, cfg.RequestTimeout = 20*time.Minute, 10*time.Minute
-	isAbout := func(got, want time.Duration) bool { return got > want-time.Minute && got <= want }
+	cfg.FetchTimeout, cfg.RequestTimeout = listDeadline, jdDeadline
 
-	board := &deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer"})}
-	vetNewCandidate(t, board, cfg)
-	if !isAbout(board.listTime, cfg.FetchTimeout) || !isAbout(board.jdTime, cfg.RequestTimeout) {
-		t.Errorf("deadlines: list %v, JD %v; want %v, %v", board.listTime, board.jdTime, cfg.FetchTimeout, cfg.RequestTimeout)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := source.WithRequestPacer(t.Context(), source.NewRequestPacer(pause))
+		board := &deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer", "Analyst"})}
+		start := time.Now()
+		vetBoard(ctx, board, "acme", cfg)
+		vetBoard(ctx, board, "acme", cfg) // the next board of the same worker
 
-	slowBoard := &slowDeadlineBoard{deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer"})}}
-	vetNewCandidate(t, slowBoard, cfg)
-	if !isAbout(slowBoard.listTime, time.Hour) {
-		t.Errorf("list deadline of a slow source = %v, want its own: 1h", slowBoard.listTime)
-	}
+		want := []time.Duration{listDeadline, jdDeadline, jdDeadline, listDeadline, jdDeadline, jdDeadline}
+		if !slices.Equal(board.timesLeft, want) {
+			t.Errorf("time left per request = %v, want %v", board.timesLeft, want)
+		}
+		if took := time.Since(start); took != 5*pause {
+			t.Errorf("6 requests took %v, want 5 pauses: %v", took, 5*pause)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		board := &slowDeadlineBoard{deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer"})}}
+		vetBoard(t.Context(), board, "acme", cfg)
+		if want := []time.Duration{time.Hour, jdDeadline}; !slices.Equal(board.timesLeft, want) {
+			t.Errorf("a source with its own list deadline: time left = %v, want %v", board.timesLeft, want)
+		}
+	})
 }
 
 func TestVetWords_IsEmpty(t *testing.T) {

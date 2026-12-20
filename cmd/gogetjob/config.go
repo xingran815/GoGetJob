@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -746,69 +747,23 @@ func parsePrefilter(path string, data []byte) (cfg match.PrefilterConfig, err er
 
 // loadVetConfig reads what a vet of a job board needs: the block `discover` of
 // the config file at configPath, the words file it names, and the pre-filter
-// word lists at prefilterPath. A missing key gives the default (match.DefaultVet...).
-// The deadlines of the requests are those of the poll: poll.fetch_timeout and
-// detail.request_timeout. Without the pre-filter file a job in any place would
-// count, so unlike for the poll a missing one is an error.
+// word lists at prefilterPath. The deadlines of the requests are those of the
+// poll: poll.fetch_timeout and detail.request_timeout. Without the pre-filter
+// file a job in any place would count, so unlike for the poll a missing one is
+// an error.
 //
 // The caller fills in cfg.Sources, with the clients of a poll (initPollSources).
 func loadVetConfig(configPath, prefilterPath string) (cfg match.VetConfig, err error) {
+	// 1. The limits and the waits.
 	fc, err := readFileConfig(configPath)
 	if err != nil {
 		return cfg, err
 	}
-
-	// 1. The numbers. nil = key not set.
-	for _, number := range []struct {
-		key          string
-		value        *int
-		defaultValue int
-		lowest       int
-		into         *int
-	}{
-		{"strong_passes", fc.Discover.StrongPasses, match.DefaultVetStrongPasses, 1, &cfg.Rules.StrongPasses},
-		{"weak_needed", fc.Discover.WeakNeeded, match.DefaultVetWeakNeeded, 1, &cfg.WeakNeeded},
-		{"max_jds_per_board", fc.Discover.MaxJDsPerBoard, match.DefaultVetMaxJDsPerBoard, 0, &cfg.MaxJDsPerBoard},
-		{"max_failed_in_a_row", fc.Discover.MaxFailedInARow, match.DefaultVetMaxFailedInARow, 1, &cfg.MaxFailedInARow},
-	} {
-		*number.into = number.defaultValue
-		if number.value != nil {
-			*number.into = *number.value
-		}
-		if *number.into < number.lowest {
-			rule := "must be greater than 0"
-			if number.lowest == 0 {
-				rule = "must not be negative"
-			}
-			return cfg, fmt.Errorf("config %s: discover.%s: %s, got %d", configPath, number.key, rule, *number.into)
-		}
+	if cfg, err = fc.vetLimits(configPath); err != nil {
+		return cfg, err
 	}
 
-	// 2. The waits before the next vet.
-	for _, wait := range []struct {
-		key          string
-		text         string
-		defaultValue time.Duration
-		into         *time.Duration
-	}{
-		{"revet_after", fc.Discover.RevetAfter, match.DefaultVetRevetAfter, &cfg.Rules.RevetAfter},
-		{"retry_after", fc.Discover.RetryAfter, match.DefaultVetRetryAfter, &cfg.Rules.RetryAfter},
-	} {
-		*wait.into = wait.defaultValue
-		if wait.text == "" {
-			continue
-		}
-		d, err := time.ParseDuration(wait.text)
-		if err != nil {
-			return cfg, fmt.Errorf("config %s: discover.%s: %w", configPath, wait.key, err)
-		}
-		if d <= 0 {
-			return cfg, fmt.Errorf("config %s: discover.%s: must be greater than 0, got %s", configPath, wait.key, d)
-		}
-		*wait.into = d
-	}
-
-	// 3. The deadlines of the poll.
+	// 2. The deadlines of the poll.
 	pollCfg, _, err := loadPollConfig(configPath)
 	if err != nil {
 		return cfg, err
@@ -823,10 +778,15 @@ func loadVetConfig(configPath, prefilterPath string) (cfg match.VetConfig, err e
 	}
 	cfg.RequestTimeout = detailCfg.RequestTimeout
 
-	// 4. The two word list files.
-	cfg.Words, err = loadVetWords(cmp.Or(fc.Discover.Words, defaultVetWordsPath))
+	// 3. The two word list files.
+	wordsPath := cmp.Or(fc.Discover.Words, defaultVetWordsPath)
+	cfg.Words, err = loadVetWords(wordsPath)
 	if err != nil {
 		return cfg, err
+	}
+	if weakCount := len(cfg.Words.Weak); weakCount > 0 && weakCount < cfg.WeakNeeded {
+		log.Printf("discover: %s: the list weak has %d words, but discover.weak_needed is %d: no job can pass by it",
+			wordsPath, weakCount, cfg.WeakNeeded)
 	}
 	var isFound bool
 	cfg.Prefilter, isFound, err = loadPrefilter(prefilterPath)
@@ -834,6 +794,57 @@ func loadVetConfig(configPath, prefilterPath string) (cfg match.VetConfig, err e
 		err = fmt.Errorf("prefilter %s: file not found; without it a job in any place would count as a pass", prefilterPath)
 	}
 	return cfg, err
+}
+
+// vetLimits returns the numbers and the waits of the block `discover`, the
+// default for a missing key (match.DefaultVet...). path is for the errors.
+func (fc fileConfig) vetLimits(path string) (cfg match.VetConfig, err error) {
+	for _, number := range []struct {
+		key          string
+		value        *int // nil = key not set
+		defaultValue int
+		into         *int
+	}{
+		{"strong_passes", fc.Discover.StrongPasses, match.DefaultVetStrongPasses, &cfg.Rules.StrongPasses},
+		{"weak_needed", fc.Discover.WeakNeeded, match.DefaultVetWeakNeeded, &cfg.WeakNeeded},
+		{"max_jds_per_board", fc.Discover.MaxJDsPerBoard, match.DefaultVetMaxJDsPerBoard, &cfg.MaxJDsPerBoard},
+		{"max_failed_in_a_row", fc.Discover.MaxFailedInARow, match.DefaultVetMaxFailedInARow, &cfg.MaxFailedInARow},
+	} {
+		*number.into = number.defaultValue
+		if number.value != nil {
+			*number.into = *number.value
+		}
+		if *number.into < 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must not be negative, got %d", path, number.key, *number.into)
+		}
+		if *number.into == 0 && number.key != "max_jds_per_board" { // there 0 = titles only
+			return cfg, fmt.Errorf("config %s: discover.%s: must be greater than 0, got 0", path, number.key)
+		}
+	}
+
+	for _, wait := range []struct {
+		key          string
+		text         string // "" = key not set
+		defaultValue time.Duration
+		into         *time.Duration
+	}{
+		{"revet_after", fc.Discover.RevetAfter, match.DefaultVetRevetAfter, &cfg.Rules.RevetAfter},
+		{"retry_after", fc.Discover.RetryAfter, match.DefaultVetRetryAfter, &cfg.Rules.RetryAfter},
+	} {
+		*wait.into = wait.defaultValue
+		if wait.text == "" {
+			continue
+		}
+		d, err := time.ParseDuration(wait.text)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: discover.%s: %w", path, wait.key, err)
+		}
+		if d <= 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must be greater than 0, got %s", path, wait.key, d)
+		}
+		*wait.into = d
+	}
+	return cfg, nil
 }
 
 // loadVetWords reads the word lists of a vet from the YAML file at path (the

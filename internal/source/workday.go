@@ -261,7 +261,7 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if len(w.locationKeep) == 0 {
 		jobs, err := w.readAllPages(ctx, board, noFilter, firstPage)
 		if err != nil {
-			return nil, fmt.Errorf("workday %s: %w", slug, err)
+			return nil, fmt.Errorf("workday %s: %w: %w", slug, ErrAfterFirstPage, err)
 		}
 		return jobs, nil
 	}
@@ -269,7 +269,7 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	// 3. With them: the jobs in the wanted countries plus the remote jobs.
 	jobs, err := w.readFilteredBoard(ctx, board, slug, firstPage)
 	if err != nil {
-		return nil, fmt.Errorf("workday %s: %w", slug, err)
+		return nil, fmt.Errorf("workday %s: %w: %w", slug, ErrAfterFirstPage, err)
 	}
 	return jobs, nil
 }

@@ -215,6 +215,9 @@ func (s *SmartRecruiters) Fetch(ctx context.Context, slug string) ([]Job, error)
 		}
 
 		page, err := s.fetchListPage(ctx, slug, offset)
+		if err != nil && pageNumber > 1 {
+			err = fmt.Errorf("%w: %w", ErrAfterFirstPage, err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("smartrecruiters %s: %w", slug, err)
 		}

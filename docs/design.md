@@ -216,18 +216,21 @@ request. The vet asks for as few as it can:
 2. Ask for the JDs one by one, jobs with a `weak` word in the title first. Stop
    at `strong_passes` passes or after `max_jds_per_board` requests.
 3. The answer can bring the real place and employment type: the pre-filter
-   judges them again, as in the detail stage.
+   judges them again, as in the detail stage. A pass by title has no such
+   answer, so on Workday it can be a job the detail stage would drop.
 
 | What happened | Saved as |
 |---|---|
-| read to the end, or stopped in step 1 or 2 | finished: passes, `jobs_seen`, `jds_read` (answered requests), 3 `examples` |
+| read to the end, or stopped in step 1 or 2 | finished: `passes`, `jobs_seen`, `jds_read`, up to 3 `examples`; `vet_error` says how many JDs could not be read |
 | the board does not exist | finished, 0 passes, `vet_error` = `board not found` |
 | a 429 | not finished |
-| `max_failed_in_a_row` JD requests failed in a row, or every one of a small board | not finished |
+| `max_failed_in_a_row` JD requests failed in a row, or every JD request failed | not finished |
 | the list failed in another way | not finished |
 
-A vet that did not finish becomes `incomplete`, never `no_match`. A cancelled
-run saves nothing.
+- A vet that did not finish becomes `incomplete`, never `no_match`. A cancelled
+  run saves nothing.
+- `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
+  wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
 
 Config, block `discover` of `config.yaml`:
 
@@ -334,7 +337,7 @@ cmd/gogetjob/      entry point, subcommand wiring
 internal/source/   Source interface + greenhouse, lever, ashby
 internal/store/    SQLite access, migrations
 internal/poller/   scheduling of a poll run, worker pool, dedup, delisting
-internal/match/    hard filters + LLM scoring
+internal/match/    hard filters + LLM scoring, the vet of a new job board
 internal/notify/   Telegram
 internal/settings/ the files of the page /profile and their old versions
 internal/web/      web UI: handlers, templates, CSS (embedded into the binary)

@@ -1279,10 +1279,45 @@ func TestWorkday_ListStatuses(t *testing.T) {
 			client, _ := newTestWorkday(t, wdStatus(test.code))
 			jobs, err := client.Fetch(context.Background(), wdSlug)
 			checkSentinel(t, err, test.wantErr)
+			if errors.Is(err, ErrAfterFirstPage) {
+				t.Errorf("err = %v, but the first page failed", err)
+			}
 			if jobs != nil {
 				t.Errorf("jobs = %v, want nil", jobs)
 			}
 		})
+	}
+}
+
+// The first page answered, so the board exists: the error of a later request
+// says so, also beside ErrNotFound.
+func TestWorkday_LaterFailureIsMarked(t *testing.T) {
+	tests := []struct {
+		name         string
+		locationKeep []string // empty: the whole board, page by page
+	}{
+		{"page two of the whole board", nil},
+		{"query for the wanted countries", []string{"japan"}},
+	}
+	for _, test := range tests {
+		for _, status := range wdStatusCases {
+			t.Run(test.name+", "+status.name, func(t *testing.T) {
+				isFirstRequest := true
+				client, _ := newTestWorkday(t, wdListHandler(func(int, map[string][]string) string {
+					if !isFirstRequest {
+						return wdFail(status.code)
+					}
+					isFirstRequest = false
+					return wdPage(45, wdIDs("JR", 20), wdFacets(wdFacetWithCount("Country", 45, wdWorld...)))
+				}), test.locationKeep...)
+
+				_, err := client.Fetch(context.Background(), wdSlug)
+				checkSentinel(t, err, status.wantErr)
+				if !errors.Is(err, ErrAfterFirstPage) {
+					t.Errorf("err = %v, want ErrAfterFirstPage in it", err)
+				}
+			})
+		}
 	}
 }
 
