@@ -577,9 +577,9 @@ and a cron line (`crontab -e`), here every 6 hours:
   ```
 
 - `waiting`: approved boards that are not in the company list yet (0 after a
-  stopped run: not counted). The line before says why: `15 added today`, `backlog of 812 jobs`, `lever answered 429
-  in this run`, `-no-add`, or `they cannot be added, see above`.
-
+  stopped run: not counted). The lines before say why: `15 added today`,
+  `backlog of 812 jobs`, `lever answered 429 in this run`, `-no-add`, or
+  `they cannot be added, see above`.
 - `incomplete`: the board could not be read; it is tried again after
   `retry_after`. `stopped_hosts`: hosts that answered 429 (too many requests).
   Their other boards wait for the next run.
