@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -118,6 +119,23 @@ func TestDiscoverImport_ReadsOneBoardPerLine(t *testing.T) {
 				t.Errorf("printed %q, want %q", printed, wantPrinted)
 			}
 		})
+	}
+}
+
+// The vet takes the oldest candidates first, so the time must be right.
+func TestDiscoverImport_SavesWhenTheBoardWasFound(t *testing.T) {
+	db := newTestDB(t)
+	start := time.Now().Truncate(time.Second) // the database stores whole seconds
+
+	runImport(t, db, "lever example-co\n") // made up
+
+	candidate, err := store.LoadCandidate(context.Background(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAt, err := time.Parse(time.RFC3339, candidate.FoundAt)
+	if err != nil || foundAt.Before(start) || foundAt.After(time.Now()) {
+		t.Errorf("found at %q (%v), want the time of the import, %v", candidate.FoundAt, err, start)
 	}
 }
 

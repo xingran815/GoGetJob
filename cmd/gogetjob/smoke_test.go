@@ -45,14 +45,17 @@ func TestBinary_RunsOnAFreshDatabaseWithoutNetwork(t *testing.T) {
 	pollArgs := []string{"-db", dbPath, "-config", missingConfig, "-prefilter", missingPrefilter, "poll"}
 
 	boardList := filepath.Join(workDir, "boards.txt")
-	if err := os.WriteFile(boardList, []byte("lever example-co\nthis line is invalid\n"), 0o600); err != nil { // made up
+	if err := os.WriteFile(boardList, []byte("lever example-co\nworkday acme\n"), 0o600); err != nil { // made up
 		t.Fatal(err)
 	}
 
 	gogetjob.runWantExitZero(t, "-db", dbPath, "migrate")
 	gogetjob.runWantExitZero(t, "-db", dbPath, "migrate")
 	gogetjob.runWantExitZero(t, "-db", dbPath, "company", "list")
-	gogetjob.runWantExitZero(t, "-db", dbPath, "discover", "import", boardList)
+	imported, err := gogetjob.run(t, "-db", dbPath, "discover", "import", boardList)
+	if err != nil || !strings.Contains(string(imported), "added=1 ") || !strings.Contains(string(imported), `line 2: workday slug "acme"`) {
+		t.Errorf("discover import: %v, want exit 0, 1 board added and line 2 invalid; output:\n%s", err, imported)
+	}
 	gogetjob.runWantExitZero(t, pollArgs...)
 	if requests := proxy.requests.Load(); requests != 0 {
 		t.Errorf("gogetjob sent %d requests, want none: the database has no companies", requests)
