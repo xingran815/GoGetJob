@@ -1,0 +1,18 @@
+# Example of a list for `gogetjob discover import <file>` (#98).
+# All boards here are made up. Keep your own list outside git, e.g. in data/.
+#
+# One board per line: <ats> <slug> [name ...]
+# A word that starts with "#" begins a comment. The name may be missing.
+
+greenhouse example-compute Example Compute
+lever sample-robotics Sample Robotics GmbH   # a comment after the name
+ashby example-models                         # no name
+personio sample-cloud Sample Cloud
+smartrecruiters ExampleChips Example Chips
+
+# workday: tenant/wdN/site
+workday acme/wd1/AcmeCareers Acme
+
+# jsonld: the https list URL, a sitemap or a careers page. "#/job/" is part of
+# the slug, because no space is before it: only URLs that contain /job/ count.
+jsonld https://jobs.example.com/sitemap.xml#/job/ Example Systems

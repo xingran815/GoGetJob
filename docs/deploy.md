@@ -473,3 +473,38 @@ ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && flock -n data/poll.lock
 - The first log line says what runs:
   `poll: stages=score skipped=fetch,prefilter,detail,notify`.
 - An unknown name or an empty list exits with code 2 and runs nothing.
+
+## Import a list of job boards (#98)
+
+`discover import` loads a list of job boards as **candidates**: boards that
+are not in the company list yet (`docs/design.md`, "Candidates"). It sends no
+request, and the poll does not read candidates.
+
+```bash
+scp boards.txt <vm>:gogetjob/data/boards.txt
+ssh <vm> 'cd gogetjob && bin/gogetjob discover import data/boards.txt'
+```
+
+One board per line, with the words of `company add`; the name may be missing.
+Example: `docs/boards.example.txt`.
+
+```
+# comment
+<ats> <slug> [name ...]      # a comment
+```
+
+It prints one summary line, then one line per invalid line:
+
+```
+discover import: added=412 company=9 candidate=30 invalid=2
+line 17: unknown ats "greenhous"
+line 80: workday slug "acme": slug has 1 parts, want 3: tenant/wdN/site, like acme/wd1/AcmeCareers
+```
+
+- `company`, `candidate`: the board is one already, so nothing changed. The
+  same file can be imported again at any time.
+- A word that starts with `#` begins a comment, so a name cannot have one
+  (`Studio #5`). A `#` inside a word stays, as in a `jsonld` slug.
+- Invalid lines are left out and the exit code is still 0. It is 1 when the
+  file cannot be read or the database fails; after a database error, import
+  the file again.

@@ -67,6 +67,8 @@ go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby
 go run ./cmd/gogetjob company list       # with the ids and each board's last error
 go run ./cmd/gogetjob company deactivate <id>   # the poll skips the board; its listed jobs are delisted at once
 go run ./cmd/gogetjob company activate <id>     # the poll reads the board again; the next good fetch lists its jobs again
+go run ./cmd/gogetjob discover import <file>    # load a list of boards as candidates; sends no request
+                                                # one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt
 go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>, /companies; Ctrl-C stops it
                                  # with the two TELEGRAM_ variables set, it also receives the taps on the alerts
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
