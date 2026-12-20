@@ -82,7 +82,7 @@ func (r Resolver) Resolve(ctx context.Context, website string) (Resolution, erro
 }
 
 // errNoRequestLeft ends a search: it has sent MaxRequests requests.
-var errNoRequestLeft = errors.New("not read, the limit of requests is reached")
+var errNoRequestLeft = errors.New("the limit of requests is reached")
 
 // websiteSearch is one Resolve.
 type websiteSearch struct {
@@ -102,6 +102,9 @@ func (s *websiteSearch) readPage(ctx context.Context, address *url.URL, isFirst 
 		if s.foundBoard(address) {
 			return nil
 		}
+		if isJobSite(address) {
+			return fmt.Errorf("%s: shows the jobs of many companies, such a site is not read", address.Redacted())
+		}
 		if s.requestsSent >= s.MaxRequests {
 			return fmt.Errorf("%s: %w: %d requests", address.Redacted(), errNoRequestLeft, s.MaxRequests)
 		}
@@ -114,12 +117,15 @@ func (s *websiteSearch) readPage(ctx context.Context, address *url.URL, isFirst 
 			s.searchPage(page, isFirst)
 			return nil
 		}
-		address = redirectTo
-		if isFirst {
-			s.sites = append(s.sites, siteOf(address)) // the company moved to this host
-		} else {
-			s.noteJobSystem(source.PageLink{URL: address, Text: "careers"}) // what a careers page leads to
+		// Where a careers page leads to is a job system, except that a move of
+		// the whole website keeps the path.
+		if !isFirst || isAboutJobs(address.Path) && redirectTo.Path != address.Path {
+			s.noteJobSystem(source.PageLink{URL: redirectTo, Text: "careers"})
 		}
+		if isFirst {
+			s.sites = append(s.sites, siteOf(redirectTo)) // the company moved to this host
+		}
+		address = redirectTo
 	}
 }
 
@@ -140,9 +146,8 @@ func (s *websiteSearch) searchPage(page source.Page, isFirst bool) {
 			continue
 		}
 		s.noteJobSystem(link)
-		link.URL.Fragment, link.URL.RawFragment = "", ""
-		if link.URL.Scheme == "http" {
-			link.URL.Scheme = "https" // an old link; only https is asked
+		if link.URL.Scheme == "http" { // an old link; only https is asked
+			link.URL.Scheme, link.URL.Host = "https", strings.TrimSuffix(link.URL.Host, ":80")
 		}
 		if len(s.toRead) <= maxCareersPages && s.isOnSite(link.URL) && link.URL.Scheme == "https" && isAboutJobs(link.Text, link.URL.Path) && !s.isKnown(link.URL, page.URL) {
 			s.toRead = append(s.toRead, link.URL)
@@ -151,12 +156,22 @@ func (s *websiteSearch) searchPage(page source.Page, isFirst bool) {
 
 	isCareersPage := !isFirst || isAboutJobs(page.URL.Path)
 	if s.jobList == "" || isCareersPage && !s.isCareersJobList {
-		listURL := *page.URL
-		listURL.Fragment, listURL.RawFragment = "", "" // in a slug it would be the filter
-		if jobURLs, err := page.ListJobURLs(); err == nil && len(jobURLs) > 0 && !namesOnlyItsOwnPage(listURL.String(), jobURLs) && isUsableSlug(listURL.String()) {
-			s.jobList, s.isCareersJobList = listURL.String(), isCareersPage
+		if isJobList(page, isCareersPage) {
+			s.jobList, s.isCareersJobList = page.URL.String(), isCareersPage
 		}
 	}
+}
+
+// isJobList reports whether the JSON-LD client can read page as its list. A
+// list on another page than a careers page may be one of products or news, so
+// one of its addresses must be about jobs.
+func isJobList(page source.Page, isCareersPage bool) bool {
+	listURL := page.URL.String()
+	jobURLs, err := page.ListJobURLs()
+	if err != nil || len(jobURLs) == 0 || namesOnlyItsOwnPage(listURL, jobURLs) || !isUsableSlug(listURL) {
+		return false
+	}
+	return isCareersPage || slices.ContainsFunc(jobURLs, func(jobURL string) bool { return isAboutJobs(jobURL) })
 }
 
 // foundBoard saves the board that address names, and reports whether it does.
@@ -168,22 +183,32 @@ func (s *websiteSearch) foundBoard(address *url.URL) bool {
 	return isBoard
 }
 
-// isKnown reports whether link is the page it stands on or in toRead already.
+// isKnown reports whether link is the page it stands on or in toRead already,
+// also when it is written with or without "www." or a slash at the end.
 func (s *websiteSearch) isKnown(link, page *url.URL) bool {
-	isLink := func(other *url.URL) bool { return other.Host == link.Host && other.RequestURI() == link.RequestURI() }
+	pageKey := func(address *url.URL) string {
+		return siteOf(address) + strings.TrimSuffix(address.EscapedPath(), "/") + "?" + address.RawQuery
+	}
+	isLink := func(other *url.URL) bool { return pageKey(other) == pageKey(link) }
 	return isLink(page) || slices.ContainsFunc(s.toRead, isLink)
 }
 
 // jobSites are sites where many companies show their jobs: no job system of
-// one company.
+// one company, and never asked.
 var jobSites = []string{"linkedin.com", "indeed.com", "glassdoor.com", "glassdoor.de", "xing.com", "kununu.com", "facebook.com"}
+
+// isJobSite reports whether address is on one of jobSites.
+func isJobSite(address *url.URL) bool {
+	return slices.ContainsFunc(jobSites, func(site string) bool { return isSameSite(siteOf(address), site) })
+}
 
 // noteJobSystem saves the host of link when it is the first one of another
 // site that is about jobs. "Join" alone does not count there: it is more often
 // a newsletter or a chat.
 func (s *websiteSearch) noteJobSystem(link source.PageLink) {
 	host := siteOf(link.URL)
-	if s.found.JobSystem != "" || host == "" || s.isOnSite(link.URL) || slices.ContainsFunc(jobSites, func(site string) bool { return isSameSite(host, site) }) {
+	isWebAddress := host != "" && (link.URL.Scheme == "https" || link.URL.Scheme == "http")
+	if s.found.JobSystem != "" || !isWebAddress || s.isOnSite(link.URL) || isJobSite(link.URL) {
 		return
 	}
 	if words := strings.ToLower(link.Text + " " + host + " " + link.URL.Path); jobWords.MatchString(splitAddressWords.Replace(words)) {

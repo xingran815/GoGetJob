@@ -23,7 +23,7 @@ import (
 const (
 	maxPageLinks       = 5000 // most addresses taken from one page
 	maxPageTitleLength = 500  // in characters, as the name of a company in the web UI
-	maxLinkTextLength  = 200  // in bytes: enough to tell a careers link
+	maxLinkTextLength  = 200  // in bytes, about: enough to tell a careers link
 )
 
 // PageReader reads pages of any public website.
@@ -49,7 +49,7 @@ func NewPageReader(httpClient *http.Client, maxBodyBytes int64) *PageReader {
 
 // Page is what was found on one page.
 type Page struct {
-	URL   *url.URL
+	URL   *url.URL   // without its fragment, which is no part of the page
 	Title string     // "" = none
 	Links []PageLink // in page order, at most maxPageLinks
 	base  *url.URL   // what the links are relative to: URL, or the <base> of the page
@@ -97,7 +97,9 @@ func (r *PageReader) Read(ctx context.Context, pageURL *url.URL) (page Page, red
 		if err != nil {
 			return Page{}, nil, fmt.Errorf("read body: %w", err)
 		}
-		return parsePage(pageURL, body), nil, nil
+		withoutFragment := *pageURL
+		withoutFragment.Fragment, withoutFragment.RawFragment = "", ""
+		return parsePage(&withoutFragment, body), nil, nil
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		redirectTo, err := resp.Location()
 		if err != nil {
@@ -163,12 +165,13 @@ var scriptUnescaper = strings.NewReplacer(`\/`, "/", `\u002F`, "/", `\u002f`, "/
 func parsePage(pageURL *url.URL, body []byte) Page {
 	page := Page{URL: pageURL, base: pageURL, body: body}
 	lower := asciiLower(body)
-	var openLink *PageLink // the <a> the walk is in
+	openLink := -1 // index in page.Links of the <a> the walk is in; -1 = none
 	addText := func(text []byte) {
-		if openLink != nil && len(openLink.Text) < maxLinkTextLength {
-			openLink.Text += string(text[:min(len(text), maxLinkTextLength)])
+		if openLink >= 0 && len(page.Links[openLink].Text) < maxLinkTextLength {
+			page.Links[openLink].Text += string(text[:min(len(text), maxLinkTextLength)])
 		}
 	}
+	isInSVG := false // an icon, whose <title> is not the one of the page
 
 	for at := 0; at < len(body) && len(page.Links) < maxPageLinks; {
 		// 1. The text before the next "<".
@@ -209,21 +212,23 @@ func parsePage(pageURL *url.URL, body []byte) Page {
 				page.setBase(tag)
 			}
 		case "a", "area", "iframe", "frame":
-			openLink = nil
+			openLink = -1
 			linkCount := len(page.Links)
 			page.addTagAddresses(tag, false)
 			if name == "a" && len(page.Links) > linkCount {
-				openLink = &page.Links[linkCount]
+				openLink = linkCount
 			}
 		case "/a":
-			openLink = nil
+			openLink = -1
+		case "svg", "/svg":
+			isInSVG = name == "svg"
 		case "script":
 			textEnd := textEndIndex(lower, at, "</script")
 			page.addTagAddresses(tag, true)
 			page.addScriptAddresses(body[at:textEnd])
 			at = textEnd
 		case "title":
-			if page.Title == "" {
+			if page.Title == "" && !isInSVG {
 				textEnd := textEndIndex(lower, at, "</title")
 				page.Title = cleanPageTitle(body[at:textEnd])
 				at = textEnd
@@ -287,7 +292,7 @@ func (page *Page) addTagAddresses(tag []byte, isScript bool) {
 func (page *Page) addScriptAddresses(script []byte) {
 	text := scriptUnescaper.Replace(string(script))
 	for _, address := range scriptAddresses.FindAllString(text, maxPageLinks-len(page.Links)) {
-		page.addLink(address, true)
+		page.addLink(strings.TrimRight(address, ".:"), true) // the end of a sentence
 	}
 }
 

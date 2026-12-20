@@ -49,6 +49,8 @@ func TestPageReader_FindsTheAddressesOfAPage(t *testing.T) {
 		{"frames, also one that a script loads later", `<iframe src="/f"></iframe><iframe data-src="/g"></iframe>`, []string{"/f|", "/g|"}},
 		{"the address and the text of a script", `<script src="/s.js"></script><script>var u = "https:\u002F\u002Fjobs.example.com\/a?b=1\u0026c=2", v = 'http://x.example.com/y';</script>`,
 			[]string{"script /s.js|", "script https://jobs.example.com/a?b=1&c=2|", "script http://x.example.com/y|"}},
+		{"a script inside a link", `<a href="/a"><script src="/s.js"></script>Careers</a>`, []string{"/a|Careers", "script /s.js|"}},
+		{"an address at the end of a sentence", `<script>{"text":"See https://jobs.example.com/a."}</script>`, []string{"script https://jobs.example.com/a|"}},
 		{"a tag inside a script is no link", `<script>"<a href='/no'>"</script><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"a comment is not read", `<!-- <a href="/no">No</a> --><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"other tags and other attributes are no links", `<img src="/i"><link href="/l"><a data-href="/d" name="x">D</a><abbr href="/no">`, nil},
@@ -84,6 +86,7 @@ func TestPageReader_ReadsTheTitle(t *testing.T) {
 	tests := []struct{ name, page, want string }{
 		{"entities and line breaks", "<title lang=en>\n Example &amp;\tCo </title><svg><title>Icon</title></svg>", "Example & Co"},
 		{"no title", "<p>Example</p>", ""},
+		{"the title of an icon is not the one of the page", "<svg><title>Menu</title></svg>", ""},
 		{"hidden characters and broken UTF-8", "<title>Ex\x1b[31mam\xffple&#x202e;</title>", "Ex [31mample"},
 		{"an endless title is cut", "<title>" + strings.Repeat("ü", 600) + "</title>", strings.Repeat("ü", 500)},
 	}

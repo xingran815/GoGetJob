@@ -1,6 +1,7 @@
 // Package board looks at a job board before it gets into the company list.
 // `gogetjob company add` and the company page of the web UI (#75) share it,
-// so both follow the same rules.
+// so both follow the same rules. It also finds the board of a company from its
+// website, for `gogetjob discover add` (#103, Resolver).
 package board
 
 import (

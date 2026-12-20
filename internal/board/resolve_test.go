@@ -16,6 +16,7 @@ package board
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -116,9 +117,13 @@ func TestResolve_FindsTheBoard(t *testing.T) {
 			"https://www.example.com/careers/all": `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
 			Resolution{ATS: "lever", Slug: "example-co", Name: "example.com"}, []string{homeURL, careersURL, careersURL + "/all"}},
 		{"an http link to a careers page is asked by https", "", map[string]string{
-			homeURL:    `<a href="http://www.example.com/careers">Careers</a>`,
+			homeURL:    `<a href="http://www.example.com:80/careers">Careers</a>`,
 			careersURL: `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
 			Resolution{ATS: "lever", Slug: "example-co", Name: "example.com"}, []string{homeURL, careersURL}},
+		{"spellings of one careers page are asked once", "", map[string]string{
+			homeURL:          `<a href="/careers/">1</a><a href="https://example.com/careers">2</a><a href="http://www.example.com:80/careers">3</a><a href="/jobs">4</a>`,
+			careersURL + "/": "", "https://www.example.com/jobs": `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
+			Resolution{ATS: "lever", Slug: "example-co", Name: "example.com"}, []string{homeURL, careersURL + "/", "https://www.example.com/jobs"}},
 		{"a broken careers page does not stop the next one", "", map[string]string{
 			homeURL:                        `<a href="/careers">Careers</a><a href="/jobs">Jobs</a>`,
 			"https://www.example.com/jobs": `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
@@ -135,6 +140,9 @@ func TestResolve_FindsTheBoard(t *testing.T) {
 		{"a sitemap of jobs", "", map[string]string{homeURL: `<a href="/jobs.xml">Jobs</a>`,
 			homeURL + "jobs.xml": `<urlset><url><loc>https://www.example.com/jobs/1</loc></url></urlset>`},
 			Resolution{ATS: "jsonld", Slug: homeURL + "jobs.xml", Name: "example.com"}, []string{homeURL, homeURL + "jobs.xml"}},
+		{"the first careers page with a list counts, without the fragment", careersURL + "#open", map[string]string{
+			careersURL + "#open": `<a href="/jobs">Jobs</a>` + jobListPage, "https://www.example.com/jobs": jobListPage},
+			Resolution{ATS: "jsonld", Slug: careersURL, Name: "example.com"}, []string{careersURL + "#open", "https://www.example.com/jobs"}},
 		{"a list on the careers page comes before one on the home page", "", map[string]string{
 			homeURL: `<a href="/careers">Careers</a>` + jobListPage, careersURL: jobListPage},
 			Resolution{ATS: "jsonld", Slug: careersURL, Name: "example.com"}, []string{homeURL, careersURL}},
@@ -178,6 +186,9 @@ func TestResolve_NamesTheJobSystemWhenThereIsNoBoard(t *testing.T) {
 		{"a commented link is not there", `<!-- <a href="https://jobs.lever.co/example-co">Jobs</a> -->`, ""},
 		{"a list that names only its own page is no job list", `<script type="application/ld+json">{"@type":"ItemList","itemListElement":[{"url":"/"}]}</script></html>`, ""},
 		{"a job list that is cut off is no job list", strings.TrimSuffix(jobListPage, "</html>"), ""},
+		{"a list of products on the home page is no job list", `<a href="https://jobs.example-ats.test/">Jobs</a>` +
+			strings.ReplaceAll(jobListPage, "/careers/", "/products/"), "jobs.example-ats.test"},
+		{"only a web address is a job system", `<a href="whatsapp://send/jobs">Share</a><a href="https://jobs.example-ats.test/">Jobs</a>`, "jobs.example-ats.test"},
 		{"an empty list is no job list", `<script type="application/ld+json">{"@type":"ItemList","itemListElement":[]}</script></html>`, ""},
 	}
 	for _, tt := range tests {
@@ -195,15 +206,23 @@ func TestResolve_NamesTheJobSystemWhenThereIsNoBoard(t *testing.T) {
 		})
 	}
 
-	t.Run("a careers page that leads to a job system", func(t *testing.T) {
-		web := &fakeWeb{pages: map[string]string{
-			homeURL: `<a href="/careers">Careers</a>`, careersURL: "→ https://example-co.example-ats.test/",
-			"https://example-co.example-ats.test/": "no board here"}}
-		got, err := web.resolver().Resolve(t.Context(), homeURL)
-		if err != nil || got.ATS != "" || got.JobSystem != "example-co.example-ats.test" {
-			t.Errorf("got %+v, %v; want the host it led to", got, err)
-		}
-	})
+	redirects := []struct {
+		name, website, target string
+		wantJobSystem         string
+	}{
+		{"a careers page that leads to a job system", homeURL, "https://example-co.example-ats.test/", "example-co.example-ats.test"},
+		{"the website is a careers page that leads to a job system", careersURL, "https://example-co.example-ats.test/", "example-co.example-ats.test"},
+		{"the website moved to another host", careersURL, "https://example-group.com/careers", ""},
+	}
+	for _, tt := range redirects {
+		t.Run(tt.name, func(t *testing.T) {
+			web := &fakeWeb{pages: map[string]string{homeURL: `<a href="/careers">Careers</a>`, careersURL: "→ " + tt.target, tt.target: "no board here"}}
+			got, err := web.resolver().Resolve(t.Context(), tt.website)
+			if err != nil || got.ATS != "" || got.JobSystem != tt.wantJobSystem {
+				t.Errorf("got %+v, %v; want no board and the job system %q", got, err, tt.wantJobSystem)
+			}
+		})
+	}
 }
 
 func TestResolve_LimitsItsRequests(t *testing.T) {
@@ -214,15 +233,18 @@ func TestResolve_LimitsItsRequests(t *testing.T) {
 		maxRequests int
 		pages       map[string]string
 		wantAsked   []string
+		wantUnread  string // the only careers page in UnreadPages, and why; "" = none
 	}{
 		{"at most 3 careers pages", 10, map[string]string{homeURL: fourCareersPages, page("1"): "", page("2"): "", page("3"): ""},
-			[]string{homeURL, page("1"), page("2"), page("3")}},
+			[]string{homeURL, page("1"), page("2"), page("3")}, ""},
 		{"at most MaxRequests", 3, map[string]string{homeURL: fourCareersPages, page("1"): "", page("2"): "", page("3"): ""},
-			[]string{homeURL, page("1"), page("2")}},
+			[]string{homeURL, page("1"), page("2")}, page("3") + ": the limit of requests is reached: 3 requests"},
 		{"a redirect is a request too", 3, map[string]string{homeURL: fourCareersPages, page("1"): "→ /jobs/one", page("one"): "→ /jobs/eins"},
-			[]string{homeURL, page("1"), page("one")}},
+			[]string{homeURL, page("1"), page("one")}, "https://www.example.com/jobs/eins: the limit of requests is reached: 3 requests"},
 		{"a 429 ends it", 10, map[string]string{homeURL: fourCareersPages, page("1"): "429", page("2"): ""},
-			[]string{homeURL, page("1")}},
+			[]string{homeURL, page("1")}, page("1") + ": status 429"},
+		{"a site with the jobs of many companies is not asked", 10, map[string]string{homeURL: fourCareersPages, page("1"): "→ https://www.linkedin.com/company/example-co/jobs", page("2"): "", page("3"): ""},
+			[]string{homeURL, page("1"), page("2"), page("3")}, "https://www.linkedin.com/company/example-co/jobs: shows the jobs of many companies"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -237,6 +259,10 @@ func TestResolve_LimitsItsRequests(t *testing.T) {
 			}
 			if !slices.Equal(web.asked, tt.wantAsked) {
 				t.Errorf("asked %q, want %q", web.asked, tt.wantAsked)
+			}
+			unread := fmt.Sprint(errors.Join(got.UnreadPages...))
+			if tt.wantUnread == "" && len(got.UnreadPages) > 0 || tt.wantUnread != "" && (len(got.UnreadPages) != 1 || !strings.HasPrefix(unread, tt.wantUnread)) {
+				t.Errorf("not read: %s, want only %q", unread, tt.wantUnread)
 			}
 		})
 	}

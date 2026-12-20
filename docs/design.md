@@ -229,19 +229,23 @@ below the board:
   stellen, vacatures, work with us or join, also inside a longer word
   (`/joinus`), but not in "bestellen" (to order) or "joint". It is on the host of
   the website or a subdomain. A careers page can name more. An http link is asked
-  by https.
+  by https. When the first page redirects to another host, that host is the
+  website too.
 - Requests: at most `resolve_max_requests`, a redirect counts as one, with the
   pause of a discovery run between two. It does not wait for a poll. A 429 ends
   the search.
 - Only https and only public addresses, redirects too
   (`internal/source/public_only.go`). The page is only searched for addresses.
 - A job list is a page with an ItemList, or a sitemap, with at least one job URL.
-  A list on a careers page comes before one on the first page.
+  A sitemap index (a list of sitemaps) is not followed. A list on a careers page
+  comes before one on the first page; that one counts only when a careers word is
+  in one of its URLs, else it can be a list of products.
 - The name is the title of the first page, else the host. A url that is a board
   itself gives no name, so the company will be called like the slug.
 - The job system: the first link or frame to another site with a careers word in
   its text, host or path (not "join"), or the host a careers page leads to. Not
-  LinkedIn and other sites with the jobs of many companies.
+  LinkedIn and other sites with the jobs of many companies (`jobSites`); these are
+  never asked either.
 
 ### The vet: which jobs are passes (#99)
 
