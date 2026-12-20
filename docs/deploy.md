@@ -485,11 +485,12 @@ scp boards.txt <vm>:gogetjob/data/boards.txt
 ssh <vm> 'cd gogetjob && bin/gogetjob discover import data/boards.txt'
 ```
 
-On a database without the table (`no such table: candidates`), run
-`bin/gogetjob migrate` first, or wait for the next poll.
+`no such table: candidates` means the database is not migrated yet: wait for
+the next poll, or run `flock data/poll.lock bin/gogetjob migrate` there.
 
 One board per line, `<ats> <slug> [name ...]`, the words of `company add`.
-Example: `docs/boards.example.txt`. It prints one summary line, then one line per invalid line:
+Example: `docs/boards.example.txt`. It prints one summary line, then one line
+per invalid line:
 
 ```
 discover import: added=412 company=9 candidate=30 invalid=2
