@@ -47,7 +47,7 @@ var (
 //	https://example-co.jobs.personio.de                            → personio  example-co
 //	https://example.wd5.myworkdayjobs.com/en-US/ExampleCareers     → workday   example/wd5/ExampleCareers
 func ReadAddress(sources map[string]source.Source, address *url.URL) (ats, slug string, isBoard bool) {
-	host := strings.TrimPrefix(strings.ToLower(address.Hostname()), "www.")
+	host := siteOf(address)
 	path := strings.Split(strings.Trim(address.EscapedPath(), "/"), "/")
 	workday := workdayHost.FindStringSubmatch(host)
 	personioSlug, isPersonio := strings.CutSuffix(host, ".jobs.personio.de")

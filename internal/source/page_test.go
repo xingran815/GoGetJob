@@ -55,6 +55,7 @@ func TestPageReader_FindsTheAddressesOfAPage(t *testing.T) {
 		{"a comment is not read", `<!-- <a href="/no">No</a> --><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"other tags and other attributes are no links", `<img src="/i"><link href="/l"><a data-href="/d" name="x">D</a><abbr href="/no">`, nil},
 		{"a base address moves the links after it, only the first one counts", `<base target="_top"><base href="/en/"><base href="/de/"><a href="jobs">Jobs</a>`, []string{"/en/jobs|Jobs"}},
+		{"an endless base address, which every link would repeat", `<base href="/` + strings.Repeat("a", 2000) + `/"><a href="jobs">Jobs</a>`, []string{"/about/jobs|Jobs"}},
 		{"a base address that does not parse is left out", `<base href="https://[bad"><a href="jobs">Jobs</a>`, []string{"/about/jobs|Jobs"}},
 		{"an address that does not parse is left out", `<a href="https://[bad">Bad</a><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"a < that begins no tag", `1 < 2 <a href="/yes">a <3 b</a>`, []string{"/yes|a <3 b"}},
@@ -102,6 +103,18 @@ func TestPageReader_CutsOffABodyThatIsTooLarge(t *testing.T) {
 	page := readTestPage(t, start+strings.Repeat(" ", 100)+`<a href="/b">B</a></html>`, int64(len(start)+10))
 	if len(page.Links) != 1 || page.Links[0].Text != "A" {
 		t.Errorf("links = %+v, want only the first one", page.Links)
+	}
+}
+
+// Every address of the list would repeat the one of the page: 20 MB of them
+// could fill the memory.
+func TestPage_AListWithTooManyAddressesIsNoJobList(t *testing.T) {
+	const entry = "<url><loc>/a</loc></url>"
+	for entryCount, wantErr := range map[int]bool{jsonLDMaxJobURLs: false, jsonLDMaxJobURLs + 1: true} {
+		page := readTestPage(t, "<urlset>"+strings.Repeat(entry, entryCount)+"</urlset>", 0)
+		if jobURLs, err := page.ListJobURLs(); (err != nil) != wantErr {
+			t.Errorf("%d addresses: %d job URLs, err = %v, want an error: %t", entryCount, len(jobURLs), err, wantErr)
+		}
 	}
 }
 

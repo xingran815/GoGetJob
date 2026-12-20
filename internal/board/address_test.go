@@ -52,6 +52,7 @@ func TestReadAddress_KnowsTheBoardsOfEveryClient(t *testing.T) {
 		{"example-co.jobs.personio.de/job/17", "personio", "example-co"},
 		{"example.wd5.myworkdayjobs.com/en-US/ExampleCareers/job/Oslo/Engineer_JR1", "workday", "example/wd5/ExampleCareers"},
 		{"Jobs.Lever.co/Example-Co", "lever", "Example-Co"},
+		{"jobs.lever.co./example-co", "lever", "example-co"},
 		{"jobs.ashbyhq.com/Example%20Labs", "ashby", "Example Labs"},
 	}
 	for _, tt := range tests {

@@ -236,6 +236,7 @@ below the board:
   the search.
 - Only https and only public addresses, redirects too
   (`internal/source/public_only.go`). The page is only searched for addresses.
+  No address longer than 2000 characters.
 - A job list is a page with an ItemList, or a sitemap, with at least one job URL.
   A sitemap index (a list of sitemaps) is not followed. A list on a careers page
   comes before one on the first page; that one counts only when a careers word is

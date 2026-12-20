@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gogetjob/internal/source"
+	"gogetjob/internal/util"
 )
 
 // DefaultResolveMaxRequests is Resolver.MaxRequests when the config file does
@@ -103,15 +104,15 @@ func (s *websiteSearch) readPage(ctx context.Context, address *url.URL, isFirst 
 			return nil
 		}
 		if isJobSite(address) {
-			return fmt.Errorf("%s: shows the jobs of many companies, such a site is not read", address.Redacted())
+			return fmt.Errorf("%s: shows the jobs of many companies, such a site is not read", shownAddress(address))
 		}
 		if s.requestsSent >= s.MaxRequests {
-			return fmt.Errorf("%s: %w: %d requests", address.Redacted(), errNoRequestLeft, s.MaxRequests)
+			return fmt.Errorf("%s: %w: %d requests", shownAddress(address), errNoRequestLeft, s.MaxRequests)
 		}
 		s.requestsSent++
 		page, redirectTo, err := s.Pages.Read(ctx, address)
 		if err != nil {
-			return fmt.Errorf("%s: %w", address.Redacted(), err)
+			return fmt.Errorf("%s: %w", shownAddress(address), err)
 		}
 		if redirectTo == nil {
 			s.searchPage(page, isFirst)
@@ -127,6 +128,12 @@ func (s *websiteSearch) readPage(ctx context.Context, address *url.URL, isFirst 
 		}
 		address = redirectTo
 	}
+}
+
+// shownAddress returns address for an error: without its password, and cut off
+// so that the reason after it is still read.
+func shownAddress(address *url.URL) string {
+	return util.Truncate(address.Redacted(), 300)
 }
 
 // searchPage looks for a board on page, else it saves its careers links, the
@@ -232,9 +239,10 @@ func isAboutJobs(texts ...string) bool {
 	return jobWords.MatchString(words) || joinWord.MatchString(words)
 }
 
-// siteOf returns the host of address in lower case, without "www.".
+// siteOf returns the host of address in lower case, without "www." and without
+// the dot that may end a host name ("example.com.").
 func siteOf(address *url.URL) string {
-	return strings.TrimPrefix(strings.ToLower(address.Hostname()), "www.")
+	return strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(address.Hostname()), "."), "www.")
 }
 
 // isOnSite reports whether address is on the website or a subdomain of it.

@@ -22,6 +22,7 @@ import (
 
 const (
 	maxPageLinks       = 5000 // most addresses taken from one page
+	maxAddressLength   = 2000 // in bytes, of a page or a <base>: each relative link repeats it in memory
 	maxPageTitleLength = 500  // in characters, as the name of a company in the web UI
 	maxLinkTextLength  = 200  // in bytes, about: enough to tell a careers link
 )
@@ -122,14 +123,16 @@ func checkPageURL(pageURL *url.URL) error {
 		return errors.New("no host, want https://host/path")
 	case pageURL.User != nil:
 		return errors.New("user info in the URL is not allowed")
+	case len(pageURL.String()) > maxAddressLength:
+		return fmt.Errorf("the address is longer than %d characters", maxAddressLength)
 	}
 	return nil
 }
 
 // ListJobURLs returns the job page URLs that the JSON-LD client would find
 // with this page as its list: an HTML page with an ItemList, or a sitemap. A
-// page that is no such list, or was cut off, is an error. It sends no request,
-// so a sitemap index is an error too.
+// page that is no such list, was cut off, or lists more than jsonLDMaxJobURLs
+// addresses is an error. It sends no request, so a sitemap index is an error too.
 func (page Page) ListJobURLs() ([]string, error) {
 	board, err := parseJSONLDSlug(page.URL.String())
 	if err != nil {
@@ -146,6 +149,9 @@ func (page Page) ListJobURLs() ([]string, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(listed) > jsonLDMaxJobURLs { // before each of them gets the page's address
+		return nil, fmt.Errorf("%d addresses in the list, more than %d", len(listed), jsonLDMaxJobURLs)
 	}
 	return board.jobURLs(listed, page.URL)
 }
@@ -266,10 +272,11 @@ func textEndIndex(lowered []byte, from int, endTag string) int {
 }
 
 // setBase makes the address in tag, a <base>, the one that links are relative
-// to. Without an address that parses nothing changes.
+// to. Without an address, or with one that does not parse or is too long,
+// nothing changes.
 func (page *Page) setBase(tag []byte) {
 	if match := pageAddressAttributes.FindSubmatch(tag); match != nil {
-		if base, err := page.URL.Parse(attributeAddress(match)); err == nil {
+		if base, err := page.URL.Parse(attributeAddress(match)); err == nil && len(base.String()) <= maxAddressLength {
 			page.base = base
 		}
 	}

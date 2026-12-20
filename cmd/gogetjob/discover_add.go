@@ -43,6 +43,9 @@ func runDiscoverAdd(db *sql.DB, configPath string, args []string, out io.Writer)
 // a candidate; the next discovery run vets it. Without a board it prints the
 // job system the website points to and returns errNoBoardFound.
 func addBoardOfWebsite(db *sql.DB, resolver board.Resolver, website string, out io.Writer) error {
+	if util.OneLine(website, len(website)) != website {
+		return errors.New("discover add: the address has a hidden character, type it by hand") // it would be stored and printed
+	}
 	ctx := context.Background()
 	found, err := resolver.Resolve(ctx, website)
 	if err != nil {

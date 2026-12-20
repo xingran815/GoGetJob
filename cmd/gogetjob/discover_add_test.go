@@ -152,6 +152,18 @@ func TestDiscoverAdd_APageThatCannotBeReadIsOneErrorLine(t *testing.T) {
 	}
 }
 
+// A copied address can hold a character that turns the text around it.
+func TestDiscoverAdd_RefusesAHiddenCharacterInTheAddress(t *testing.T) {
+	db := newTestDB(t)
+	printed, err := runAdd(db, "https://jobs.lever.co/example-co?\u202e", nil)
+	if want := "discover add: the address has a hidden character, type it by hand"; printed != "" || err == nil || err.Error() != want {
+		t.Errorf("printed %q, err = %v; want only the error %q", printed, err, want)
+	}
+	if candidates := listNewCandidates(t, db); len(candidates) != 0 {
+		t.Errorf("candidates = %q, want none", candidates)
+	}
+}
+
 func TestLoadResolver(t *testing.T) {
 	tests := []struct {
 		name, discoverKeys string
