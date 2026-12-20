@@ -72,6 +72,10 @@ edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ t
 - **feedback** — job_id, verdict (like | dislike), reason, created_at,
   telegram_callback_id; rows are only added, the newest one of a job counts
 - **company_info** — company_id, summary, size, stage, fetched_at (TTL ~30 days)
+- **candidates** — every board the discovery has seen, unique (ats, slug):
+  name, website, source, status, passes, jobs_seen, jds_read, examples,
+  vet_error, found_at, vetted_at, next_vet_at, decided_at, asked_at,
+  company_id; see "Candidates" below. Rows are never deleted
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
@@ -157,6 +161,34 @@ Job page  the same two buttons + own words ─── form ──▶ serve ─┘
 - The data of a button is `<word>:<job id>`, e.g. `wrong_level:4812`. Old
   messages keep it for months, so a word never changes its meaning.
 - Feedback changes no score, no state, no profile and no word list.
+
+## Candidates (Phase 6, #97)
+
+A candidate is a job board that is not in the company list yet. A vet reads
+the board once and counts its passes, the jobs that fit.
+
+```
+new ─▶ vet ─▶ approved ─▶ added          5 or more passes, or the owner said Add
+         ├──▶ ask ─▶ approved / skipped  1 to 4 passes: the owner decides
+         ├──▶ no_match                   0 passes; vetted again after revet_after
+         └──▶ incomplete                 the vet did not finish; again after retry_after
+unsupported                              no client for its ATS; never vetted
+```
+
+| Function (`internal/store/candidates.go`) | From | To |
+|---|---|---|
+| `AddCandidate` | – | `new` or `unsupported`; nothing when the board is a company or a candidate already |
+| `SaveVetResult` | `new`, `ask`, `no_match`, `incomplete`, `approved` by a vet | the four results above |
+| `ApproveCandidate`, `SkipCandidate` | `ask`, `approved`, `skipped` | `approved`, `skipped` |
+| `MarkCandidateAdded` | `approved` | `added`, with `company_id` |
+
+- Every other change is refused, and the row stays as it is.
+- `approved` with `decided_at` = the owner said so: no vet changes it. Without
+  `decided_at` only a vet said so.
+- `LoadDueCandidates` returns the boards to vet, oldest `found_at` first:
+  `new`, and `no_match` and `incomplete` once `next_vet_at` has come.
+- `examples` is JSON: `[{"title":"Platform Engineer","location":"Oslo"}]`, at
+  most 3.
 
 ## Core interface
 
