@@ -22,6 +22,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"go.yaml.in/yaml/v3"
 
+	"gogetjob/internal/discover"
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
@@ -44,6 +45,10 @@ const defaultServeAddr = "127.0.0.1:8080"
 // defaultVetWordsPath is where the word lists of a vet are when the config
 // names no file. Git-ignored, like all of profile/.
 const defaultVetWordsPath = "profile/discover.yaml"
+
+// defaultPollLockPath is the file poll.sh locks while a poll runs
+// (docs/deploy.md). A relative path, so it follows the working directory.
+const defaultPollLockPath = "data/poll.lock"
 
 // fileConfig is the layout of the YAML config file, e.g.
 //
@@ -87,6 +92,11 @@ const defaultVetWordsPath = "profile/discover.yaml"
 //	  max_failed_in_a_row: 5
 //	  revet_after: 2160h
 //	  retry_after: 24h
+//	  request_delay: 5s
+//	  request_jitter: 2s
+//	  max_boards_per_run: 500
+//	  poll_lock: data/poll.lock
+//	  poll_wait: 30s
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -139,6 +149,12 @@ type fileConfig struct {
 		MaxFailedInARow *int   `yaml:"max_failed_in_a_row"` // 0 or less is an error
 		RevetAfter      string `yaml:"revet_after"`         // a Go duration: "2160h"; 0s or less is an error
 		RetryAfter      string `yaml:"retry_after"`         // a Go duration: "24h"; 0s or less is an error
+
+		RequestDelay    string  `yaml:"request_delay"`      // a Go duration: "5s"; "0s" = no pause
+		RequestJitter   string  `yaml:"request_jitter"`     // a Go duration: "2s"; "0s" = no random part
+		MaxBoardsPerRun *int    `yaml:"max_boards_per_run"` // a pointer: nil = key not set, 0 = no boards
+		PollLock        *string `yaml:"poll_lock"`          // a pointer: nil = key not set (default), "" = do not look
+		PollWait        string  `yaml:"poll_wait"`          // a Go duration: "30s"; 0s or less is an error
 	} `yaml:"discover"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -741,6 +757,62 @@ func parsePrefilter(path string, data []byte) (cfg match.PrefilterConfig, err er
 		return cfg, fmt.Errorf("prefilter %s: every word list is empty, so no job would be dropped; "+
 			"fill the lists (an AI agent can build them with you from docs/queries/prefilter-words.sql), "+
 			"or remove the file to skip the pre-filter", path)
+	}
+	return cfg, nil
+}
+
+// loadDiscoverConfig reads what one run of `gogetjob discover` needs: the vet
+// (loadVetConfig) and, from the block `discover`, the limits of the run. A
+// missing key gives its default (discover.Default..., defaultPollLockPath).
+//
+// The caller fills in cfg.Vet.Sources, with the clients of a poll
+// (initPollSourcesFromConfig).
+func loadDiscoverConfig(configPath, prefilterPath string) (cfg discover.Config, err error) {
+	if cfg.Vet, err = loadVetConfig(configPath, prefilterPath); err != nil {
+		return cfg, err
+	}
+	fc, err := readFileConfig(configPath)
+	if err != nil {
+		return cfg, err
+	}
+
+	cfg.MaxBoardsPerRun = discover.DefaultMaxBoardsPerRun
+	if fc.Discover.MaxBoardsPerRun != nil {
+		cfg.MaxBoardsPerRun = *fc.Discover.MaxBoardsPerRun
+	}
+	if cfg.MaxBoardsPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: discover.max_boards_per_run: must not be negative, got %d", configPath, cfg.MaxBoardsPerRun)
+	}
+	cfg.PollLock = defaultPollLockPath
+	if fc.Discover.PollLock != nil {
+		cfg.PollLock = strings.TrimSpace(*fc.Discover.PollLock)
+	}
+
+	for _, duration := range []struct {
+		key          string
+		text         string // "" = key not set
+		defaultValue time.Duration
+		into         *time.Duration
+	}{
+		{"request_delay", fc.Discover.RequestDelay, discover.DefaultRequestDelay, &cfg.RequestDelay},
+		{"request_jitter", fc.Discover.RequestJitter, discover.DefaultRequestJitter, &cfg.RequestJitter},
+		{"poll_wait", fc.Discover.PollWait, discover.DefaultPollWait, &cfg.PollWait},
+	} {
+		*duration.into = duration.defaultValue
+		if duration.text == "" {
+			continue
+		}
+		d, err := time.ParseDuration(duration.text)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: discover.%s: %w", configPath, duration.key, err)
+		}
+		if d < 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must not be negative, got %s", configPath, duration.key, d)
+		}
+		*duration.into = d
+	}
+	if cfg.PollWait == 0 {
+		return cfg, fmt.Errorf("config %s: discover.poll_wait: must be greater than 0, got 0s", configPath)
 	}
 	return cfg, nil
 }

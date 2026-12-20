@@ -5,11 +5,13 @@ against my profile, alert me, and (later) help me apply semi-automatically.
 
 ## Runtime
 
-Runs on my always-on Linux VM. One Go binary, two subcommands:
+Runs on my always-on Linux VM. One Go binary, three subcommands
+that run on their own:
 
 | Command | How it runs | What it does |
 |---|---|---|
 | `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert |
+| `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll |
 | `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback, progress; receives the taps on the Telegram buttons |
 
 - Both share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
@@ -206,8 +208,8 @@ one job of the board
 
 JD = job description. The words are in the private `profile/discover.yaml`
 (example: `docs/discover.example.yaml`); they match like the pre-filter's.
-`match.VetCandidate` does one vet and saves the result. No command calls it
-yet (#100).
+`match.VetCandidate` does one vet and saves the result; `gogetjob discover`
+calls it (below).
 
 Workday and SmartRecruiters have no JD in their list, so each JD costs one
 request. The vet asks for as few as it can:
@@ -235,6 +237,36 @@ request. The vet asks for as few as it can:
 - `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
   wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
 
+### A discovery run: vet all that wait (#100)
+
+`gogetjob discover` is one run (`internal/discover`). It is slow on purpose and
+never in the way of a poll.
+
+```
+candidates that are due, oldest first, at most max_boards_per_run
+        │
+one worker per ATS ──▶ before each request: pause, then wait while a poll runs
+        │              vet ──▶ save the result
+        │
+discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
+```
+
+| Rule | How |
+|---|---|
+| one worker per ATS | no host gets two requests at a time. All JSON-LD sites share one worker, unlike in the poll |
+| pause | `request_delay` plus a random part up to `request_jitter`, before every request of a worker but its first |
+| a 429 | the board is `incomplete`; its host gets no more requests in this run: the whole ATS, one Workday tenant, or one JSON-LD site. The boards not asked stay due |
+| a poll runs | no request starts; the worker looks at `poll_lock` again every `poll_wait` |
+| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was |
+| a database error | stops that worker; the exit code is 1 |
+
+- The pauses and the wait for a poll do not count for the deadline of a list
+  (`source.WithAnswerTimeout`). Else a pause of 5 s would use up the 8 s of a
+  board with two list requests.
+- The lock is looked at with a shared `flock` that is given back at once, so a
+  poll can start at any moment.
+- `vetted_at` and `next_vet_at` count from the start of the run.
+
 Config, block `discover` of `config.yaml`:
 
 | Key | Default | Meaning |
@@ -246,6 +278,11 @@ Config, block `discover` of `config.yaml`:
 | `max_failed_in_a_row` | 5 | failed JD requests in a row that end the vet |
 | `revet_after` | 2160h | a board with 0 passes is vetted again after 90 days |
 | `retry_after` | 24h | a vet that did not finish is tried again |
+| `request_delay` | 5s | a worker's pause before each request but its first |
+| `request_jitter` | 2s | longest random part on top of it |
+| `max_boards_per_run` | 500 | most boards in one run; 0 = none |
+| `poll_lock` | `data/poll.lock` | the file that is locked while a poll runs; "" = do not look |
+| `poll_wait` | 30s | look at a held lock again after this time |
 
 ## Core interface
 
@@ -332,6 +369,8 @@ field is ever lost, instead of picking fields one by one.
   failed requests in a row (#32).
 - No new request starts 10 min after the run's first (#32).
 - A job with 3 failed requests gets 3 new tries 24 h after its last failure.
+- A discovery run (#100): one worker per ATS, 5 to 7 s before every request,
+  none while a poll runs; a 429 stops its host for the run.
 
 ## Layout
 
@@ -342,6 +381,7 @@ internal/store/    SQLite access, migrations
 internal/poller/   scheduling of a poll run, worker pool, dedup, delisting
 internal/match/    hard filters + LLM scoring, the vet of a new job board
 internal/notify/   Telegram
+internal/discover/ one discovery run over the candidates
 internal/settings/ the files of the page /profile and their old versions
 internal/web/      web UI: handlers, templates, CSS (embedded into the binary)
 internal/store/migrations/  SQL schema (embedded into the binary)

@@ -16,7 +16,9 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
   data/gogetjob.db    SQLite DB (WAL)
   data/versions/      old versions of what the page /profile changed (private)
   logs/poll.log       poll output
+  logs/discover.log   discover output
   poll.sh             what cron calls every 30 min
+  discover.sh         what cron calls for new job boards (see "Discovery run")
 ```
 
 The web UI (`gogetjob serve`) is a systemd service: see "Web UI" below.
@@ -499,8 +501,8 @@ line 80: workday slug "acme": slug has 1 parts, want 3: tenant/wdN/site, like ac
 ## Word lists for new job boards (#99)
 
 A **vet** reads the board of a candidate once and counts its **passes**, the
-jobs that fit you (`docs/design.md`, "The vet"). No command does it yet (#100),
-so the poll does not need this file.
+jobs that fit you (`docs/design.md`, "The vet"). Only `gogetjob discover` (next
+section) needs this file; the poll does not.
 
 ```bash
 cp docs/discover.example.yaml profile/discover.yaml   # then put your own words in
@@ -514,13 +516,59 @@ scp profile/discover.yaml <vm>:gogetjob/profile/discover.yaml
 | `weak` | in the job description | `weak_needed` (3) different ones |
 
 - The vet uses `profile/prefilter.yaml` too: a job the pre-filter drops is never
-  a pass. Without either file the vet stops and names the missing one.
+  a pass. Without either file `discover` stops and names the missing one.
 - Broken YAML, an unknown key or three empty lists are an error that names the
   file, and the line when one line is wrong.
 - An entry is read as in `prefilter.yaml`, without its digits: `z100` becomes
   `z`, which is in many texts. Leave such words out.
 - The limits are in `config.yaml`, block `discover`: `words` (the path of this
   file), `strong_passes`, `weak_needed`, `max_jds_per_board`,
-  `max_failed_in_a_row`, `revet_after`, `retry_after`. All are optional. Add the
-  block on the VM only after the binary that knows it is deployed: an unknown
-  key stops the poll.
+  `max_failed_in_a_row`, `revet_after`, `retry_after`, and those of the run
+  (next section). All are optional. Add a key on the VM only after the binary
+  that knows it is deployed: an unknown key stops the poll.
+
+## Discovery run (#100)
+
+`gogetjob discover` vets all candidates that are due, then exits. It sends
+**real requests**, slowly: one worker per ATS, 5 to 7 s before each request. It
+changes only the table `candidates`; nothing is added to the company list yet.
+
+Once, after the deploy of the binary and of `profile/discover.yaml`, make
+`~/gogetjob/discover.sh` (`chmod +x`):
+
+```sh
+#!/bin/sh
+# One discovery run; never two at once. Cron calls it.
+cd "$HOME/gogetjob" || exit 1
+exec flock -n data/discover.lock bin/gogetjob discover >> logs/discover.log 2>&1
+```
+
+and a cron line (`crontab -e`), here every 6 hours:
+
+```
+20 */6 * * * $HOME/gogetjob/discover.sh
+```
+
+- It needs no `.env`: no scoring, no Telegram.
+- A long run is fine: `flock -n` skips the next one while it goes on. 500 boards
+  with one request each take about 50 minutes; one Workday board can need 200
+  requests, about 25 minutes.
+- **The poll goes first.** While `poll.sh` holds `data/poll.lock`, `discover`
+  sends nothing and looks again every 30 s. The log says `discover: a poll is
+  running`. A poll started by hand without `flock` is not seen.
+- The log has one line per board and ends with the summary:
+
+  ```
+  discover: lever "example-co": ask passes=2 jobs_seen=41 jds_read=0 error=""
+  discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
+  ```
+
+- `incomplete`: the board could not be read; it is tried again after
+  `retry_after`. `stopped_hosts`: hosts that answered 429 (too many requests).
+  Their other boards wait for the next run.
+- Stop a run: `pkill -TERM -f '^bin/gogetjob discover'`. The results so far are
+  saved, and the exit code is 0. It is 1 for a wrong config, a missing file or a
+  database error.
+- `no such table: candidates`: wait for the next poll, which migrates.
+- Keys in `config.yaml`, block `discover`, all optional: `request_delay`,
+  `request_jitter`, `max_boards_per_run`, `poll_lock`, `poll_wait`.

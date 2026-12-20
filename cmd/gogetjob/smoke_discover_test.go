@@ -1,0 +1,100 @@
+package main
+
+// Smoke test of the binary for issue #100: `gogetjob discover` reads its files,
+// vets a waiting board and prints the summary line; SIGTERM and Ctrl-C end it
+// with exit code 0 and leave the row of the board as it was.
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"gogetjob/internal/store"
+)
+
+func TestBinary_DiscoverVetsAndStopsCleanly(t *testing.T) {
+	// The proxy stands for every job board: it holds each request until the
+	// test lets it go, then refuses it.
+	requestArrived, letGo := make(chan struct{}, 10), make(chan struct{})
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requestArrived <- struct{}{}
+		<-letGo
+		http.Error(w, "smoke test: no job board here", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	workDir := t.TempDir()
+	gogetjob := buildGogetjob(t, workDir, proxy.URL)
+	configPath, prefilterPath := writeVetFiles(t, "")
+	dbPath, boardList := filepath.Join(workDir, "test.db"), filepath.Join(workDir, "boards.txt")
+	if err := os.WriteFile(boardList, []byte("lever example-co\n"), 0o600); err != nil { // made up
+		t.Fatal(err)
+	}
+	discoverArgs := []string{"-db", dbPath, "-config", configPath, "-prefilter", prefilterPath, "discover"}
+
+	gogetjob.runWantExitZero(t, "-db", dbPath, "migrate")
+	output, err := gogetjob.run(t, discoverArgs...)
+	if err != nil || !strings.Contains(string(output), "discover: vetted=0 ") || len(requestArrived) != 0 {
+		t.Errorf("without a candidate: %v and %d requests, want exit 0 and none; output:\n%s", err, len(requestArrived), output)
+	}
+	gogetjob.runWantExitZero(t, "-db", dbPath, "discover", "import", boardList)
+
+	for _, signal := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		ctx, cancel := context.WithTimeout(t.Context(), smokeRunTimeout)
+		defer cancel()
+		var printed bytes.Buffer
+		run := exec.CommandContext(ctx, gogetjob.path, discoverArgs...)
+		run.Dir, run.Env, run.Stdout = gogetjob.workDir, gogetjob.env, &printed
+		if err := run.Start(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-requestArrived:
+		case <-ctx.Done():
+			t.Fatal("discover sent no request")
+		}
+		if err := run.Process.Signal(signal); err != nil {
+			t.Fatal(err)
+		}
+		if err := run.Wait(); err != nil {
+			t.Errorf("discover after %v: %v, want exit 0", signal, err)
+		}
+		if want := "discover: vetted=0 approved=0 ask=0 no_match=0 incomplete=0 stopped_hosts=0\n"; printed.String() != want {
+			t.Errorf("after %v it printed %q, want %q", signal, printed.String(), want)
+		}
+		if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != store.CandidateNew || candidate.VettedAt != "" {
+			t.Errorf("after %v the candidate is %+v, want it new and not vetted", signal, candidate)
+		}
+	}
+
+	// Now the board answers, with an error: the vet ends and is saved.
+	close(letGo)
+	output, err = gogetjob.run(t, discoverArgs...)
+	if err != nil || !strings.Contains(string(output), "discover: vetted=1 approved=0 ask=0 no_match=0 incomplete=1 ") {
+		t.Errorf("discover: %v, want exit 0 and 1 incomplete board; output:\n%s", err, output)
+	}
+	if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != store.CandidateIncomplete {
+		t.Errorf("the candidate is %+v, want it incomplete", candidate)
+	}
+}
+
+// loadOnlyCandidate returns the candidate with id 1 of the database at dbPath.
+func loadOnlyCandidate(t *testing.T, dbPath string) store.Candidate {
+	t.Helper()
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	candidate, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
