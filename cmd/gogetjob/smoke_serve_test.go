@@ -100,7 +100,7 @@ func TestBinary_ServeShowsAJobPageAndStopsCleanly(t *testing.T) {
 			}
 
 			// The name of notify.base_url opens the page, a foreign one does not.
-			for host, wantStatus := range map[string]int{"jobs.example.test:8080": http.StatusOK, "evil.example.test:8080": http.StatusForbidden} {
+			for host, wantStatus := range map[string]int{"jobs.example.test:8080": http.StatusOK, "evil.example.test:8080": http.StatusMisdirectedRequest} {
 				request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/profile", nil)
 				if err != nil {
 					t.Fatal(err)

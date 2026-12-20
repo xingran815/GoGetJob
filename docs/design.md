@@ -44,7 +44,7 @@ edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ t
 
   Of `config.yaml` the page shows and changes only `notify.min_overall` and
   `notify.top_overall`: the file also names a program that the poll runs, and
-  the page has no login. A request under a foreign host name gets a 403.
+  the page has no login. A request under a foreign host name gets a 421, as on every page.
 
 ## Data (all git-ignored)
 

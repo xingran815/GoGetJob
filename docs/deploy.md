@@ -421,9 +421,9 @@ scp <vm>:gogetjob/profile/prefilter.yaml <vm>:gogetjob/profile/score-profile.md 
 **Never copy them the other way**: that would undo, without a question, what
 you changed on the page. The same holds for `config.yaml`.
 
-- The page opens under the host name of `notify.base_url`, the IP address, or
-  a name without a dot. Any other name gets a 403. `serve` reads
-  `notify.base_url` at its start.
+- The page opens under the names that `serve` answers (above: `serve.addr`
+  and the host name of `notify.base_url`). Any other name gets a 421.
+  `serve` reads `notify.base_url` at its start.
 - `serve` changes the files that its flags name (`-prefilter`,
   `-score-profile`, `-config`), so give it the same ones as `poll`.
 - Every save keeps the old text in `data/versions/<part>/`, named by the UTC
