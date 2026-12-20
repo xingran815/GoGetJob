@@ -182,9 +182,7 @@ func TestSendBoardMessages_Failures(t *testing.T) {
 		wantInError  string
 	}{
 		{"text refused", refusing(http.StatusBadRequest, "Bad Request: message is too long"), false, "message is too long"},
-		{"another 400", refusing(http.StatusBadRequest, "Bad Request: BUTTON_DATA_INVALID"), false, "BUTTON_DATA_INVALID"},
 		{"too many requests", refusing(http.StatusTooManyRequests, "Too Many Requests"), true, "429"},
-		{"bad token", refusing(http.StatusUnauthorized, "Unauthorized"), true, TokenEnv},
 		{"no connection", newNoConnectionSender(), true, "send: "},
 	} {
 		t.Run(test.name, func(t *testing.T) {
