@@ -210,6 +210,10 @@ discover:
   # their score: a new board brings many. 0 = add only when no job waits.
   # max_backlog: 500
 
+  # Most questions in Telegram per run, about boards with fewer passes than
+  # strong_passes; most passes first. The others wait for the next run. 0 = none.
+  # max_asks_per_run: 10
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

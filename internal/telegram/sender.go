@@ -2,7 +2,7 @@ package telegram
 
 // The sender: one Bot API request per alert, and one or two more when
 // Telegram refuses the buttons. Rules and their tests are at the top of
-// sender_test.go.
+// sender_test.go. The messages about job boards are in board_messages.go.
 
 import (
 	"context"
@@ -42,7 +42,7 @@ const maxAnswerBytes = 1 << 20 // 1 MiB
 var ErrNotConfigured = errors.New("telegram: " + TokenEnv + " and " + ChatIDEnv + " are not set")
 
 // Sender sends alerts to one Telegram chat through a bot. It is the
-// notify stage's match.Sender.
+// notify stage's match.Sender and the discovery run's discover.Messenger.
 type Sender struct {
 	botClient
 	chatID string // where the alerts go
@@ -252,7 +252,7 @@ type badRequestError struct {
 
 // Error says what to check when the buttons were not the reason.
 func (e *badRequestError) Error() string {
-	return fmt.Sprintf("bad request (400: %s): this job's text, or the chat if the next job gets it too (check %s)", e.description, ChatIDEnv)
+	return fmt.Sprintf("bad request (400: %s): this message's text, or the chat if the next message gets it too (check %s)", e.description, ChatIDEnv)
 }
 
 // sortAnswer reads Telegram's answer: the sent message's id when it

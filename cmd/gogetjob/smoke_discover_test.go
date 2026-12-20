@@ -3,7 +3,8 @@ package main
 // Smoke test of the binary for issues #100 and #101: `gogetjob discover` reads its files,
 // vets a waiting board and prints the summary line; SIGTERM and Ctrl-C end it
 // with exit code 0 and leave the row of the board as it was. An approved board
-// becomes a company, but not with -no-add.
+// becomes a company, but not with -no-add. With both Telegram variables it sends
+// its messages (#102), with one of them it does not start.
 
 import (
 	"bytes"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"gogetjob/internal/store"
+	"gogetjob/internal/telegram"
 )
 
 func TestBinary_DiscoverVetsAndStopsCleanly(t *testing.T) {
@@ -101,6 +103,54 @@ func TestBinary_DiscoverVetsAndStopsCleanly(t *testing.T) {
 		if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != run.wantStatus {
 			t.Errorf("after %q the candidate is %+v, want it %s", run.args, candidate, run.wantStatus)
 		}
+	}
+}
+
+// The proxy refuses the request to Telegram, so nothing leaves the machine: the
+// run says that the message was not sent, and still exits 0.
+func TestBinary_DiscoverSendsItsMessagesToTelegram(t *testing.T) {
+	askedHosts := make(chan string, 10)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		askedHosts <- r.Host
+		http.Error(w, "smoke test: no Telegram here", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	workDir := t.TempDir()
+	gogetjob := buildGogetjob(t, workDir, proxy.URL)
+	configPath, prefilterPath := writeVetFiles(t, "")
+	dbPath, boardList := filepath.Join(workDir, "test.db"), filepath.Join(workDir, "boards.txt")
+	if err := os.WriteFile(boardList, []byte("lever example-co\n"), 0o600); err != nil { // made up
+		t.Fatal(err)
+	}
+	gogetjob.runWantExitZero(t, "-db", dbPath, "migrate")
+	gogetjob.runWantExitZero(t, "-db", dbPath, "discover", "import", boardList)
+	approveOnlyCandidate(t, dbPath)
+	discoverArgs := []string{"-db", dbPath, "-config", configPath, "-prefilter", prefilterPath, "discover"}
+
+	withTokenOnly, withBoth := gogetjob, gogetjob
+	withTokenOnly.env = append(slices.Clone(gogetjob.env), telegram.TokenEnv+"="+testBotToken)
+	withBoth.env = append(slices.Clone(withTokenOnly.env), telegram.ChatIDEnv+"="+testChatID)
+
+	output, err := withTokenOnly.run(t, discoverArgs...)
+	if want := telegram.ChatIDEnv + " is missing"; err == nil || !strings.Contains(string(output), want) {
+		t.Errorf("with only the token: %v, want an error that says %q; output:\n%s", err, want, output)
+	}
+	if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != store.CandidateApproved || len(askedHosts) != 0 {
+		t.Errorf("with only the token: candidate %+v, %d requests; want nothing done", candidate, len(askedHosts))
+	}
+
+	output, err = withBoth.run(t, discoverArgs...)
+	if want := "the message about the 1 added boards was not sent: "; err != nil || !strings.Contains(string(output), want) {
+		t.Errorf("with both: %v, want exit 0 and %q; output:\n%s", err, want, output)
+	}
+	if len(askedHosts) != 1 {
+		t.Fatalf("%d requests, want 1: the message", len(askedHosts))
+	}
+	if host := <-askedHosts; host != "api.telegram.org:443" {
+		t.Errorf("a request to %q, want it to Telegram", host)
+	}
+	if strings.Contains(string(output), "TEST-token") || strings.Contains(string(output), testChatID) {
+		t.Errorf("the token or the chat ID is in the output:\n%s", output)
 	}
 }
 

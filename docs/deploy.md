@@ -397,8 +397,8 @@ needs the two Telegram variables of `poll`.
   - status 409: a second `serve` runs with the same bot (e.g. on the Mac), or
     the bot has a webhook. Only one may ask for taps.
 - `telegram: tap ignored: …` says why a tap did not count: another chat (then
-  check `TELEGRAM_CHAT_ID`), a broken button, or a job that is not in this
-  database.
+  check `TELEGRAM_CHAT_ID`), a broken button, or a job or board that is not in
+  this database.
 - How many alerts were right, for all, per score range and per reason:
 
   ```bash
@@ -527,17 +527,18 @@ scp profile/discover.yaml <vm>:gogetjob/profile/discover.yaml
   (next section). All are optional. Add a key on the VM only after the binary
   that knows it is deployed: an unknown key stops the poll.
 
-## Discovery run (#100, #101)
+## Discovery run (#100, #101, #102)
 
 `gogetjob discover` vets all candidates that are due, adds approved boards to the
-company list, then exits. It sends **real requests**, slowly: one worker per ATS,
+company list, sends its Telegram messages, then exits. It sends **real requests**, slowly: one worker per ATS,
 5 to 7 s before each request.
 
 - At most 15 boards are added per day (UTC), most passes first, and none while
   more than 500 jobs wait for their description or their score
   (`docs/design.md`, "Adding approved boards").
 - **To see the results of the vets first**, run `bin/gogetjob discover -no-add`:
-  it adds nothing. Also in `discover.sh`, for as long as you like.
+  it adds nothing, but still asks in Telegram. Also in `discover.sh`, for as long
+  as you like.
 - An added board is a normal company: `company list` shows it, and
   `company deactivate <id>` switches it off.
 
@@ -548,6 +549,7 @@ Once, after the deploy of the binary and of `profile/discover.yaml`, make
 #!/bin/sh
 # One discovery run; never two at once. Cron calls it.
 cd "$HOME/gogetjob" || exit 1
+[ -f .env ] && { set -a; . ./.env; set +a; }
 exec flock -n data/discover.lock bin/gogetjob discover >> logs/discover.log 2>&1
 ```
 
@@ -557,7 +559,20 @@ and a cron line (`crontab -e`), here every 6 hours:
 20 */6 * * * $HOME/gogetjob/discover.sh
 ```
 
-- It needs no `.env`: no scoring, no Telegram.
+- **A `discover.sh` from before #102 lacks the `.env` line**: add it, or no
+  message is sent.
+- **Telegram** (the bot of "Telegram alerts" above), all silent: one message when
+  boards were added, and at most `max_asks_per_run` (10) questions about boards
+  with fewer than `strong_passes` passes.
+  - "Add": the next discovery run adds the board. "Skip": never. The message shows
+    the choice and a button to change it, until the board is added.
+  - `gogetjob serve` receives the taps: deploy it first, `migrate` before its
+    restart. An older `serve` answers "this button does not work".
+  - Neither variable set: the log says `no messages are sent: Telegram is not set
+    up`. Only one set: `discover` does not start.
+  - `… was not sent: telegram: …`: the exit code stays 0. A question is asked again
+    in the next run, the message about added boards is not. What the errors mean:
+    "Telegram alerts" above.
 - A long run is fine: `flock -n` skips the next one while it goes on. 500 boards
   with one request each take about 50 minutes; one Workday board can need 200
   requests, about 25 minutes.
@@ -573,21 +588,22 @@ and a cron line (`crontab -e`), here every 6 hours:
   discover: lever "example-co": ask passes=2 jobs_seen=41 jds_read=0 error=""
   discover: lever "example-two": added as company 41, passes=8
   discover: 7 approved boards wait: 15 added today
+  discover: lever "example-co": the owner is asked, passes=2
   discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 added=1 waiting=7
   ```
 
 - `waiting`: approved boards that are not in the company list yet (0 after a
   stopped run: not counted). The lines before say why: `15 added today`,
   `backlog of 812 jobs`, `lever answered 429 in this run`, `-no-add`, or
-  `they cannot be added, see above`.
+  `they cannot be added, see the log`.
 - `incomplete`: the board could not be read; it is tried again after
   `retry_after`. `stopped_hosts`: hosts that answered 429 (too many requests).
   Their other boards wait for the next run.
 - Stop a run: `pkill -TERM -f '^bin/gogetjob discover'`. The results so far are
   saved, and the exit code is 0. It is 1 for a wrong config, a missing file or a
   database error.
-- `no such table: candidates` or `no such column: added_at`: wait for the next
-  poll, which migrates.
+- `no such table: candidates`, `no such column: added_at` or
+  `… stopped_at_jd_limit`: wait for the next poll, which migrates.
 - Keys in `config.yaml`, block `discover`, all optional: `request_delay`,
   `request_jitter`, `max_boards_per_run`, `poll_lock`, `poll_wait`,
-  `max_adds_per_day`, `max_backlog`.
+  `max_adds_per_day`, `max_backlog`, `max_asks_per_run`.

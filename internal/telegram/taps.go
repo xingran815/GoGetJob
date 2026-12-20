@@ -1,8 +1,9 @@
 package telegram
 
 // The tap receiver (issue #73): `gogetjob serve` asks Telegram for the taps
-// on the buttons of the alerts and saves them as feedback. The rules and
-// their tests are in taps_test.go.
+// on the buttons of the alerts and saves them as feedback. A tap below a
+// question about a job board (#102) is saved by board_taps.go. The rules and
+// their tests are in taps_test.go and board_taps_test.go.
 
 import (
 	"context"
@@ -27,8 +28,8 @@ const (
 	longestTapPause   = 5 * time.Minute
 )
 
-// TapReceiver saves the taps on the buttons of the alerts and redraws the
-// buttons. Only one may run per bot: Telegram answers a second one with
+// TapReceiver saves the taps on the buttons of the alerts and of the questions
+// about boards, and redraws the buttons. Only one may run per bot: Telegram answers a second one with
 // 409 Conflict.
 type TapReceiver struct {
 	botClient
@@ -202,14 +203,16 @@ func (r *TapReceiver) saveAndShowTap(ctx context.Context, data json.RawMessage) 
 		return nil
 	}
 
+	if action, candidateID, ok := findBoardAction(tap.Data); ok {
+		return r.saveAndShowBoardTap(ctx, tap, action, candidateID)
+	}
 	feedback, err := parseTapData(tap.Data)
 	if err == nil {
 		feedback.TelegramCallbackID = tap.ID
 		err = store.SaveFeedback(ctx, r.db, feedback, time.Now())
 	}
 	if errors.Is(err, errBrokenTapData) || errors.Is(err, store.ErrUnknownJob) {
-		log.Printf("telegram: tap ignored: data=%q: %v", tap.Data, err)
-		r.answerTap(ctx, tap, "Not saved: this button does not work")
+		r.refuseTap(ctx, tap, err)
 		return nil
 	}
 	if err != nil {
@@ -225,6 +228,12 @@ func (r *TapReceiver) saveAndShowTap(ctx context.Context, data json.RawMessage) 
 	r.redrawButtons(ctx, tap, feedback.JobID, newest)
 	r.answerTap(ctx, tap, "Saved")
 	return nil
+}
+
+// refuseTap logs a tap that can never be saved, and tells the phone.
+func (r *TapReceiver) refuseTap(ctx context.Context, tap callbackQuery, reason error) {
+	log.Printf("telegram: tap ignored: data=%q: %v", tap.Data, reason)
+	r.answerTap(ctx, tap, "Not saved: this button does not work")
 }
 
 // redrawButtons shows the answer newest below the tapped alert: its links

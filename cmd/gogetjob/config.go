@@ -99,6 +99,7 @@ const defaultPollLockPath = "data/poll.lock"
 //	  poll_wait: 30s
 //	  max_adds_per_day: 15
 //	  max_backlog: 500
+//	  max_asks_per_run: 10
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -159,6 +160,7 @@ type fileConfig struct {
 		PollWait        string  `yaml:"poll_wait"`          // a Go duration: "30s"; 0s or less is an error
 		MaxAddsPerDay   *int    `yaml:"max_adds_per_day"`   // a pointer: nil = key not set, 0 = no boards
 		MaxBacklog      *int    `yaml:"max_backlog"`        // a pointer: nil = key not set, 0 = only when no job waits
+		MaxAsksPerRun   *int    `yaml:"max_asks_per_run"`   // a pointer: nil = key not set, 0 = no questions
 	} `yaml:"discover"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -789,6 +791,7 @@ func loadDiscoverConfig(configPath, prefilterPath string) (cfg discover.Config, 
 		{"max_boards_per_run", fc.Discover.MaxBoardsPerRun, discover.DefaultMaxBoardsPerRun, &cfg.MaxBoardsPerRun},
 		{"max_adds_per_day", fc.Discover.MaxAddsPerDay, discover.DefaultMaxAddsPerDay, &cfg.MaxAddsPerDay},
 		{"max_backlog", fc.Discover.MaxBacklog, discover.DefaultMaxBacklog, &cfg.MaxBacklog},
+		{"max_asks_per_run", fc.Discover.MaxAsksPerRun, discover.DefaultMaxAsksPerRun, &cfg.MaxAsksPerRun},
 	} {
 		*number.into = number.defaultValue
 		if number.value != nil {

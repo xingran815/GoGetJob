@@ -447,7 +447,7 @@ var failures = []struct {
 		name:        "unknown 400 is unclear and points at the job's text",
 		handler:     answerWith(http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: some new reason"}`),
 		wantUnclear: true,
-		wantInError: "this job's text",
+		wantInError: "this message's text",
 	},
 	{
 		name:         "403 bot blocked by the owner is systemic",
