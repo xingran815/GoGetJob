@@ -91,12 +91,13 @@ const (
 // AddCandidate adds a board found at now, unless companies or candidates
 // has its (ats, slug) already: then nothing changes, and the answer says
 // which. An ats not in KnownATS is ErrUnknownATS, except with IsUnsupported.
+// The caller checks the form of the slug first (board.CheckSlug).
 func AddCandidate(ctx context.Context, db *sql.DB, board NewCandidate, now time.Time) (AddCandidateAnswer, error) {
 	status := CandidateNew
 	if board.IsUnsupported {
 		status = CandidateUnsupported
 	} else if !slices.Contains(knownATS, board.ATS) {
-		return "", fmt.Errorf("add candidate %s/%s: %w %q (want %s)",
+		return "", fmt.Errorf("add candidate %q/%q: %w %q (want %s)",
 			board.ATS, board.Slug, ErrUnknownATS, board.ATS, strings.Join(knownATS, ", "))
 	}
 	// One statement, so no other process can add the board in between.
@@ -107,14 +108,14 @@ func AddCandidate(ctx context.Context, db *sql.DB, board NewCandidate, now time.
 		ON CONFLICT (ats, slug) DO NOTHING`,
 		board.ATS, board.Slug, board.Name, board.Website, board.Source, status, utcText(now)))
 	if err != nil {
-		return "", fmt.Errorf("add candidate %s/%s: %w", board.ATS, board.Slug, err)
+		return "", fmt.Errorf("add candidate %q/%q: %w", board.ATS, board.Slug, err)
 	}
 	if inserted > 0 {
 		return NewlyInserted, nil
 	}
 	company, err := FindCompany(ctx, db, board.ATS, board.Slug)
 	if err != nil {
-		return "", fmt.Errorf("add candidate %s/%s: %w", board.ATS, board.Slug, err)
+		return "", fmt.Errorf("add candidate %q/%q: %w", board.ATS, board.Slug, err)
 	}
 	if company != nil {
 		return AlreadyCompany, nil
