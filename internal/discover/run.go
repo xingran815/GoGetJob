@@ -99,6 +99,9 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 		gate = lock
 	}
 	due, err := store.LoadDueCandidates(ctx, db, now)
+	if ctx.Err() != nil {
+		return Summary{}, nil // stopped before the first board
+	}
 	if err != nil {
 		return Summary{}, err
 	}

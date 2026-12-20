@@ -293,6 +293,9 @@ func (j *JSONLD) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	// 3. The pages that are missing or old. The cache is saved even when
 	// this stops early, so the next poll goes on from here.
 	pages := j.readJobPages(ctx, httpClient, slug, board, cache, jobURLs)
+	if pages.stoppedBy != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		pages.stoppedBy = context.DeadlineExceeded // ctx.Err() of WithAnswerTimeout says Canceled
+	}
 	if err := j.saveCacheIfChanged(slug, cache); err != nil {
 		return nil, err
 	}

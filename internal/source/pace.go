@@ -177,7 +177,8 @@ func answerClockFrom(ctx context.Context) *answerClock {
 //
 // When the time is used up, context.Cause says context.DeadlineExceeded
 // (ctx.Err() says context.Canceled). The ctx has no Deadline(): nobody knows
-// how long the pauses will be.
+// how long the pauses will be. So the JSON-LD client plans no pages by it, and
+// its last page can be cut off.
 func WithAnswerTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	clock := &answerClock{timeLeft: timeout, startedAt: time.Now()}

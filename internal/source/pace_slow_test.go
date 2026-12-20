@@ -11,7 +11,9 @@ package source
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -167,5 +169,20 @@ func TestJSONLDFetch_FollowsTheSlowPacer(t *testing.T) {
 	}
 	if sent := len(s.seen()) + s.robotsRequests(); len(gate.askedAt) != sent || sent != 5 {
 		t.Errorf("%d requests, the gate was asked %d times; want 5 and 5", sent, len(gate.askedAt))
+	}
+}
+
+// A job page never answers: the error names the deadline, not a cancel.
+func TestJSONLDFetch_SaysThatTheAnswerTimeoutStoppedIt(t *testing.T) {
+	s := newJLSite(t)
+	s.serveBoard("/list", "/jobs/a", "/jobs/b")
+	s.handle("/jobs/a", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
+
+	ctx, cancel := WithAnswerTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err := j.Fetch(ctx, s.url("/list"))
+	if err == nil || !strings.Contains(err.Error(), "stopped by the fetch deadline") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want it to say that the fetch deadline stopped it", err)
 	}
 }

@@ -14,7 +14,7 @@ that run on their own:
 | `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll |
 | `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback, progress; receives the taps on the Telegram buttons |
 
-- Both share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
+- All three share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
   so the web UI can read while `poll` writes.
 - The web UI is reachable **only over Tailscale** (private network), not the
   public internet: it holds my CV, profile, and later can trigger applications.
@@ -266,6 +266,11 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
 - The lock is looked at with a shared `flock` that is given back at once, so a
   poll can start at any moment (but see `poll.sh` in `docs/deploy.md`).
 - `vetted_at` and `next_vet_at` count from the start of the run.
+- The cap is cut before the run: the boards found first, of whatever ATS. An ATS
+  that answers 429 in every run keeps its boards at the front, so a long list of
+  them makes newer boards of other ATSs wait.
+- The JSON-LD client reads `robots.txt` only for its pause: a 429 there means 10 s
+  between two pages, as in the poll, and does not stop the site.
 
 Config, block `discover` of `config.yaml`:
 

@@ -415,13 +415,9 @@ func TestRun_NoRequestStartsWhileThePollRuns(t *testing.T) {
 
 		// The lock is looked at every 20 s: 0, 20, 40, 60, 80 s. It is free at
 		// 65 s. From 80 to 125 s the second poll holds it: 81, 101, 121, 141 s.
-		for _, want := range []struct {
-			ats     *fakeATS
-			request int
-			sentAt  time.Duration
-		}{{lever, 0, 80 * time.Second}, {lever, 1, 141 * time.Second}} {
-			if got := want.ats.requests[want.request].sentAt.Sub(start); got != want.sentAt {
-				t.Errorf("lever request %d went out after %v, want %v", want.request+1, got, want.sentAt)
+		for i, want := range []time.Duration{80 * time.Second, 141 * time.Second} {
+			if got := lever.requests[i].sentAt.Sub(start); got != want {
+				t.Errorf("lever request %d went out after %v, want %v", i+1, got, want)
 			}
 		}
 		if got := ashby.requests[0].sentAt.Sub(start); got < 65*time.Second {
@@ -550,6 +546,11 @@ func TestRun_ACancelledRunSavesNoHalfResult(t *testing.T) {
 	}
 	if got := candidateStatuses(t, db); got["lever/b"] != "new" || got["ashby/a"] != "new" {
 		t.Errorf("statuses = %v, want lever/b and ashby/a still new", got)
+	}
+
+	// ctx is cancelled already: a stop before the first board is no error.
+	if summary := mustRun(t, ctx, db, cfg, runNow.Add(48*time.Hour)); summary != (Summary{}) {
+		t.Errorf("summary = %v, want nothing vetted", summary)
 	}
 }
 

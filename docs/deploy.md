@@ -23,7 +23,7 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
 
 The web UI (`gogetjob serve`) is a systemd service: see "Web UI" below.
 
-`poll.sh`: `cd` to the folder, take `flock -n data/poll.lock` (no two polls
+`poll.sh`: `cd` to the folder, take `flock -w 5 data/poll.lock` (no two polls
 at once), run `migrate && poll`, append to `logs/poll.log`.
 
 `migrate` runs before every poll (a no-op when the schema is current), so a
@@ -449,7 +449,7 @@ For debugging, `poll -stages` runs only the named stages, in pipeline order
 five run; cron and `poll.sh` stay as they are.
 
 ```bash
-ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && flock -n data/poll.lock bin/gogetjob poll -stages score'
+ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && flock -w 5 data/poll.lock bin/gogetjob poll -stages score'
 ```
 
 - `flock` keeps it from running at the same time as the cron poll; `.env`
@@ -556,9 +556,9 @@ and a cron line (`crontab -e`), here every 6 hours:
 - **The poll goes first.** While `poll.sh` holds `data/poll.lock`, `discover`
   sends nothing and looks again every 30 s. The log says `discover: a poll is
   running`. A poll started by hand without `flock` is not seen.
-- In `poll.sh`, change `flock -n` to `flock -w 5` (wait up to 5 s). A look at the
-  lock takes some microseconds; with `-n`, a poll that starts in just that
-  moment is skipped.
+- **Change `flock -n` to `flock -w 5` in `poll.sh`** (wait up to 5 s), if it is
+  older than #100. A look at the lock takes some microseconds; with `-n`, a poll
+  that starts in just that moment is skipped.
 - The log has one line per board and ends with the summary:
 
   ```
