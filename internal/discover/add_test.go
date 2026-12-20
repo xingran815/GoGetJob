@@ -95,7 +95,8 @@ func addJobs(t *testing.T, db *sql.DB, count int, state string, delistedAt any) 
 
 func TestAdd_MostPassesFirstThenOldest(t *testing.T) {
 	db := newTestDB(t)
-	addApproved(t, db, 5, "lever/five-first", "ashby/five-second")
+	addApproved(t, db, 5, "ashby/five-second", "lever/five-first")
+	mustExec(t, db, `UPDATE candidates SET found_at = '2026-12-01T00:00:00Z' WHERE slug = 'five-first'`)
 	addApproved(t, db, 9, "lever/nine")
 	mustExec(t, db, `UPDATE candidates SET name = 'Nine GmbH' WHERE slug = 'nine'`)
 
@@ -323,6 +324,41 @@ func TestAdd_ABoardThatIsACompanyAlreadyIsLinkedAndCountsForNoDay(t *testing.T) 
 	linked, err := store.LoadCandidate(t.Context(), db, 1)
 	if err != nil || linked.Status != store.CandidateAdded || linked.CompanyID != 7 || linked.AddedAt != "" {
 		t.Errorf("candidate = %+v, %v; want it added as company 7 without added_at", linked, err)
+	}
+}
+
+// While the first board is added, the owner adds the second one by hand and
+// skips the third one.
+func TestAdd_ABoardThatChangedSinceTheLoadIsPassedOver(t *testing.T) {
+	db := newTestDB(t)
+	addApproved(t, db, 5, "lever/a", "lever/by-hand", "lever/skipped", "lever/b")
+	mustExec(t, db, `CREATE TRIGGER owner_acts AFTER INSERT ON companies WHEN NEW.ats_slug = 'a'
+		BEGIN
+		  INSERT INTO companies (name, ats, ats_slug) VALUES ('By Hand', 'lever', 'by-hand');
+		  UPDATE candidates SET status = 'skipped' WHERE slug = 'skipped';
+		END`)
+
+	mustRun(t, t.Context(), db, addingConfig(nil), runNow)
+
+	if got, want := companyBoards(t, db), []string{"lever/a", "lever/by-hand", "lever/b"}; !slices.Equal(got, want) {
+		t.Errorf("companies = %q, want %q", got, want)
+	}
+	if got := candidateStatuses(t, db)["lever/skipped"]; got != "skipped" {
+		t.Errorf("status = %q, want it still skipped", got)
+	}
+}
+
+func TestAdd_OnlyApprovedBoardsAreLinkedToTheirCompany(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/ask", "lever/skipped", "lever/new")
+	mustExec(t, db, `UPDATE candidates SET status = slug`)
+	mustExec(t, db, `INSERT INTO companies (name, ats, ats_slug) SELECT slug, ats, slug FROM candidates`)
+
+	mustRun(t, t.Context(), db, addingConfig(nil), runNow)
+
+	want := map[string]string{"lever/ask": "ask", "lever/skipped": "skipped", "lever/new": "new"}
+	if got := candidateStatuses(t, db); !reflect.DeepEqual(got, want) {
+		t.Errorf("statuses = %v, want %v", got, want)
 	}
 }
 

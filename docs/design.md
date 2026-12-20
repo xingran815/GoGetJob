@@ -260,7 +260,7 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 adde
 | pause | `request_delay` plus a random part up to `request_jitter`, before every request of a worker but its first |
 | a 429 | the board is `incomplete`; its host gets no more requests in this run: the whole ATS, one Workday tenant, or one JSON-LD site. The boards not asked stay due |
 | a poll runs | no request starts; the worker looks at `poll_lock` again every `poll_wait` |
-| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was; nothing is added |
+| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was; no further board is added |
 | a database error | stops that worker; the exit code is 1 |
 
 - The pauses and the wait for a poll do not count for the deadline of a list

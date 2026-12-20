@@ -100,7 +100,7 @@ func (s *Summary) add(worker Summary) {
 // approved boards to the company list (addApprovedBoards). The Summary is right
 // also beside an error, which is always about the database or the poll lock,
 // never about a board. A cancelled ctx ends the run early and is no error: a
-// board whose vet was cut off keeps its old row, and no board is added.
+// board whose vet was cut off keeps its old row, and no further board is added.
 //
 // It works in rounds. A board that is left out because its host answered 429
 // does not count for MaxBoardsPerRun: the next round takes another one instead.
