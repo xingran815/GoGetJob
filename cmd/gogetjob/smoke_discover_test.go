@@ -1,8 +1,9 @@
 package main
 
-// Smoke test of the binary for issue #100: `gogetjob discover` reads its files,
+// Smoke test of the binary for issues #100 and #101: `gogetjob discover` reads its files,
 // vets a waiting board and prints the summary line; SIGTERM and Ctrl-C end it
-// with exit code 0 and leave the row of the board as it was.
+// with exit code 0 and leave the row of the board as it was. An approved board
+// becomes a company, but not with -no-add.
 
 import (
 	"bytes"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -65,7 +67,7 @@ func TestBinary_DiscoverVetsAndStopsCleanly(t *testing.T) {
 		if err := run.Wait(); err != nil {
 			t.Errorf("discover after %v: %v, want exit 0", signal, err)
 		}
-		if want := "discover: vetted=0 approved=0 ask=0 no_match=0 incomplete=0 stopped_hosts=0\n"; printed.String() != want {
+		if want := "discover: vetted=0 approved=0 ask=0 no_match=0 incomplete=0 stopped_hosts=0 added=0 waiting=0\n"; printed.String() != want {
 			t.Errorf("after %v it printed %q, want %q", signal, printed.String(), want)
 		}
 		if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != store.CandidateNew || candidate.VettedAt != "" {
@@ -81,6 +83,37 @@ func TestBinary_DiscoverVetsAndStopsCleanly(t *testing.T) {
 	}
 	if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != store.CandidateIncomplete {
 		t.Errorf("the candidate is %+v, want it incomplete", candidate)
+	}
+
+	approveOnlyCandidate(t, dbPath)
+	for _, run := range []struct {
+		args       []string
+		wantCounts string
+		wantStatus store.CandidateStatus
+	}{
+		{append(slices.Clone(discoverArgs), "-no-add"), " added=0 waiting=1\n", store.CandidateApproved},
+		{discoverArgs, " added=1 waiting=0\n", store.CandidateAdded},
+	} {
+		output, err = gogetjob.run(t, run.args...)
+		if err != nil || !strings.Contains(string(output), run.wantCounts) {
+			t.Errorf("%q: %v, want exit 0 and %q; output:\n%s", run.args, err, run.wantCounts, output)
+		}
+		if candidate := loadOnlyCandidate(t, dbPath); candidate.Status != run.wantStatus {
+			t.Errorf("after %q the candidate is %+v, want it %s", run.args, candidate, run.wantStatus)
+		}
+	}
+}
+
+// approveOnlyCandidate approves the candidate with id 1, as a vet does.
+func approveOnlyCandidate(t *testing.T, dbPath string) {
+	t.Helper()
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE candidates SET status = 'approved', next_vet_at = NULL WHERE id = 1`); err != nil {
+		t.Fatal(err)
 	}
 }
 

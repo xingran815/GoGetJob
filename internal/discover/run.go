@@ -1,13 +1,16 @@
 // Package discover finds job boards for the company list. A run (issue #100)
-// vets the boards that wait as candidates, slowly and never during a poll:
+// vets the boards that wait as candidates, slowly and never during a poll, and
+// adds approved ones (#101):
 //
 //	candidates that are due, oldest first
 //	        │
 //	one worker per ATS ──▶ match.VetCandidate ──▶ the result is saved
 //	        │
+//	approved boards, most passes first ──▶ a few per day become companies
+//	        │
 //	Summary
 //
-// The rules and their tests are in run_test.go.
+// The rules and their tests are in run_test.go and add_test.go.
 package discover
 
 import (
@@ -33,6 +36,8 @@ const (
 	DefaultRequestJitter   = 2 * time.Second
 	DefaultMaxBoardsPerRun = 500
 	DefaultPollWait        = 30 * time.Second
+	DefaultMaxAddsPerDay   = 15
+	DefaultMaxBacklog      = 500
 )
 
 // Config is what a run needs.
@@ -43,6 +48,9 @@ type Config struct {
 	MaxBoardsPerRun int           // 0 = none
 	PollLock        string        // the file that is locked while a poll runs; "" = do not look
 	PollWait        time.Duration // look at a held PollLock again after this time; must be > 0
+	NoAdd           bool          // vet only, add no board to the company list
+	MaxAddsPerDay   int           // boards added per calendar day in UTC; 0 = none
+	MaxBacklog      int           // add no board while more jobs than this wait (match.CountBacklog)
 }
 
 // Summary counts what one run did.
@@ -53,12 +61,14 @@ type Summary struct {
 	NoMatch      int
 	Incomplete   int
 	StoppedHosts int // hosts that answered 429
+	Added        int // boards this run added to the company list, also ones approved earlier
+	Waiting      int // approved boards that are no companies yet; 0 when a stop or an error came before their count
 }
 
 // String is the summary line of a run.
 func (s Summary) String() string {
-	return fmt.Sprintf("discover: vetted=%d approved=%d ask=%d no_match=%d incomplete=%d stopped_hosts=%d",
-		s.Vetted, s.Approved, s.Ask, s.NoMatch, s.Incomplete, s.StoppedHosts)
+	return fmt.Sprintf("discover: vetted=%d approved=%d ask=%d no_match=%d incomplete=%d stopped_hosts=%d added=%d waiting=%d",
+		s.Vetted, s.Approved, s.Ask, s.NoMatch, s.Incomplete, s.StoppedHosts, s.Added, s.Waiting)
 }
 
 // countVet counts one saved result.
@@ -86,15 +96,18 @@ func (s *Summary) add(worker Summary) {
 	s.StoppedHosts += worker.StoppedHosts
 }
 
-// Run vets the candidates that are due at now, the time of the run. The
-// Summary is right also beside an error, which is always about the database or
-// the poll lock, never about a board. A cancelled ctx ends the run early and is
-// no error: a board whose vet was cut off keeps its old row.
+// Run vets the candidates that are due at now, the time of the run, then adds
+// approved boards to the company list (addApprovedBoards). The Summary is right
+// also beside an error, which is always about the database or the poll lock,
+// never about a board. A cancelled ctx ends the run early and is no error: a
+// board whose vet was cut off keeps its old row, and no further board is added.
 //
 // It works in rounds. A board that is left out because its host answered 429
 // does not count for MaxBoardsPerRun: the next round takes another one instead.
 // Else a long list of boards on one such host would keep all others waiting.
 func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, error) {
+	startedAt := time.Now() // not now, which is a made-up time in a test
+
 	var gate source.RequestGate // nil = always open
 	if cfg.PollLock != "" {
 		lock := &pollLock{path: cfg.PollLock, wait: cfg.PollWait}
@@ -148,9 +161,18 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 
 	var summary Summary
 	var errs []error
-	for _, worker := range workers {
+	rateLimitedATS := map[string]bool{}
+	for ats, worker := range workers {
 		summary.add(worker.summary)
 		errs = append(errs, worker.err)
+		rateLimitedATS[ats] = len(worker.stoppedHosts) > 0
+	}
+	if ctx.Err() == nil {
+		var err error
+		summary.Added, summary.Waiting, err = addApprovedBoards(ctx, db, cfg, rateLimitedATS, now.Add(time.Since(startedAt)))
+		if ctx.Err() == nil { // else it is the stop, no error
+			errs = append(errs, err)
+		}
 	}
 	return summary, errors.Join(errs...) // nil when all are nil
 }

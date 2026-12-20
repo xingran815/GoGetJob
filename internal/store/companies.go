@@ -80,7 +80,7 @@ func (c Company) FailingDays(now time.Time) (int, error) {
 // AddCompany inserts an active company and returns its id. An ats not in
 // knownATS returns ErrUnknownATS; a duplicate (ats, slug) returns
 // ErrCompanyExists.
-func AddCompany(ctx context.Context, db *sql.DB, name, ats, slug string) (int64, error) {
+func AddCompany(ctx context.Context, db execer, name, ats, slug string) (int64, error) {
 	// Checked here, not only by the CHECK constraint, for a readable error.
 	if !slices.Contains(knownATS, ats) {
 		return 0, fmt.Errorf("add company %s/%s: %w %q (want %s)",

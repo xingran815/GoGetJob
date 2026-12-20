@@ -278,6 +278,27 @@ func TestRunDiscover_WrongArgumentsAndAMissingFileAreErrors(t *testing.T) {
 	}
 }
 
+func TestParseDiscoverFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		args      []string
+		wantNoAdd bool
+		wantErr   string // a part of the error; "" = none
+	}{
+		{"without a flag boards are added", nil, false, ""},
+		{"-no-add", []string{"-no-add"}, true, ""},
+		{"a misspelt flag", []string{"-noadd"}, false, "-noadd"},
+		{"a word after the flag", []string{"-no-add", "import"}, false, `unexpected argument "import"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			noAdd, err := parseDiscoverFlags(tt.args)
+			if noAdd != tt.wantNoAdd || (err == nil) != (tt.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("parseDiscoverFlags(%q) = %v, %v; want %v and an error with %q", tt.args, noAdd, err, tt.wantNoAdd, tt.wantErr)
+			}
+		})
+	}
+}
+
 // A database error is not an invalid line: it stops the import and names
 // the line.
 func TestDiscoverImport_ADatabaseErrorStopsTheImport(t *testing.T) {

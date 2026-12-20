@@ -11,7 +11,7 @@ that run on their own:
 | Command | How it runs | What it does |
 |---|---|---|
 | `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert |
-| `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll |
+| `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll; adds approved ones, a few per day |
 | `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback, progress; receives the taps on the Telegram buttons |
 
 - All three share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
@@ -77,7 +77,7 @@ edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ t
 - **candidates** — every board the discovery has seen, unique (ats, slug):
   name, website, source, status, passes, jobs_seen, jds_read, examples,
   vet_error, found_at, vetted_at, next_vet_at, decided_at, asked_at,
-  company_id; see "Candidates" below. Rows are never deleted
+  company_id, added_at; see "Candidates" below. Rows are never deleted
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
@@ -182,7 +182,8 @@ unsupported                              no client for its ATS; never vetted
 | `AddCandidate` | – | `new` or `unsupported`; nothing when the board is a company or a candidate already |
 | `SaveVetResult` | `new`, `ask`, `no_match`, `incomplete`, `approved` by a vet | the four results above |
 | `ApproveCandidate`, `SkipCandidate` | `ask`, `approved`, `skipped` | `approved`, `skipped` |
-| `MarkCandidateAdded` | `approved` | `added`, with `company_id` |
+| `AddApprovedCandidate` | `approved` | `added`, with `company_id` and `added_at`; writes the `companies` row too |
+| `LinkApprovedCompanies` | `approved`, and the board is a company already | `added`, with `company_id` |
 
 - `gogetjob discover import <file>` adds the boards of a list with
   `AddCandidate` (#98), `source` = `file:<file name>`. It sends no request.
@@ -237,7 +238,7 @@ request. The vet asks for as few as it can:
 - `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
   wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
 
-### A discovery run: vet all that wait (#100)
+### A discovery run: vet all that wait, then add a few (#100, #101)
 
 `gogetjob discover` is one run (`internal/discover`). It is slow on purpose and
 never in the way of a poll.
@@ -248,7 +249,9 @@ candidates that are due, oldest first, at most max_boards_per_run
 one worker per ATS ──▶ before each request: pause, then wait while a poll runs
         │              vet ──▶ save the result
         │
-discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
+add approved boards to the company list (next section)
+        │
+discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 added=1 waiting=0
 ```
 
 | Rule | How |
@@ -257,7 +260,7 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
 | pause | `request_delay` plus a random part up to `request_jitter`, before every request of a worker but its first |
 | a 429 | the board is `incomplete`; its host gets no more requests in this run: the whole ATS, one Workday tenant, or one JSON-LD site. The boards not asked stay due |
 | a poll runs | no request starts; the worker looks at `poll_lock` again every `poll_wait` |
-| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was |
+| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was; no further board is added |
 | a database error | stops that worker; the exit code is 1 |
 
 - The pauses and the wait for a poll do not count for the deadline of a list
@@ -273,12 +276,39 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
   one on `robots.txt` (it means 10 s between two pages), and one on a job page
   when the page cache already has all pages of the board.
 
+### Adding approved boards (#101)
+
+The last step of a run. It sends no request. It is slow because every new board
+costs requests at each poll, and its jobs need detail requests and scoring.
+
+```
+approved boards, most passes first, then oldest found_at
+   ├─ a 429 stopped a host of its ATS in this run ──▶ waits
+   ├─ max_adds_per_day added today (UTC) ───────────▶ it and the rest wait
+   ├─ more than max_backlog jobs wait ──────────────▶ it and the rest wait
+   └─ else: a `companies` row, the candidate becomes `added`
+```
+
+- The backlog is the jobs in state `kept` or `detailed` that are not delisted.
+- The day is counted with `added_at`, the time of the add. `decided_at` is not
+  used: the owner may have approved the board days before.
+- After a 429 the whole ATS waits, also when only one Workday tenant or one
+  JSON-LD site was stopped.
+- The `companies` row and the candidate change in one transaction. The slug
+  check is that of `company add`. The company gets the candidate's `name`, or
+  the slug without one.
+- A board that cannot be added (a bad slug) stays `approved`, the log names it,
+  and the next one goes on.
+- A board that is in `companies` already, e.g. added by hand, becomes `added`
+  with that company's id. It has no `added_at` and does not count for the day.
+- `discover -no-add` does nothing of this.
+
 Config, block `discover` of `config.yaml`:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `words` | `profile/discover.yaml` | the word lists |
-| `strong_passes` | 5 | this many passes: added without a question |
+| `strong_passes` | 5 | this many passes: approved, so added without a question |
 | `weak_needed` | 3 | different `weak` words that make a JD a pass |
 | `max_jds_per_board` | 200 | most JD requests for one board; 0 = titles only |
 | `max_failed_in_a_row` | 5 | failed JD requests in a row that end the vet |
@@ -289,6 +319,8 @@ Config, block `discover` of `config.yaml`:
 | `max_boards_per_run` | 500 | most boards in one run; 0 = none |
 | `poll_lock` | `data/poll.lock` | the file that is locked while a poll runs; "" = do not look |
 | `poll_wait` | 30s | look at a held lock again after this time |
+| `max_adds_per_day` | 15 | most boards added per calendar day in UTC; 0 = none |
+| `max_backlog` | 500 | no board is added while more jobs than this wait |
 
 ## Core interface
 

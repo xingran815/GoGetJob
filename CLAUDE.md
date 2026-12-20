@@ -70,7 +70,8 @@ go run ./cmd/gogetjob company activate <id>     # the poll reads the board again
 go run ./cmd/gogetjob discover import <file>    # load a list of boards as candidates; sends no request
                                                 # one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt
 go run ./cmd/gogetjob discover           # vet the candidates that are due: reads each board once, slowly (real requests), never during a poll
-                                         # prints: discover: vetted=N approved=N ask=N no_match=N incomplete=N stopped_hosts=N
+                                         # then adds approved boards to the company list, at most max_adds_per_day; -no-add: adds none
+                                         # prints: discover: vetted=N approved=N ask=N no_match=N incomplete=N stopped_hosts=N added=N waiting=N
 go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>, /companies, /profile; Ctrl-C stops it
                                  # with the two TELEGRAM_ variables set, it also receives the taps on the alerts
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
@@ -96,7 +97,8 @@ git config core.hooksPath .githooks
   - `gogetjob poll` — cron every 30 min on his always-on VM: fetch → dedup →
     mark delisted → hard filter → LLM score → Telegram alert; then exits
   - `gogetjob discover` — cron, slowly: vets the job boards that wait as
-    candidates for the company list (#100)
+    candidates for the company list (#100) and adds approved ones, at most
+    15 a day (#101)
   - `gogetjob serve` — web UI (htmx + `html/template`) and the taps on the
     Telegram buttons (long polling, #73), systemd, always on
 - Web UI reachable **only via Tailscale** (his tailnet), never public. Telegram
@@ -140,7 +142,7 @@ internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedde
 internal/board/           slug check and one read of a new board, for `company add` and the web UI
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
-internal/discover/        one discovery run: the vet of the waiting candidates, the check of the poll lock
+internal/discover/        one discovery run: the vet of the waiting candidates, the check of the poll lock, the add of approved boards
 internal/settings/        the files of the page /profile: save in one step, old versions, the alert line in config.yaml
 internal/web/             web UI of serve: handlers, templates/, static/ (embedded); writes only feedback, progress, companies and the profile files
 internal/util/            small helpers that import nothing from this module

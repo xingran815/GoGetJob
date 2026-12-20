@@ -97,6 +97,8 @@ const defaultPollLockPath = "data/poll.lock"
 //	  max_boards_per_run: 500
 //	  poll_lock: data/poll.lock
 //	  poll_wait: 30s
+//	  max_adds_per_day: 15
+//	  max_backlog: 500
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -155,6 +157,8 @@ type fileConfig struct {
 		MaxBoardsPerRun *int    `yaml:"max_boards_per_run"` // a pointer: nil = key not set, 0 = no boards
 		PollLock        *string `yaml:"poll_lock"`          // a pointer: nil = key not set (default), "" = do not look
 		PollWait        string  `yaml:"poll_wait"`          // a Go duration: "30s"; 0s or less is an error
+		MaxAddsPerDay   *int    `yaml:"max_adds_per_day"`   // a pointer: nil = key not set, 0 = no boards
+		MaxBacklog      *int    `yaml:"max_backlog"`        // a pointer: nil = key not set, 0 = only when no job waits
 	} `yaml:"discover"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -776,12 +780,23 @@ func loadDiscoverConfig(configPath, prefilterPath string) (cfg discover.Config, 
 		return cfg, err
 	}
 
-	cfg.MaxBoardsPerRun = discover.DefaultMaxBoardsPerRun
-	if fc.Discover.MaxBoardsPerRun != nil {
-		cfg.MaxBoardsPerRun = *fc.Discover.MaxBoardsPerRun
-	}
-	if cfg.MaxBoardsPerRun < 0 {
-		return cfg, fmt.Errorf("config %s: discover.max_boards_per_run: must not be negative, got %d", configPath, cfg.MaxBoardsPerRun)
+	for _, number := range []struct {
+		key          string
+		value        *int // nil = key not set
+		defaultValue int
+		into         *int
+	}{
+		{"max_boards_per_run", fc.Discover.MaxBoardsPerRun, discover.DefaultMaxBoardsPerRun, &cfg.MaxBoardsPerRun},
+		{"max_adds_per_day", fc.Discover.MaxAddsPerDay, discover.DefaultMaxAddsPerDay, &cfg.MaxAddsPerDay},
+		{"max_backlog", fc.Discover.MaxBacklog, discover.DefaultMaxBacklog, &cfg.MaxBacklog},
+	} {
+		*number.into = number.defaultValue
+		if number.value != nil {
+			*number.into = *number.value
+		}
+		if *number.into < 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must not be negative, got %d", configPath, number.key, *number.into)
+		}
 	}
 	cfg.PollLock = defaultPollLockPath
 	if fc.Discover.PollLock != nil {

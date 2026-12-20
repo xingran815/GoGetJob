@@ -31,6 +31,22 @@ const (
 	stateNotified    = "notified"     // its alert went out; with a reason: the alert of another posting of the job (#68)
 )
 
+// CountBacklog returns how many listed jobs wait for the detail stage or for
+// the scoring, the stuck ones too. A delisted job waits for nothing.
+func CountBacklog(ctx context.Context, db *sql.DB) (int, error) {
+	var backlog int
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM applications a
+		JOIN jobs j ON j.id = a.job_id
+		WHERE a.state IN (?, ?)
+		  AND j.delisted_at IS NULL`, stateKept, stateDetailed).Scan(&backlog)
+	if err != nil {
+		return 0, fmt.Errorf("count the backlog: %w", err)
+	}
+	return backlog, nil
+}
+
 // RunPrefilter is the pre-filter stage: it runs decide on every job whose
 // applications row is in state 'new' and writes the answer back.
 //

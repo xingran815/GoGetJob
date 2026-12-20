@@ -97,6 +97,12 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// execer is a *sql.DB or a *sql.Tx that also runs statements.
+type execer interface {
+	rowQuerier
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // loadCompany reads one company; an unknown id is ErrUnknownCompany.
 func loadCompany(ctx context.Context, db rowQuerier, companyID int64) (Company, error) {
 	var company Company
