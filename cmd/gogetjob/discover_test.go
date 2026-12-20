@@ -90,6 +90,8 @@ func TestDiscoverImport_ReadsOneBoardPerLine(t *testing.T) {
 			[]string{"lever example-co|Example Co|file:boards.txt"}},
 		{"hidden characters and broken UTF-8 are left out of the name", "lever example-co Ex\u200bam\x1bple\xff Co\n",
 			[]string{"lever example-co|Example Co|file:boards.txt"}},
+		{"a name of 500 characters is not too long", "lever example-co " + strings.Repeat("ü", 500) + "\n",
+			[]string{"lever example-co|" + strings.Repeat("ü", 500) + "|file:boards.txt"}},
 		// --- comments ---
 		{"comment lines and empty lines are no boards", "# a list\n\n   \n  # more\n#lever example-co\n", nil},
 		{"comment after the name", "lever example-co Example Co # found by hand\n",
@@ -185,13 +187,16 @@ func TestDiscoverImport_InvalidLinesAreReportedTheOthersImported(t *testing.T) {
 		tooLongForAScanner,
 		"greenhouse # the slug is missing",
 		"lever exam\u200bple-co",
+		"personio example.com/a",
+		"lever " + strings.Repeat("s", 501),
+		"lever long-name-co " + strings.Repeat("n", 501),
 		"lever last-co",
 	}
 
 	printed := strings.Split(runImport(t, db, strings.Join(lines, "\n")), "\n")
 
 	wantStarts := []string{
-		"discover import: added=2 company=0 candidate=0 invalid=7",
+		"discover import: added=2 company=0 candidate=0 invalid=10",
 		`line 3: unknown ats "greenhous"`,
 		"line 4: the slug is missing, want <ats> <slug> [name ...]",
 		`line 5: workday slug "acme": `,
@@ -199,6 +204,9 @@ func TestDiscoverImport_InvalidLinesAreReportedTheOthersImported(t *testing.T) {
 		"line 7: the slug is missing",
 		"line 8: the slug is missing",
 		`line 9: lever slug "exam\u200bple-co" has a hidden character`,
+		`line 10: personio slug "example.com/a": only letters, digits and - are allowed`,
+		"line 11: the slug or the name is longer than 500 characters",
+		"line 12: the slug or the name is longer than 500 characters",
 		"", // after the last line break
 	}
 	if len(printed) != len(wantStarts) {

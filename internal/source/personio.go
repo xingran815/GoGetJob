@@ -87,6 +87,7 @@ type Personio struct {
 
 // compile-time interface check: ensure Personio implements Source
 var _ Source = (*Personio)(nil)
+var _ SlugChecker = (*Personio)(nil)
 
 // NewPersonio returns a Personio client. A nil httpClient gets one with a
 // 10 second timeout; maxBodyBytes <= 0 means DefaultMaxBodyBytes.
@@ -132,6 +133,15 @@ func (p *Personio) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return p.fetchFrom(ctx, p.comHost, slug)
 	}
 	return jobs, err
+}
+
+// CheckSlug reports whether slug has the form Fetch accepts. It sends no
+// request.
+func (p *Personio) CheckSlug(slug string) error {
+	if !validPersonioSlug(slug) {
+		return errors.New("only letters, digits and - are allowed")
+	}
+	return nil
 }
 
 // validPersonioSlug reports whether slug is non-empty and made only of ASCII
