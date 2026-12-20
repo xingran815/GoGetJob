@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gogetjob/internal/match"
+	"gogetjob/internal/poller"
 	"gogetjob/internal/store"
 )
 
@@ -100,6 +101,27 @@ func TestLoadVetConfig_Mistakes(t *testing.T) {
 				t.Errorf("err = %v, want %q and the file name in it", err, test.wantErr)
 			}
 		})
+	}
+}
+
+// A deadline of 0 would expire every request at once.
+func TestLoadVetConfig_DefaultDeadlines(t *testing.T) {
+	configPath, prefilterPath := writeVetFiles(t, "")
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, onlyDiscover, _ := strings.Cut(string(content), "discover:\n")
+	if err := os.WriteFile(configPath, []byte("discover:\n"+onlyDiscover), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadVetConfig(configPath, prefilterPath)
+	if err != nil {
+		t.Fatalf("loadVetConfig: %v", err)
+	}
+	if cfg.FetchTimeout != poller.DefaultFetchTimeout || cfg.RequestTimeout != poller.DefaultFetchTimeout {
+		t.Errorf("deadlines = %v, %v; want %v, the default of the poll", cfg.FetchTimeout, cfg.RequestTimeout, poller.DefaultFetchTimeout)
 	}
 }
 

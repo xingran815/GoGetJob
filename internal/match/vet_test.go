@@ -195,13 +195,23 @@ func TestVetCandidate_WhichJobIsAPass(t *testing.T) {
 			if test.job.Location == "" {
 				test.job.Location = "Sampleton"
 			}
-			result, _ := vetNewCandidate(t, &fakeBoard{jobs: []source.Job{test.job}}, testVetConfig())
 			wantPasses := 0
 			if test.wantPass {
 				wantPasses = 1
 			}
+			result, _ := vetNewCandidate(t, &fakeBoard{jobs: []source.Job{test.job}}, testVetConfig())
 			if result.Passes != wantPasses {
-				t.Errorf("passes = %d, want %d", result.Passes, wantPasses)
+				t.Errorf("JD in the list: passes = %d, want %d", result.Passes, wantPasses)
+			}
+
+			// The same rule when the JD comes with a request of its own.
+			board := newBoardWithoutJDs([]string{test.job.Title})
+			board.details["1"] = source.Detail{Description: test.job.Description}
+			test.job.SourceJobID, test.job.URL, test.job.Description = board.jobs[0].SourceJobID, board.jobs[0].URL, ""
+			board.jobs[0] = test.job
+			result, _ = vetNewCandidate(t, board, testVetConfig())
+			if result.Passes != wantPasses {
+				t.Errorf("JD asked for: passes = %d, want %d", result.Passes, wantPasses)
 			}
 		})
 	}
@@ -344,7 +354,7 @@ func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 		name       string
 		client     source.Source
 		wantStatus store.CandidateStatus
-		wantError  string // a part of vet_error; "" = empty
+		wantError  string // vet_error; of a vet that did not finish only a part of it
 		wantJDs    int
 	}{
 		// --- finished ---
@@ -368,8 +378,12 @@ func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
 			if saved.Status != test.wantStatus || saved.JDsRead != test.wantJDs {
 				t.Errorf("status = %q with %d JDs read, want %q with %d", saved.Status, saved.JDsRead, test.wantStatus, test.wantJDs)
 			}
-			if !strings.Contains(saved.VetError, test.wantError) || (test.wantError == "") != (saved.VetError == "") {
-				t.Errorf("vet_error = %q, want %q in it", saved.VetError, test.wantError)
+			isErrorRight := strings.Contains(saved.VetError, test.wantError)
+			if test.wantStatus == store.CandidateNoMatch {
+				isErrorRight = saved.VetError == test.wantError // finished: exactly this text
+			}
+			if !isErrorRight {
+				t.Errorf("vet_error = %q, want %q", saved.VetError, test.wantError)
 			}
 			wantNextVet := vetNow.Add(6 * time.Hour) // RetryAfter
 			if test.wantStatus == store.CandidateNoMatch {
