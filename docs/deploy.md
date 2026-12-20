@@ -576,8 +576,8 @@ and a cron line (`crontab -e`), here every 6 hours:
   discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 added=1 waiting=7
   ```
 
-- `waiting`: approved boards that are not in the company list yet. The line
-  before says why: `15 added today`, `backlog of 812 jobs`, `lever answered 429
+- `waiting`: approved boards that are not in the company list yet (0 after a
+  stopped run: not counted). The line before says why: `15 added today`, `backlog of 812 jobs`, `lever answered 429
   in this run`, `-no-add`, or `they cannot be added, see above`.
 
 - `incomplete`: the board could not be read; it is tried again after

@@ -61,8 +61,8 @@ type Summary struct {
 	NoMatch      int
 	Incomplete   int
 	StoppedHosts int // hosts that answered 429
-	Added        int // approved boards that became companies, also of an earlier run
-	Waiting      int // approved boards that are no companies yet; 0 after a stop before the adding
+	Added        int // boards this run added to the company list, also ones approved earlier
+	Waiting      int // approved boards that are no companies yet; 0 when a stop or an error came before their count
 }
 
 // String is the summary line of a run.

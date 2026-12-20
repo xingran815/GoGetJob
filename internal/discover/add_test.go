@@ -303,7 +303,7 @@ func TestAdd_AFailedAddLeavesTheCandidateApproved(t *testing.T) {
 	if summary.Added != 1 || summary.Waiting != 3 {
 		t.Errorf("summary = %v, want added=1 waiting=3", summary)
 	}
-	if want := `discover: workday "no-site" is not added: `; !strings.Contains(logOutput.String(), want) {
+	if want := `discover: workday "no-site" cannot be added: `; !strings.Contains(logOutput.String(), want) {
 		t.Errorf("the log does not say %q:\n%s", want, logOutput)
 	}
 }
@@ -338,7 +338,9 @@ func TestAdd_ABoardThatChangedSinceTheLoadIsPassedOver(t *testing.T) {
 		  UPDATE candidates SET status = 'skipped' WHERE slug = 'skipped';
 		END`)
 
-	mustRun(t, t.Context(), db, addingConfig(nil), runNow)
+	if summary := mustRun(t, t.Context(), db, addingConfig(nil), runNow); summary.Added != 2 || summary.Waiting != 0 {
+		t.Errorf("summary = %v, want added=2 waiting=0", summary)
+	}
 
 	if got, want := companyBoards(t, db), []string{"lever/a", "lever/by-hand", "lever/b"}; !slices.Equal(got, want) {
 		t.Errorf("companies = %q, want %q", got, want)

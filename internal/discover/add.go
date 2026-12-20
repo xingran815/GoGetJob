@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"time"
 
 	"gogetjob/internal/board"
@@ -25,42 +27,35 @@ import (
 //
 // rateLimitedATS are the ATSs with a stopped host. now is the time of this
 // step, not of the start of the run: it decides which day a board counts for.
-// added and waiting are right also beside an error, which is always about the
-// database. The log says why boards wait.
+// An error is always about the database. waiting is 0 when the approved boards
+// could not be loaded. The log says why boards wait.
 func addApprovedBoards(ctx context.Context, db *sql.DB, cfg Config, rateLimitedATS map[string]bool, now time.Time) (added, waiting int, err error) {
 	if !cfg.NoAdd {
-		linked, err := store.LinkApprovedCompanies(ctx, db, now)
-		if err != nil {
+		if err := linkApprovedCompanies(ctx, db, now); err != nil {
 			return 0, 0, err
-		}
-		if linked > 0 {
-			log.Printf("discover: %d approved boards were in the company list already", linked)
 		}
 	}
 	approved, err := store.LoadApprovedCandidates(ctx, db)
 	if err != nil {
 		return 0, 0, err
 	}
+	waiting = len(approved)
 	if cfg.NoAdd {
-		logWaiting(len(approved), "-no-add")
-		return 0, len(approved), nil
+		logWaiting(waiting, "-no-add")
+		return 0, waiting, nil
 	}
 	addedToday, err := store.CountAddedOnDay(ctx, db, now)
 	if err != nil {
-		return 0, len(approved), err
+		return 0, waiting, err
 	}
 	backlog, err := match.CountBacklog(ctx, db)
 	if err != nil {
-		return 0, len(approved), err
+		return 0, waiting, err
 	}
 
-	waitingByATS := map[string]int{} // boards left out after a 429
+	approved = leaveOutRateLimited(approved, rateLimitedATS)
 	refused := 0
 	for i, candidate := range approved {
-		if rateLimitedATS[candidate.ATS] {
-			waitingByATS[candidate.ATS]++
-			continue
-		}
 		if addedToday+added >= cfg.MaxAddsPerDay {
 			logWaiting(len(approved)-i, fmt.Sprintf("%d added today", addedToday+added))
 			break
@@ -70,22 +65,51 @@ func addApprovedBoards(ctx context.Context, db *sql.DB, cfg Config, rateLimitedA
 			break
 		}
 		companyID, err := addBoard(ctx, db, cfg, candidate, now)
-		if isAboutTheBoard(err) {
-			log.Printf("discover: %s %q is not added: %v", candidate.ATS, candidate.Slug, err)
+		switch {
+		case err == nil:
+			added++
+			waiting--
+			log.Printf("discover: %s %q: added as company %d, passes=%d", candidate.ATS, candidate.Slug, companyID, candidate.Passes)
+		case errors.Is(err, store.ErrCompanyExists), errors.Is(err, store.ErrCandidateRefused):
+			waiting-- // since the load, the owner added it by hand or skipped it
+			log.Printf("discover: %s %q is passed over: %v", candidate.ATS, candidate.Slug, err)
+		case errors.Is(err, errBadSlug), errors.Is(err, store.ErrUnknownATS):
 			refused++
-			continue
+			log.Printf("discover: %s %q cannot be added: %v", candidate.ATS, candidate.Slug, err)
+		default:
+			return added, waiting, err
 		}
-		if err != nil {
-			return added, len(approved) - added, err
-		}
-		added++
-		log.Printf("discover: %s %q: added as company %d, passes=%d", candidate.ATS, candidate.Slug, companyID, candidate.Passes)
-	}
-	for ats, boards := range waitingByATS {
-		logWaiting(boards, ats+" answered 429 in this run")
 	}
 	logWaiting(refused, "they cannot be added, see above")
-	return added, len(approved) - added, nil
+	return added, waiting, nil
+}
+
+// linkApprovedCompanies closes the approved boards that are in the company list
+// already, and logs how many.
+func linkApprovedCompanies(ctx context.Context, db *sql.DB, now time.Time) error {
+	linked, err := store.LinkApprovedCompanies(ctx, db, now)
+	if linked > 0 {
+		log.Printf("discover: %d approved boards were in the company list already", linked)
+	}
+	return err
+}
+
+// leaveOutRateLimited returns the boards of the other ATSs, in the same order,
+// and logs how many boards of rateLimitedATS wait.
+func leaveOutRateLimited(approved []store.Candidate, rateLimitedATS map[string]bool) []store.Candidate {
+	var mayBeAdded []store.Candidate
+	waitingByATS := map[string]int{}
+	for _, candidate := range approved {
+		if rateLimitedATS[candidate.ATS] {
+			waitingByATS[candidate.ATS]++
+			continue
+		}
+		mayBeAdded = append(mayBeAdded, candidate)
+	}
+	for _, ats := range slices.Sorted(maps.Keys(waitingByATS)) {
+		logWaiting(waitingByATS[ats], ats+" answered 429 in this run")
+	}
+	return mayBeAdded
 }
 
 // errBadSlug means the client of the board's ATS refuses the slug.
@@ -97,15 +121,6 @@ func addBoard(ctx context.Context, db *sql.DB, cfg Config, candidate store.Candi
 		return 0, fmt.Errorf("%w: %w", errBadSlug, err)
 	}
 	return store.AddApprovedCandidate(ctx, db, candidate, now)
-}
-
-// isAboutTheBoard reports whether err of addBoard says that this one board
-// cannot be added. The next one still can, unlike after a database error.
-func isAboutTheBoard(err error) bool {
-	return errors.Is(err, errBadSlug) ||
-		errors.Is(err, store.ErrUnknownATS) ||
-		errors.Is(err, store.ErrCompanyExists) || // added by hand since the load: the next run links it
-		errors.Is(err, store.ErrCandidateRefused) // the owner skipped it since the load
 }
 
 // logWaiting says why boards wait; without boards it says nothing.
