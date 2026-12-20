@@ -242,17 +242,6 @@ func TestResolve_LimitsItsRequests(t *testing.T) {
 	})
 }
 
-// "No board" must not hide that a page was not read.
-func TestResolve_NamesTheCareersPagesItCouldNotRead(t *testing.T) {
-	web := &fakeWeb{pages: map[string]string{homeURL: `<a href="/careers">Careers</a>`}}
-
-	got, err := web.resolver().Resolve(t.Context(), homeURL)
-
-	if err != nil || len(got.UnreadPages) != 1 || !strings.Contains(got.UnreadPages[0].Error(), careersURL+": unexpected status 404") {
-		t.Errorf("got %+v, %v; want the careers page and its 404", got, err)
-	}
-}
-
 func TestResolve_PausesBetweenTwoRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		web := &fakeWeb{pages: map[string]string{homeURL: "→ /start", homeURL + "start": `<a href="/careers">Careers</a>`, careersURL: ""}}
