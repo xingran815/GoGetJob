@@ -17,11 +17,11 @@ import (
 // machine of a tailnet.
 var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 
-// newPublicOnlyTransport returns Go's default transport, but it connects
+// NewPublicOnlyTransport returns Go's default transport, but it connects
 // only to public addresses. The check runs after DNS, on the address that
 // is really used, so a name that leads to a private address is refused too.
 // A proxy from the environment is checked in the same way.
-func newPublicOnlyTransport() *http.Transport {
+func NewPublicOnlyTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: refusePrivateAddress}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = dialer.DialContext

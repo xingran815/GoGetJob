@@ -207,7 +207,7 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
 - ~~**Slugs from the web UI** (Phase 3): refuse hosts that resolve to
   loopback, private, link-local or CGNAT addresses.~~ Done (#75): the
   default client of JSON-LD connects only to public addresses, checked after
-  DNS (`source.newPublicOnlyTransport`), in the poll and `company add` too.
+  DNS (`source.NewPublicOnlyTransport`), in the poll and `company add` too.
 - **A web page under a name that leads to the VM** (DNS rebinding, review of
   #75): the check for forms of another site compares Origin with Host, and
   such a page has both equal. It must know the tailnet address and port.

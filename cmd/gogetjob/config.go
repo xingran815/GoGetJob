@@ -100,6 +100,7 @@ const defaultPollLockPath = "data/poll.lock"
 //	  max_adds_per_day: 15
 //	  max_backlog: 500
 //	  max_asks_per_run: 10
+//	  resolve_max_requests: 5
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -161,6 +162,8 @@ type fileConfig struct {
 		MaxAddsPerDay   *int    `yaml:"max_adds_per_day"`   // a pointer: nil = key not set, 0 = no boards
 		MaxBacklog      *int    `yaml:"max_backlog"`        // a pointer: nil = key not set, 0 = only when no job waits
 		MaxAsksPerRun   *int    `yaml:"max_asks_per_run"`   // a pointer: nil = key not set, 0 = no questions
+
+		ResolveMaxRequests *int `yaml:"resolve_max_requests"` // a pointer: nil = key not set; 0 or less is an error
 	} `yaml:"discover"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
@@ -774,14 +777,22 @@ func parsePrefilter(path string, data []byte) (cfg match.PrefilterConfig, err er
 // The caller fills in cfg.Vet.Sources, with the clients of a poll
 // (initPollSourcesFromConfig).
 func loadDiscoverConfig(configPath, prefilterPath string) (cfg discover.Config, err error) {
-	if cfg.Vet, err = loadVetConfig(configPath, prefilterPath); err != nil {
+	vet, err := loadVetConfig(configPath, prefilterPath)
+	if err != nil {
 		return cfg, err
 	}
 	fc, err := readFileConfig(configPath)
 	if err != nil {
 		return cfg, err
 	}
+	cfg, err = fc.discoverLimits(configPath)
+	cfg.Vet = vet
+	return cfg, err
+}
 
+// discoverLimits returns the limits of a discovery run; configPath is only for
+// the errors. `discover add` uses them without the files of the vet.
+func (fc fileConfig) discoverLimits(configPath string) (cfg discover.Config, err error) {
 	for _, number := range []struct {
 		key          string
 		value        *int // nil = key not set

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"gogetjob/internal/board"
 	"gogetjob/internal/discover"
 	"gogetjob/internal/match"
 	"gogetjob/internal/poller"
@@ -247,8 +248,8 @@ func TestLoadDiscoverConfig_RepoFileShowsTheDefaults(t *testing.T) {
 		}
 		keys += "  " + shownKey[1] + "\n"
 	}
-	if len(shownKeys) != 15 || wordsKey != "words: "+defaultVetWordsPath {
-		t.Errorf("config.yaml shows %d keys of discover and %q, want 15 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
+	if len(shownKeys) != 16 || wordsKey != "words: "+defaultVetWordsPath {
+		t.Errorf("config.yaml shows %d keys of discover and %q, want 16 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
 	}
 	configPath, prefilterPath := writeVetFiles(t, keys)
 	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
@@ -257,6 +258,9 @@ func TestLoadDiscoverConfig_RepoFileShowsTheDefaults(t *testing.T) {
 	}
 	if want := defaultTestDiscoverConfig(); !reflect.DeepEqual(cfg, want) {
 		t.Errorf("the keys config.yaml shows give %+v\nthe defaults are %+v", cfg, want)
+	}
+	if resolver, err := loadResolver(configPath); err != nil || resolver.MaxRequests != board.DefaultResolveMaxRequests {
+		t.Errorf("resolve_max_requests of config.yaml gives %d, %v; want %d", resolver.MaxRequests, err, board.DefaultResolveMaxRequests)
 	}
 }
 

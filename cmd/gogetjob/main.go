@@ -14,7 +14,9 @@
 //	                   company list, slowly, judge them, and add approved
 //	                   ones, a few per day (cron); -no-add adds none;
 //	                   discover import <file>: load a list of job boards as
-//	                   candidates; sends no request
+//	                   candidates; sends no request;
+//	                   discover add <url>: find the job board of a company
+//	                   from its website and add it as a candidate
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
 //	                   only); never migrates the database. Its page
@@ -24,6 +26,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -166,10 +169,15 @@ func main() {
 		var err error
 		if isDiscoveryRun {
 			err = runDiscoverVets(db, *configPath, *prefilterPath, noAdd, os.Stdout)
+		} else if flag.Arg(1) == "add" {
+			err = runDiscoverAdd(db, *configPath, flag.Args()[2:], os.Stdout)
 		} else {
 			// The clients only check the slugs here.
 			sources := initSources(nil, 0, nil, source.JSONLDConfig{})
 			err = runDiscover(context.Background(), db, sources, flag.Args()[1:], os.Stdout)
+		}
+		if errors.Is(err, errNoBoardFound) {
+			os.Exit(1) // it has printed why
 		}
 		if err != nil {
 			log.Fatal(err)

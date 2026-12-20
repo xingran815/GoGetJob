@@ -214,6 +214,11 @@ discover:
   # strong_passes; most passes first. The others wait for the next run. 0 = none.
   # max_asks_per_run: 10
 
+  # Most requests that `gogetjob discover add <url>` sends to one website to
+  # find its job board, redirects too, with the pause above between two. Must be
+  # greater than 0.
+  # resolve_max_requests: 5
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

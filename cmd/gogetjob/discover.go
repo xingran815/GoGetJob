@@ -1,7 +1,8 @@
 package main
 
 // `gogetjob discover ...` finds job boards for the company list: `import`
-// loads a list of them as candidates (issue #98; rules: discover_test.go), and
+// loads a list of them as candidates (issue #98; rules: discover_test.go), `add`
+// finds the board of one website (#103; discover_add.go), and
 // without a further word it vets the candidates that wait (#100; rules:
 // internal/discover/run_test.go), adds approved ones to the company list
 // (#101; rules: internal/discover/add_test.go) and tells the owner in Telegram
@@ -41,6 +42,8 @@ const discoverUsage = `usage:
                                     then add approved ones to the company list, a few per day,
                                     and ask in Telegram about boards with few passes
   gogetjob discover -no-add         the same, but add nothing
+  gogetjob discover add <url>       find the job board of a company from its website (https) and
+                                    add it as a candidate; reads a few pages of the website
   gogetjob discover import <file>   load a list of job boards as candidates; sends no request
                                     (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
 
