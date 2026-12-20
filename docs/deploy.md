@@ -564,8 +564,9 @@ and a cron line (`crontab -e`), here every 6 hours:
 - **Telegram** (the bot of "Telegram alerts" above), all silent: one message when
   boards were added, and at most `max_asks_per_run` (10) questions about boards
   with fewer than `strong_passes` passes.
-  - "Add": the next discovery run adds the board. "Skip": never. The message shows
-    the choice and a button to change it, until the board is added.
+  - "Add": a later discovery run adds the board, after those with more passes.
+    "Skip": never. The message shows the choice and a button to change it, until
+    the board is added.
   - `gogetjob serve` receives the taps: deploy it first, `migrate` before its
     restart. An older `serve` answers "this button does not work".
   - Neither variable set: the log says `no messages are sent: Telegram is not set

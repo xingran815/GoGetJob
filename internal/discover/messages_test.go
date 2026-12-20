@@ -293,6 +293,21 @@ func TestMessages_AStopKeepsWhatWasAsked(t *testing.T) {
 	wantAsked(t, db, "first")
 }
 
+// He hears of the boards that were added before the error.
+func TestMessages_AFailedAddDoesNotHoldUpTheReport(t *testing.T) {
+	db := newTestDB(t)
+	addApproved(t, db, 9, "lever/good")
+	addApproved(t, db, 5, "lever/broken")
+	mustExec(t, db, `CREATE TRIGGER break_one BEFORE UPDATE ON candidates WHEN NEW.slug = 'broken' BEGIN SELECT RAISE(ABORT, 'made-up error'); END`)
+	messenger := &fakeMessenger{}
+
+	_, err := Run(t.Context(), db, messagingConfig(messenger), runNow)
+
+	if err == nil || len(messenger.reports) != 1 || len(messenger.reports[0].Added) != 1 {
+		t.Errorf("err = %v, reports = %+v; want the database error and a report of one board", err, messenger.reports)
+	}
+}
+
 func TestMessages_ADatabaseErrorIsAnError(t *testing.T) {
 	db := newTestDB(t)
 	addAsk(t, db, 2, "lever/first", "lever/second")
