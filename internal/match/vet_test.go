@@ -31,6 +31,7 @@ import (
 
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
+	"gogetjob/internal/util"
 )
 
 var vetNow = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
@@ -48,7 +49,7 @@ func testVetConfig() VetConfig {
 		Words: VetWords{
 			Title:  []string{"zorb engineer", "zorb platform"},
 			Strong: []string{"zorbnet", "quasar cluster"},
-			Weak:   []string{"infrastructure", "scheduler", "flux pipeline", "telemetry"},
+			Weak:   []string{"infrastructure", "gizmo", "flux pipeline", "sprocket"},
 		},
 		WeakNeeded:      3,
 		MaxJDsPerBoard:  50,
@@ -184,10 +185,10 @@ func TestVetCandidate_WhichJobIsAPass(t *testing.T) {
 		{"strong word inside a longer word", source.Job{Title: "Engineer", Description: "Zorbnets"}, false},
 
 		// --- weak words in the JD ---
-		{"two weak words", source.Job{Title: "Engineer", Description: "infrastructure, scheduler"}, false},
-		{"three weak words", source.Job{Title: "Engineer", Description: "Infrastructure, a flux pipeline and a scheduler"}, true},
-		{"one weak word three times", source.Job{Title: "Engineer", Description: "telemetry telemetry telemetry"}, false},
-		{"two weak words in the JD, a third in the title", source.Job{Title: "Telemetry Engineer", Description: "infrastructure, scheduler"}, false},
+		{"two weak words", source.Job{Title: "Engineer", Description: "infrastructure, gizmo"}, false},
+		{"three weak words", source.Job{Title: "Engineer", Description: "Infrastructure, a flux pipeline and a gizmo"}, true},
+		{"one weak word three times", source.Job{Title: "Engineer", Description: "sprocket sprocket sprocket"}, false},
+		{"two weak words in the JD, a third in the title", source.Job{Title: "Sprocket Engineer", Description: "infrastructure, gizmo"}, false},
 
 		// --- no word ---
 		{"no word anywhere", source.Job{Title: "Engineer", Description: otherJD}, false},
@@ -223,8 +224,8 @@ func TestVetCandidate_WhichJobIsAPass(t *testing.T) {
 // "Different words": the same word typed twice in the list is one word.
 func TestVetCandidate_AWeakWordListedTwiceCountsOnce(t *testing.T) {
 	cfg := testVetConfig()
-	cfg.Words.Weak = []string{"flux pipeline", "Flux-Pipeline", "flux  pipeline", "scheduler"}
-	board := &fakeBoard{jobs: []source.Job{{Title: "Engineer", Description: "a flux pipeline with a scheduler"}}}
+	cfg.Words.Weak = []string{"flux pipeline", "Flux-Pipeline", "flux  pipeline", "gizmo"}
+	board := &fakeBoard{jobs: []source.Job{{Title: "Engineer", Description: "a flux pipeline with a gizmo"}}}
 
 	if result, _ := vetNewCandidate(t, board, cfg); result.Passes != 0 {
 		t.Errorf("passes = %d, want 0: the JD has only two different weak words", result.Passes)
@@ -273,7 +274,7 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 			titles: []string{"Engineer", "Analyst"}, passingIDs: []string{"2"}, maxJDsPerBoard: 50,
 			wantAsked: []string{"1", "2"}, wantPasses: 1},
 		{name: "titles with a weak word first, each part in the board's order",
-			titles: []string{"Engineer", "Scheduler Expert", "Analyst", "Infrastructure Lead", "Flux Pipeline Lead"}, maxJDsPerBoard: 50,
+			titles: []string{"Engineer", "Gizmo Expert", "Analyst", "Infrastructure Lead", "Flux Pipeline Lead"}, maxJDsPerBoard: 50,
 			wantAsked: []string{"2", "4", "5", "1", "3"}, wantPasses: 0},
 		{name: "no request for a job the pre-filter drops",
 			titles: []string{"Recruiter", "Infrastructure Recruiter", "Analyst"}, maxJDsPerBoard: 50,
@@ -463,6 +464,29 @@ func TestVetCandidate_FailedJDRequestsCountForTheCap(t *testing.T) {
 	}
 }
 
+// The board writes the titles and the places.
+func TestVetCandidate_ExamplesAreShortLines(t *testing.T) {
+	oddText := "\x1b[31m\nJob\u202e" + strings.Repeat("ä", 1000)
+	board := &fakeBoard{jobs: []source.Job{{Title: "Zorb Engineer" + oddText, Location: "Sampleton" + oddText}}}
+
+	_, saved := vetNewCandidate(t, board, testVetConfig())
+	cutText := " [31m Job " + strings.Repeat("ä", 300)
+	want := []store.VetExample{{Title: util.Truncate("Zorb Engineer"+cutText, 300), Location: util.Truncate("Sampleton"+cutText, 300)}}
+	if !reflect.DeepEqual(saved.Examples, want) {
+		t.Errorf("examples = %+q\nwant       %+q", saved.Examples, want)
+	}
+}
+
+func TestVetCandidate_OnlyTheStartOfAHugeJDIsRead(t *testing.T) {
+	board := &fakeBoard{jobs: []source.Job{
+		{Title: "Engineer", Description: strings.Repeat("a ", 40_000) + "zorbnet"},
+		{Title: "Analyst", Description: strings.Repeat("a ", 60_000) + "zorbnet"},
+	}}
+	if result, _ := vetNewCandidate(t, board, testVetConfig()); result.Passes != 1 || result.Examples[0].Title != "Engineer" {
+		t.Errorf("result = %+v, want only the JD with the word in its first 100,000 characters", result)
+	}
+}
+
 // A site may write a part of an error text.
 func TestVetCandidate_VetErrorIsOneShortLine(t *testing.T) {
 	_, saved := vetNewCandidate(t, &fakeBoard{listErr: errors.New("bad\x1b[31m\nanswer " + strings.Repeat("ä", 1000))}, testVetConfig())
@@ -498,16 +522,6 @@ func TestVetCandidate_NothingIsSaved(t *testing.T) {
 			t.Errorf("JD requests = %d, want none after the cancel", len(board.asked))
 		}
 	})
-	t.Run("the board was added by hand in the meantime", func(t *testing.T) {
-		// SaveVetResult knows which rows are closed; its tests are in internal/store.
-		unknown := before
-		unknown.ID = 99
-		cfg := testVetConfig()
-		cfg.Sources = map[string]source.Source{"lever": &fakeBoard{}}
-		if _, _, err := VetCandidate(t.Context(), db, unknown, cfg, vetNow); !errors.Is(err, store.ErrUnknownCandidate) {
-			t.Errorf("err = %v, want the error of SaveVetResult", err)
-		}
-	})
 	t.Run("no client for the ATS", func(t *testing.T) {
 		if _, _, err := VetCandidate(t.Context(), db, before, testVetConfig(), vetNow); err == nil || !strings.Contains(err.Error(), `no client for ats "lever"`) {
 			t.Errorf("err = %v, want it to name the ATS", err)
@@ -520,6 +534,30 @@ func TestVetCandidate_NothingIsSaved(t *testing.T) {
 	}
 	if !reflect.DeepEqual(after, before) {
 		t.Errorf("candidate = %+v, want it unchanged: %+v", after, before)
+	}
+}
+
+// The owner skipped the board between the load of the candidate and its vet.
+func TestVetCandidate_ASkippedCandidateIsRefused(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := store.AddCandidate(t.Context(), db, store.NewCandidate{ATS: "lever", Slug: "acme", Source: "manual"}, vetNow); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testVetConfig()
+	cfg.Sources = map[string]source.Source{"lever": &fakeBoard{jobs: []source.Job{{Title: "Zorb Engineer"}}}}
+	candidate, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status, err := VetCandidate(t.Context(), db, candidate, cfg, vetNow); err != nil || status != store.CandidateAsk {
+		t.Fatalf("first vet: status = %q, err = %v; want ask", status, err)
+	}
+	if err := store.SkipCandidate(t.Context(), db, 1, vetNow); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := VetCandidate(t.Context(), db, candidate, cfg, vetNow); !errors.Is(err, store.ErrCandidateRefused) {
+		t.Errorf("err = %v, want store.ErrCandidateRefused", err)
 	}
 }
 

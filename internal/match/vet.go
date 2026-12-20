@@ -58,9 +58,13 @@ func (words VetWords) isPassByTitle(title string) bool {
 	return hasAnyPhrase(splitWords(title), words.Title)
 }
 
+// maxJudgedJDRunes is how many characters of a JD are read, far more than a
+// real one has. A board sends what it likes, and each word costs memory.
+const maxJudgedJDRunes = 100_000
+
 // isPassByJD reports whether the JD makes a job a pass.
 func (words VetWords) isPassByJD(jd string, weakNeeded int) bool {
-	jdWords := splitWords(jd)
+	jdWords := splitWords(util.Truncate(jd, maxJudgedJDRunes))
 	return hasAnyPhrase(jdWords, words.Strong) || countDifferentPhrases(jdWords, words.Weak) >= weakNeeded
 }
 
@@ -177,10 +181,17 @@ func isDroppedByPrefilter(job source.Job, lists PrefilterConfig) bool {
 	return result == decisionDrop
 }
 
+// maxExampleRunes is how many characters of a title, and of a place, an
+// example keeps.
+const maxExampleRunes = 300
+
 // addPass counts the job as a pass of the board.
 func addPass(result *store.VetResult, job source.Job) {
 	result.Passes++
-	result.Examples = append(result.Examples, store.VetExample{Title: job.Title, Location: job.Location})
+	result.Examples = append(result.Examples, store.VetExample{
+		Title:    util.OneLine(job.Title, maxExampleRunes),
+		Location: util.OneLine(job.Location, maxExampleRunes),
+	})
 }
 
 // weakTitlesFirst returns the jobs in the order their JDs are read: first

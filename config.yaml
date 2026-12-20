@@ -168,7 +168,8 @@ discover:
 
   # Most job descriptions asked for on one board, failed requests too. Only
   # for Workday and SmartRecruiters, whose job list has none: one request per
-  # job. 0 = judge their jobs by the titles alone.
+  # job. 0 = judge their jobs by the titles alone. (A JSON-LD board has its own
+  # limit, jsonld.pages_per_poll: a big one needs several vets.)
   # max_jds_per_board: 200
 
   # This many failed job description requests in a row end the vet. It then

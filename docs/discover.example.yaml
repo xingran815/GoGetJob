@@ -1,5 +1,5 @@
 # Example of profile/discover.yaml, the word lists for the vet of a job board
-# (#99). All words here are made up. Copy the file to profile/ (not in git) and
+# (#99). The words are only examples. Copy the file to profile/ (not in git) and
 # put your own words in: docs/deploy.md, "Word lists for new job boards".
 #
 # A job the pre-filter keeps is a pass when one of these is true:
@@ -20,5 +20,5 @@ strong:            # rare words: one is enough
 weak:              # common words: several different ones are needed
   - infrastructure
   - cluster
-  - scheduler
-  - telemetry
+  - zorb storage
+  - zorb pipeline

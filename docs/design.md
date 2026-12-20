@@ -229,6 +229,9 @@ request. The vet asks for as few as it can:
 
 - A vet that did not finish becomes `incomplete`, never `no_match`. A cancelled
   run saves nothing.
+- These limits do not hold for a JSON-LD board: its list is its job pages, up to
+  `jsonld.pages_per_poll` (200) requests per vet. A bigger board is `incomplete`
+  until the page cache holds all its pages.
 - `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
   wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
 
