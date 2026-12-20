@@ -85,9 +85,12 @@ func pathWord(escaped string) string {
 }
 
 // isUsableSlug reports whether a slug found on a website can be stored and
-// asked for, whatever its ATS: not empty, not endless, no "..", nothing hidden.
+// asked for, whatever its ATS: not empty, not endless, no "..", nothing hidden,
+// no line separator.
 func isUsableSlug(slug string) bool {
-	isHidden := func(r rune) bool { return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf) }
+	isHidden := func(r rune) bool {
+		return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	}
 	return strings.TrimSpace(slug) == slug && slug != "" && slug != "." && slug != ".." &&
 		utf8.RuneCountInString(slug) <= maxSlugLength && !strings.ContainsFunc(slug, isHidden)
 }

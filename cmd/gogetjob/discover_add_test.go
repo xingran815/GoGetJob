@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -25,10 +27,17 @@ import (
 // How a board is found: internal/board/resolve_test.go. All sites are made up
 // and answer inside the test.
 
+// brokenPage is a page whose request fails with an error that holds text of
+// the site, as the one for a wrong certificate does.
+const brokenPage = "broken"
+
 // websiteTransport answers every request with the page of its URL, or a 404.
 type websiteTransport map[string]string
 
 func (pages websiteTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if pages[request.URL.String()] == brokenPage {
+		return nil, errors.New("certificate is valid for a\x1b[31mb.test")
+	}
 	answer := httptest.NewRecorder()
 	if page, isThere := pages[request.URL.String()]; isThere {
 		answer.WriteString(page)
@@ -113,11 +122,13 @@ func TestDiscoverAdd_NoBoardIsAnErrorAndStoresNothing(t *testing.T) {
 			"no board found for https://www.example.com/\nnot read: https://www.example.com/careers: unexpected status 404\n"},
 		{"hidden characters of the site are not printed", `<a href="https://jobs.example` + "\u009b" + `2J.test/">Jobs</a>`,
 			"no board found for https://www.example.com/\njob system: jobs.example 2J.test\n"},
+		{"nor those in the reason of a careers page that cannot be read", `<a href="/broken-jobs">Jobs</a>`,
+			"no board found for https://www.example.com/\nnot read: https://www.example.com/broken-jobs: fetch: certificate is valid for a [31mb.test\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
-			printed, err := runAdd(db, website, websiteTransport{website: tt.page})
+			printed, err := runAdd(db, website, websiteTransport{website: tt.page, website + "broken-jobs": brokenPage})
 			if !errors.Is(err, errNoBoardFound) || printed != tt.wantPrinted {
 				t.Errorf("printed %q, %v; want %q", printed, err, tt.wantPrinted)
 			}
@@ -129,9 +140,15 @@ func TestDiscoverAdd_NoBoardIsAnErrorAndStoresNothing(t *testing.T) {
 }
 
 func TestDiscoverAdd_APageThatCannotBeReadIsOneErrorLine(t *testing.T) {
-	printed, err := runAdd(newTestDB(t), "https://www.example.com/gone", nil)
-	if want := "discover add: https://www.example.com/gone: unexpected status 404"; printed != "" || err == nil || err.Error() != want {
-		t.Errorf("printed %q, err = %v; want only the error %q", printed, err, want)
+	pages := websiteTransport{"https://www.example.com/broken": brokenPage}
+	for website, wantReason := range map[string]string{
+		"https://www.example.com/gone":   "unexpected status 404",
+		"https://www.example.com/broken": "fetch: certificate is valid for a [31mb.test",
+	} {
+		printed, err := runAdd(newTestDB(t), website, pages)
+		if want := "discover add: " + website + ": " + wantReason; printed != "" || err == nil || err.Error() != want {
+			t.Errorf("printed %q, err = %q; want only the error %q", printed, err, want)
+		}
 	}
 }
 
@@ -161,6 +178,26 @@ func TestLoadResolver(t *testing.T) {
 				t.Errorf("resolver = %+v, %v; want %d requests, a pacer and a page reader", resolver, err, tt.wantMaxRequests)
 			}
 		})
+	}
+}
+
+func TestLoadResolver_UsesThePauseOfADiscoveryRunAndTheBodyLimitOfThePoll(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	const config = "poll:\n  max_body_mb: 3\ndiscover:\n  request_delay: 8s\n  request_jitter: 4s\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resolver, err := loadResolver(configPath)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := source.NewSlowRequestPacer(8*time.Second, 4*time.Second, nil); !reflect.DeepEqual(resolver.Pacer, want) {
+		t.Errorf("pacer = %+v, want %+v", resolver.Pacer, want)
+	}
+	if maxBodyBytes := reflect.ValueOf(resolver.Pages).Elem().FieldByName("maxBodyBytes").Int(); maxBodyBytes != 3<<20 {
+		t.Errorf("body limit = %d bytes, want 3 MB", maxBodyBytes)
 	}
 }
 

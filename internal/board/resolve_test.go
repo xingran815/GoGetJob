@@ -115,6 +115,10 @@ func TestResolve_FindsTheBoard(t *testing.T) {
 			careersURL:                            `<a href="/careers#top">Careers</a><a href="/careers/all">All</a>`,
 			"https://www.example.com/careers/all": `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
 			Resolution{ATS: "lever", Slug: "example-co", Name: "example.com"}, []string{homeURL, careersURL, careersURL + "/all"}},
+		{"an http link to a careers page is asked by https", "", map[string]string{
+			homeURL:    `<a href="http://www.example.com/careers">Careers</a>`,
+			careersURL: `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
+			Resolution{ATS: "lever", Slug: "example-co", Name: "example.com"}, []string{homeURL, careersURL}},
 		{"a broken careers page does not stop the next one", "", map[string]string{
 			homeURL:                        `<a href="/careers">Careers</a><a href="/jobs">Jobs</a>`,
 			"https://www.example.com/jobs": `<a href="https://jobs.lever.co/example-co">All jobs</a>`},
@@ -128,6 +132,9 @@ func TestResolve_FindsTheBoard(t *testing.T) {
 		// --- 4. a list of jobs ---
 		{"a JSON-LD job list", "", map[string]string{homeURL: `<a href="/careers">Careers</a>`, careersURL: jobListPage},
 			Resolution{ATS: "jsonld", Slug: careersURL, Name: "example.com"}, []string{homeURL, careersURL}},
+		{"a sitemap of jobs", "", map[string]string{homeURL: `<a href="/jobs.xml">Jobs</a>`,
+			homeURL + "jobs.xml": `<urlset><url><loc>https://www.example.com/jobs/1</loc></url></urlset>`},
+			Resolution{ATS: "jsonld", Slug: homeURL + "jobs.xml", Name: "example.com"}, []string{homeURL, homeURL + "jobs.xml"}},
 		{"a list on the careers page comes before one on the home page", "", map[string]string{
 			homeURL: `<a href="/careers">Careers</a>` + jobListPage, careersURL: jobListPage},
 			Resolution{ATS: "jsonld", Slug: careersURL, Name: "example.com"}, []string{homeURL, careersURL}},
@@ -170,6 +177,7 @@ func TestResolve_NamesTheJobSystemWhenThereIsNoBoard(t *testing.T) {
 		{"other links are no job system", `<a href="https://news.example.test/">Join our newsletter</a><script src="https://cdn.example.test/jobs.js"></script>`, ""},
 		{"a commented link is not there", `<!-- <a href="https://jobs.lever.co/example-co">Jobs</a> -->`, ""},
 		{"a list that names only its own page is no job list", `<script type="application/ld+json">{"@type":"ItemList","itemListElement":[{"url":"/"}]}</script></html>`, ""},
+		{"a job list that is cut off is no job list", strings.TrimSuffix(jobListPage, "</html>"), ""},
 		{"an empty list is no job list", `<script type="application/ld+json">{"@type":"ItemList","itemListElement":[]}</script></html>`, ""},
 	}
 	for _, tt := range tests {
@@ -240,6 +248,21 @@ func TestResolve_LimitsItsRequests(t *testing.T) {
 			t.Errorf("err = %v after %d requests, want an error after 5", err, len(web.asked))
 		}
 	})
+}
+
+func TestIsAboutJobs(t *testing.T) {
+	for _, text := range []string{"Careers", "/career", "/jobs/", "Join us", "/joinus", "Joining us", "/join-our-team", "Karriere", "/stellenangebote",
+		"/offene-stellen", "Vacatures", "/work-with-us", "/workwithus", "Work with us", "/ourcareers", "/de/unternehmen_karriere"} {
+		if !isAboutJobs(text) {
+			t.Errorf("%q is no careers link, want one", text)
+		}
+	}
+	// "bestellen" is to order, "vorstellen" to introduce.
+	for _, text := range []string{"", "/about", "bestellen", "/vorstellen", "adjoin", "Joint venture", "How we work"} {
+		if isAboutJobs(text) {
+			t.Errorf("%q is a careers link, want none", text)
+		}
+	}
 }
 
 func TestResolve_PausesBetweenTwoRequests(t *testing.T) {

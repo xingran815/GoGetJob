@@ -225,9 +225,11 @@ below the board:
 | smartrecruiters | `jobs.smartrecruiters.com/<slug>`, `careers.smartrecruiters.com/<slug>` | `<slug>` |
 | workday | `<tenant>.wd<N>.myworkdayjobs.com/[<language>/]<site>` | `<tenant>/wd<N>/<site>` |
 
-- A careers page: the text or the path of the link has a word that begins with
-  career, jobs, karriere, stellen, vacatures, work with us, or the word join. It
-  is on the host of the website or a subdomain. A careers page can name more.
+- A careers page: the text or the path of the link has career, jobs, karriere,
+  stellen, vacatures, work with us or join, also inside a longer word
+  (`/joinus`), but not in "bestellen" (to order) or "joint". It is on the host of
+  the website or a subdomain. A careers page can name more. An http link is asked
+  by https.
 - Requests: at most `resolve_max_requests`, a redirect counts as one, with the
   pause of a discovery run between two. It does not wait for a poll. A 429 ends
   the search.

@@ -52,6 +52,7 @@ type Page struct {
 	URL   *url.URL
 	Title string     // "" = none
 	Links []PageLink // in page order, at most maxPageLinks
+	base  *url.URL   // what the links are relative to: URL, or the <base> of the page
 	body  []byte
 }
 
@@ -160,7 +161,7 @@ var scriptUnescaper = strings.NewReplacer(`\/`, "/", `\u002F`, "/", `\u002f`, "/
 // parsePage finds the title and the addresses in body. One pass walks the
 // page, so its time grows with the size only; a comment is skipped whole.
 func parsePage(pageURL *url.URL, body []byte) Page {
-	page := Page{URL: pageURL, body: body}
+	page := Page{URL: pageURL, base: pageURL, body: body}
 	lower := asciiLower(body)
 	var openLink *PageLink // the <a> the walk is in
 	addText := func(text []byte) {
@@ -203,6 +204,10 @@ func parsePage(pageURL *url.URL, body []byte) Page {
 		tag := body[at:tagEnd]
 		at = tagEnd + 1
 		switch name {
+		case "base":
+			if page.base == pageURL { // only the first one counts
+				page.setBase(tag)
+			}
 		case "a", "area", "iframe", "frame":
 			openLink = nil
 			linkCount := len(page.Links)
@@ -255,11 +260,26 @@ func textEndIndex(lowered []byte, from int, endTag string) int {
 	return from + textLength
 }
 
+// setBase makes the address in tag, a <base>, the one that links are relative
+// to. Without an address that parses nothing changes.
+func (page *Page) setBase(tag []byte) {
+	if match := pageAddressAttributes.FindSubmatch(tag); match != nil {
+		if base, err := page.URL.Parse(attributeAddress(match)); err == nil {
+			page.base = base
+		}
+	}
+}
+
+// attributeAddress returns the address in a match of pageAddressAttributes.
+func attributeAddress(match [][]byte) string {
+	value := string(bytes.Join(match[1:], nil)) // only one of the three is there
+	return strings.TrimSpace(html.UnescapeString(value))
+}
+
 // addTagAddresses adds the addresses in the attributes of tag.
 func (page *Page) addTagAddresses(tag []byte, isScript bool) {
 	for _, match := range pageAddressAttributes.FindAllSubmatch(tag, maxPageLinks-len(page.Links)) {
-		value := string(bytes.Join(match[1:], nil)) // only one of the three is there
-		page.addLink(html.UnescapeString(value), isScript)
+		page.addLink(attributeAddress(match), isScript)
 	}
 }
 
@@ -271,10 +291,10 @@ func (page *Page) addScriptAddresses(script []byte) {
 	}
 }
 
-// addLink adds one address, relative to the page. One that does not parse is
+// addLink adds one address, relative to page.base. One that does not parse is
 // left out.
 func (page *Page) addLink(address string, isScript bool) {
-	linkURL, err := page.URL.Parse(strings.TrimSpace(address))
+	linkURL, err := page.base.Parse(address)
 	if err != nil {
 		return
 	}

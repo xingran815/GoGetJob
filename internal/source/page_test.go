@@ -52,6 +52,8 @@ func TestPageReader_FindsTheAddressesOfAPage(t *testing.T) {
 		{"a tag inside a script is no link", `<script>"<a href='/no'>"</script><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"a comment is not read", `<!-- <a href="/no">No</a> --><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"other tags and other attributes are no links", `<img src="/i"><link href="/l"><a data-href="/d" name="x">D</a><abbr href="/no">`, nil},
+		{"a base address moves the links after it, only the first one counts", `<base target="_top"><base href="/en/"><base href="/de/"><a href="jobs">Jobs</a>`, []string{"/en/jobs|Jobs"}},
+		{"a base address that does not parse is left out", `<base href="https://[bad"><a href="jobs">Jobs</a>`, []string{"/about/jobs|Jobs"}},
 		{"an address that does not parse is left out", `<a href="https://[bad">Bad</a><a href="/yes">Yes</a>`, []string{"/yes|Yes"}},
 		{"a < that begins no tag", `1 < 2 <a href="/yes">a <3 b</a>`, []string{"/yes|a <3 b"}},
 		{"a link that is never closed ends at the next one", `<a href="/a">A<a href="/b">B`, []string{"/a|A", "/b|B"}},

@@ -141,6 +141,9 @@ func (s *websiteSearch) searchPage(page source.Page, isFirst bool) {
 		}
 		s.noteJobSystem(link)
 		link.URL.Fragment, link.URL.RawFragment = "", ""
+		if link.URL.Scheme == "http" {
+			link.URL.Scheme = "https" // an old link; only https is asked
+		}
 		if len(s.toRead) <= maxCareersPages && s.isOnSite(link.URL) && link.URL.Scheme == "https" && isAboutJobs(link.Text, link.URL.Path) && !s.isKnown(link.URL, page.URL) {
 			s.toRead = append(s.toRead, link.URL)
 		}
@@ -189,10 +192,11 @@ func (s *websiteSearch) noteJobSystem(link source.PageLink) {
 }
 
 var (
-	// jobWords and joinWord are the words of a careers link. Each must begin a
-	// word, so that "Stellenangebote" counts but "bestellen" (to order) does not.
-	jobWords = regexp.MustCompile(`\b(?:career|jobs|karriere|stellen|vacatures|work with us)`)
-	joinWord = regexp.MustCompile(`\bjoin\b`)
+	// jobWords and joinWord are the words of a careers link, also inside a
+	// longer word ("/ourcareers", "/joinus"). Not counted: "bestellen" (to
+	// order), "joint".
+	jobWords = regexp.MustCompile(`career|jobs|karriere|\b(?:offene)?stellen|vacatures|work ?with ?us`)
+	joinWord = regexp.MustCompile(`\bjoin(?:\b|us|our|ing)`)
 	// splitAddressWords makes words of "/work-with-us" and "open_jobs".
 	splitAddressWords = strings.NewReplacer("-", " ", "_", " ")
 )

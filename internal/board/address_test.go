@@ -99,6 +99,7 @@ func TestReadAddress_RefusesWhatIsNoBoard(t *testing.T) {
 		{"a slash inside the slug", "https://jobs.lever.co/a%2Fb"},
 		{"a path that climbs", "https://jobs.lever.co/../example-co"},
 		{"a hidden character", "https://jobs.lever.co/example%1b[31m"},
+		{"a line separator, which is not a control character", "https://jobs.lever.co/exa%E2%80%A8mple"},
 		{"an endless slug", "https://jobs.lever.co/" + strings.Repeat("a", 501)},
 	}
 	for _, tt := range tests {
