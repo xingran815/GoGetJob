@@ -23,6 +23,10 @@ import (
 	"gogetjob/internal/store"
 )
 
+// maxBoardFieldLength is the limit of a slug and of a name, in characters, as
+// in the form of the web UI.
+const maxBoardFieldLength = 500
+
 const discoverUsage = `usage:
   gogetjob discover import <file>   load a list of job boards as candidates; sends no request
                                     (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
@@ -128,9 +132,12 @@ func checkBoardWords(sources map[string]source.Source, words []string) error {
 	if len(words) < 2 {
 		return errors.New("the slug is missing, want <ats> <slug> [name ...]")
 	}
-	ats, slug := words[0], words[1]
+	ats, slug, name := words[0], words[1], strings.Join(words[2:], " ")
 	if !slices.Contains(store.KnownATS(), ats) {
 		return fmt.Errorf("%w %q", store.ErrUnknownATS, ats)
+	}
+	if utf8.RuneCountInString(slug) > maxBoardFieldLength || utf8.RuneCountInString(name) > maxBoardFieldLength {
+		return fmt.Errorf("the slug or the name is longer than %d characters", maxBoardFieldLength)
 	}
 	if err := board.CheckSlug(sources, ats, slug); err != nil {
 		return err

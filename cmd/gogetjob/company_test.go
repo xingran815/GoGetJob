@@ -61,6 +61,8 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 		{"workday slug with a dot in a part is refused", "workday", "acme.example/wd1/AcmeCareers", false},
 		{"workday slug with site and data center swapped is refused", "workday", "acme/AcmeCareers/wd1", false},
 		{"workday slug whose middle part is not wdN is refused", "workday", "acme/foo/AcmeCareers", false},
+		// --- Personio: part of a host name ---
+		{"personio slug with letters, digits and - is stored", "personio", "acme-2", true},
 		// --- ATS with no slug rule ---
 		{"greenhouse takes any slug", "greenhouse", "acme/with/slashes", true},
 	}
