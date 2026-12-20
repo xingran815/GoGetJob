@@ -12,6 +12,7 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
   .env                API key, Telegram token and chat ID (private, chmod 600, not in git)
   profile/prefilter.yaml   pre-filter word lists (private, not in git)
   profile/score-profile.md the profile jobs are scored against (private)
+  profile/discover.yaml    word lists for new job boards (private, not in git)
   data/gogetjob.db    SQLite DB (WAL)
   data/versions/      old versions of what the page /profile changed (private)
   logs/poll.log       poll output
@@ -494,3 +495,32 @@ line 80: workday slug "acme": slug has 1 parts, want 3: tenant/wdN/site, like ac
 - Invalid lines are left out and the exit code is still 0. It is 1 when the
   file cannot be read or the database fails; after a database error, import
   the file again.
+
+## Word lists for new job boards (#99)
+
+A **vet** reads the board of a candidate once and counts its **passes**, the
+jobs that fit you (`docs/design.md`, "The vet"). No command does it yet (#100),
+so the poll does not need this file.
+
+```bash
+cp docs/discover.example.yaml profile/discover.yaml   # then put your own words in
+scp profile/discover.yaml <vm>:gogetjob/profile/discover.yaml
+```
+
+| List | Where it must be | How many |
+|---|---|---|
+| `title` | in the title | 1 |
+| `strong` | in the job description | 1 |
+| `weak` | in the job description | `weak_needed` (3) different ones |
+
+- The vet uses `profile/prefilter.yaml` too: a job the pre-filter drops is never
+  a pass. Without either file the vet stops and names the missing one.
+- Broken YAML, an unknown key or three empty lists are an error that names the
+  file, and the line when one line is wrong.
+- An entry is read as in `prefilter.yaml`, without its digits: `z100` becomes
+  `z`, which is in many texts. Leave such words out.
+- The limits are in `config.yaml`, block `discover`: `words` (the path of this
+  file), `strong_passes`, `weak_needed`, `max_jds_per_board`,
+  `max_failed_in_a_row`, `revet_after`, `retry_after`. All are optional. Add the
+  block on the VM only after the binary that knows it is deployed: an unknown
+  key stops the poll.

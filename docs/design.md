@@ -193,6 +193,60 @@ unsupported                              no client for its ATS; never vetted
 - `examples` is JSON: `[{"title":"Platform Engineer","location":"Oslo"}]`, at
   most 3.
 
+### The vet: which jobs are passes (#99)
+
+```
+one job of the board
+   ├─ the poll's pre-filter drops it ──────────────▶ no pass
+   ├─ its title has a word of `title` ─────────────▶ pass
+   ├─ its JD has 1 word of `strong`, or
+   │  `weak_needed` different words of `weak` ─────▶ pass
+   └─ else ────────────────────────────────────────▶ no pass
+```
+
+JD = job description. The words are in the private `profile/discover.yaml`
+(example: `docs/discover.example.yaml`); they match like the pre-filter's.
+`match.VetCandidate` does one vet and saves the result. No command calls it
+yet (#100).
+
+Workday and SmartRecruiters have no JD in their list, so each JD costs one
+request. The vet asks for as few as it can:
+
+1. Count the passes by title. `strong_passes` reached: done.
+2. Ask for the JDs one by one, jobs with a `weak` word in the title first. Stop
+   at `strong_passes` passes or after `max_jds_per_board` requests.
+3. The answer can bring the real place and employment type: the pre-filter
+   judges them again, as in the detail stage. A pass by title has no such
+   answer, so on Workday it can be a job the detail stage would drop.
+
+| What happened | Saved as |
+|---|---|
+| read to the end, or stopped in step 1 or 2 | finished: `passes`, `jobs_seen`, `jds_read`, up to 3 `examples`; `vet_error` says how many JDs could not be read |
+| the board does not exist | finished, 0 passes, `vet_error` = `board not found` |
+| a 429 | not finished |
+| `max_failed_in_a_row` JD requests failed in a row, or every JD request failed | not finished |
+| the list failed in another way | not finished |
+
+- A vet that did not finish becomes `incomplete`, never `no_match`. A cancelled
+  run saves nothing.
+- These limits do not hold for a JSON-LD board: its list is its job pages, up to
+  `jsonld.pages_per_poll` (200) requests per vet. A bigger board is `incomplete`
+  until the page cache holds all its pages.
+- `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
+  wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
+
+Config, block `discover` of `config.yaml`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `words` | `profile/discover.yaml` | the word lists |
+| `strong_passes` | 5 | this many passes: added without a question |
+| `weak_needed` | 3 | different `weak` words that make a JD a pass |
+| `max_jds_per_board` | 200 | most JD requests for one board; 0 = titles only |
+| `max_failed_in_a_row` | 5 | failed JD requests in a row that end the vet |
+| `revet_after` | 2160h | a board with 0 passes is vetted again after 90 days |
+| `retry_after` | 24h | a vet that did not finish is tried again |
+
 ## Core interface
 
 ```go
@@ -286,7 +340,7 @@ cmd/gogetjob/      entry point, subcommand wiring
 internal/source/   Source interface + greenhouse, lever, ashby
 internal/store/    SQLite access, migrations
 internal/poller/   scheduling of a poll run, worker pool, dedup, delisting
-internal/match/    hard filters + LLM scoring
+internal/match/    hard filters + LLM scoring, the vet of a new job board
 internal/notify/   Telegram
 internal/settings/ the files of the page /profile and their old versions
 internal/web/      web UI: handlers, templates, CSS (embedded into the binary)

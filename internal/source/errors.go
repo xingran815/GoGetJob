@@ -23,6 +23,11 @@ var (
 
 	// ErrRateLimited means the ATS asked us to slow down (HTTP 429).
 	ErrRateLimited = errors.New("rate limited")
+
+	// ErrAfterFirstPage stands beside the error of a list request that was sent
+	// after the first page of the board had answered (Workday, SmartRecruiters):
+	// the board exists, so an ErrNotFound beside it is only about that request.
+	ErrAfterFirstPage = errors.New("after the first page")
 )
 
 // retryAfterText says what a 429 answer asked for in its Retry-After header

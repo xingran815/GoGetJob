@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
@@ -331,21 +330,13 @@ const maxLastErrorRunes = 500
 
 // lastErrorText is what companies.last_error keeps of an error from fetch:
 // the text without the board in front, which every reader of the column
-// shows anyway, cut to maxLastErrorRunes. A site may have written a part of
-// it, so control and format characters (a line break, a terminal escape
-// code) become spaces.
+// shows anyway, in one line of at most maxLastErrorRunes.
 //
 //	"fetch company 12: personio acme: status 404: board not found" → "status 404: board not found"
 func lastErrorText(comp *company, fetchErr error) string {
 	text := strings.TrimPrefix(fetchErr.Error(), fmt.Sprintf("fetch company %d: ", comp.ID))
 	text = strings.TrimPrefix(text, fmt.Sprintf("%s %s: ", comp.ATS, comp.Slug))
-	text = strings.Map(func(r rune) rune {
-		if unicode.In(r, unicode.Cc, unicode.Cf) {
-			return ' '
-		}
-		return r
-	}, text)
-	return util.Truncate(text, maxLastErrorRunes)
+	return util.OneLine(text, maxLastErrorRunes)
 }
 
 // fetchTimeoutOf returns the deadline for one fetch from src: the source's

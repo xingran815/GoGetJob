@@ -40,7 +40,7 @@ type Candidate struct {
 	Source    string // where it was found: "file:boards.txt", "manual"
 	Status    CandidateStatus
 	Passes    int          // of the last vet, as the next four
-	JobsSeen  int          // jobs on the board
+	JobsSeen  int          // jobs in the list of the board (see VetResult)
 	JDsRead   int          // job descriptions read
 	Examples  []VetExample // up to maxVetExamples passing jobs
 	VetError  string       // what went wrong in it; "" = nothing
@@ -197,10 +197,14 @@ func LoadDueCandidates(ctx context.Context, db *sql.DB, now time.Time) ([]Candid
 type VetResult struct {
 	IsFinished bool         // false: the numbers are only a part, so they decide nothing
 	Passes     int          // jobs that fit the owner
-	JobsSeen   int          // jobs on the board
+	JobsSeen   int          // jobs in the list its client gives: of a Workday board only the wanted countries and remote
 	JDsRead    int          // job descriptions read
 	Examples   []VetExample // passing jobs; the first maxVetExamples are saved
 	Error      string       // what went wrong, also in a finished vet: "board not found"; "" = nothing
+
+	// IsRateLimited says that a 429 ended the vet: the host wants no more
+	// requests for now. Not saved.
+	IsRateLimited bool
 }
 
 // VetRules are the limits that turn a VetResult into a status.
@@ -224,7 +228,7 @@ func (rules VetRules) decide(result VetResult, now time.Time) (status CandidateS
 	return CandidateApproved, ""
 }
 
-// SaveVetResult saves the vet of a candidate that ended at now, and returns
+// SaveVetResult saves now as the time of the vet, with its result, and returns
 // the new status. A row that is skipped, added, unsupported or approved by
 // the owner stays as it is: ErrCandidateRefused. An unknown id is
 // ErrUnknownCandidate.

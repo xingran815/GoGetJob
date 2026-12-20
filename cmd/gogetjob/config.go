@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -38,6 +40,10 @@ const defaultJSONLDCacheDir = "data/jsonld-cache"
 // defaultServeAddr is where `serve` listens when the config names no
 // address: only programs on the same machine reach it.
 const defaultServeAddr = "127.0.0.1:8080"
+
+// defaultVetWordsPath is where the word lists of a vet are when the config
+// names no file. Git-ignored, like all of profile/.
+const defaultVetWordsPath = "profile/discover.yaml"
 
 // fileConfig is the layout of the YAML config file, e.g.
 //
@@ -73,6 +79,14 @@ const defaultServeAddr = "127.0.0.1:8080"
 //	  base_url: http://gogetjob.example.test:8080
 //	serve:
 //	  addr: 127.0.0.1:8080
+//	discover:
+//	  words: profile/discover.yaml
+//	  strong_passes: 5
+//	  weak_needed: 3
+//	  max_jds_per_board: 200
+//	  max_failed_in_a_row: 5
+//	  revet_after: 2160h
+//	  retry_after: 24h
 //	jsonld:
 //	  cache_dir: data/jsonld-cache
 //	  refresh_after: 24h
@@ -117,6 +131,15 @@ type fileConfig struct {
 	Serve struct {
 		Addr string `yaml:"addr"` // host:port, e.g. "127.0.0.1:8080"; "" = the default
 	} `yaml:"serve"`
+	Discover struct {
+		Words           string `yaml:"words"`               // path of the word lists; "" = the default
+		StrongPasses    *int   `yaml:"strong_passes"`       // a pointer, as the next three: nil = key not set; 0 or less is an error
+		WeakNeeded      *int   `yaml:"weak_needed"`         // 0 or less is an error
+		MaxJDsPerBoard  *int   `yaml:"max_jds_per_board"`   // 0 = titles only
+		MaxFailedInARow *int   `yaml:"max_failed_in_a_row"` // 0 or less is an error
+		RevetAfter      string `yaml:"revet_after"`         // a Go duration: "2160h"; 0s or less is an error
+		RetryAfter      string `yaml:"retry_after"`         // a Go duration: "24h"; 0s or less is an error
+	} `yaml:"discover"`
 	JSONLD struct {
 		CacheDir     string `yaml:"cache_dir"`
 		RefreshAfter string `yaml:"refresh_after"` // a Go duration: "24h"
@@ -720,4 +743,126 @@ func parsePrefilter(path string, data []byte) (cfg match.PrefilterConfig, err er
 			"or remove the file to skip the pre-filter", path)
 	}
 	return cfg, nil
+}
+
+// loadVetConfig reads what a vet of a job board needs: the block `discover` of
+// the config file at configPath, the words file it names, and the pre-filter
+// word lists at prefilterPath. The deadlines of the requests are those of the
+// poll: poll.fetch_timeout and detail.request_timeout. Without the pre-filter
+// file a job in any place would count, so unlike for the poll a missing one is
+// an error.
+//
+// The caller fills in cfg.Sources, with the clients of a poll (initPollSources).
+func loadVetConfig(configPath, prefilterPath string) (cfg match.VetConfig, err error) {
+	// 1. The limits and the waits.
+	fc, err := readFileConfig(configPath)
+	if err != nil {
+		return cfg, err
+	}
+	if cfg, err = fc.vetLimits(configPath); err != nil {
+		return cfg, err
+	}
+
+	// 2. The deadlines of the poll.
+	pollCfg, _, err := loadPollConfig(configPath)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.FetchTimeout = pollCfg.FetchTimeout
+	if cfg.FetchTimeout <= 0 {
+		cfg.FetchTimeout = poller.DefaultFetchTimeout // as in poller.New
+	}
+	detailCfg, err := loadDetailConfig(configPath)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.RequestTimeout = detailCfg.RequestTimeout
+
+	// 3. The two word list files.
+	wordsPath := cmp.Or(fc.Discover.Words, defaultVetWordsPath)
+	cfg.Words, err = loadVetWords(wordsPath)
+	if err != nil {
+		return cfg, err
+	}
+	if weakCount := len(cfg.Words.Weak); weakCount > 0 && weakCount < cfg.WeakNeeded {
+		log.Printf("discover: %s: the list weak has %d words, but discover.weak_needed is %d: no job can pass by it",
+			wordsPath, weakCount, cfg.WeakNeeded)
+	}
+	var isFound bool
+	cfg.Prefilter, isFound, err = loadPrefilter(prefilterPath)
+	if err == nil && !isFound {
+		err = fmt.Errorf("prefilter %s: file not found; without it a job in any place would count as a pass", prefilterPath)
+	}
+	return cfg, err
+}
+
+// vetLimits returns the numbers and the waits of the block `discover`, the
+// default for a missing key (match.DefaultVet...). path is for the errors.
+func (fc fileConfig) vetLimits(path string) (cfg match.VetConfig, err error) {
+	for _, number := range []struct {
+		key          string
+		value        *int // nil = key not set
+		defaultValue int
+		into         *int
+	}{
+		{"strong_passes", fc.Discover.StrongPasses, match.DefaultVetStrongPasses, &cfg.Rules.StrongPasses},
+		{"weak_needed", fc.Discover.WeakNeeded, match.DefaultVetWeakNeeded, &cfg.WeakNeeded},
+		{"max_jds_per_board", fc.Discover.MaxJDsPerBoard, match.DefaultVetMaxJDsPerBoard, &cfg.MaxJDsPerBoard},
+		{"max_failed_in_a_row", fc.Discover.MaxFailedInARow, match.DefaultVetMaxFailedInARow, &cfg.MaxFailedInARow},
+	} {
+		*number.into = number.defaultValue
+		if number.value != nil {
+			*number.into = *number.value
+		}
+		if *number.into < 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must not be negative, got %d", path, number.key, *number.into)
+		}
+		if *number.into == 0 && number.key != "max_jds_per_board" { // there 0 = titles only
+			return cfg, fmt.Errorf("config %s: discover.%s: must be greater than 0, got 0", path, number.key)
+		}
+	}
+
+	for _, wait := range []struct {
+		key          string
+		text         string // "" = key not set
+		defaultValue time.Duration
+		into         *time.Duration
+	}{
+		{"revet_after", fc.Discover.RevetAfter, match.DefaultVetRevetAfter, &cfg.Rules.RevetAfter},
+		{"retry_after", fc.Discover.RetryAfter, match.DefaultVetRetryAfter, &cfg.Rules.RetryAfter},
+	} {
+		*wait.into = wait.defaultValue
+		if wait.text == "" {
+			continue
+		}
+		d, err := time.ParseDuration(wait.text)
+		if err != nil {
+			return cfg, fmt.Errorf("config %s: discover.%s: %w", path, wait.key, err)
+		}
+		if d <= 0 {
+			return cfg, fmt.Errorf("config %s: discover.%s: must be greater than 0, got %s", path, wait.key, d)
+		}
+		*wait.into = d
+	}
+	return cfg, nil
+}
+
+// loadVetWords reads the word lists of a vet from the YAML file at path (the
+// private profile/discover.yaml). A missing file is an error, and so is one
+// without a word that can match: no board would ever have a pass.
+func loadVetWords(path string) (words match.VetWords, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return words, fmt.Errorf("discover words %s: file not found; copy docs/discover.example.yaml there and put your own words in", path)
+	}
+	if err != nil {
+		return words, fmt.Errorf("read discover words %s: %w", path, err)
+	}
+	if err := decodeStrictYAML(data, &words); err != nil {
+		return words, fmt.Errorf("parse discover words %s: %w", path, err)
+	}
+	if words.IsEmpty() {
+		return words, fmt.Errorf("discover words %s: the lists title, strong and weak are all empty, so no job would be a pass", path)
+	}
+	return words, nil
 }

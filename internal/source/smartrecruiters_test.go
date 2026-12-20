@@ -867,6 +867,9 @@ func TestSmartRecruitersFetch_Errors(t *testing.T) {
 			if got := errors.Is(err, ErrRateLimited); got != tc.wantLimited {
 				t.Errorf("errors.Is(err, ErrRateLimited) = %v, want %v (err: %v)", got, tc.wantLimited, err)
 			}
+			if got := errors.Is(err, ErrAfterFirstPage); got != (tc.wantRequests > 1) {
+				t.Errorf("errors.Is(err, ErrAfterFirstPage) = %v, want %v (err: %v)", got, tc.wantRequests > 1, err)
+			}
 			if n := f.api.count(); n != tc.wantRequests {
 				t.Errorf("%d list requests, want %d (no retry, nothing after the failure)", n, tc.wantRequests)
 			}
