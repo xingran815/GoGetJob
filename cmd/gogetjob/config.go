@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -131,22 +133,80 @@ type fileConfig struct {
 // exists but can't be read or parsed is an error: a typo should not be
 // silently ignored.
 func readFileConfig(path string) (fileConfig, error) {
-	var fc fileConfig
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fc, nil // no file: all defaults
+		return fileConfig{}, nil // no file: all defaults
 	}
 	if err != nil {
-		return fc, fmt.Errorf("read config %s: %w", path, err)
+		return fileConfig{}, fmt.Errorf("read config %s: %w", path, err)
 	}
+	return parseFileConfig(path, data)
+}
 
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true) // a key not in fileConfig (a typo like "worker:") is an error
-	// io.EOF means the file is empty or only comments: all defaults.
-	if err := dec.Decode(&fc); err != nil && !errors.Is(err, io.EOF) {
+// parseFileConfig parses data, the content of the config file at path. A
+// file that is empty or has only comments means all defaults.
+func parseFileConfig(path string, data []byte) (fc fileConfig, err error) {
+	if err := decodeStrictYAML(data, &fc); err != nil {
 		return fc, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	return fc, nil
+}
+
+// decodeStrictYAML decodes data into target; nothing but comments leaves
+// target as it is. A key that target does not have (a typo like "worker:") is
+// an error, and every error names the line of the mistake.
+func decodeStrictYAML(data []byte, target any) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	err := decoder.Decode(target)
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	if _, isTypeError := errors.AsType[*yaml.TypeError](err); isTypeError {
+		return err // valid YAML with a wrong key or value: its lines are right
+	}
+	// For broken YAML the parser often names a line before the mistake, or none.
+	message := yamlLinePrefix.ReplaceAllString(err.Error(), "")
+	first, last := findBrokenLines(data, err)
+	if first < last {
+		return fmt.Errorf("lines %d to %d: %s", first, last, message)
+	}
+	return fmt.Errorf("line %d: %s", last, message)
+}
+
+// yamlLinePrefix is how a syntax error of the YAML parser begins.
+var yamlLinePrefix = regexp.MustCompile(`^yaml: (line \d+: )?`)
+
+// maxBrokenPart is how many lines back findBrokenLines looks for the start of
+// the broken part: each step parses the file again.
+const maxBrokenPart = 500
+
+// findBrokenLines returns where the YAML in data breaks. last is the line where
+// the parser gives up with parseErr. first is where the broken part begins: the
+// line of a bracket or a quote that is still open there, else the same line.
+// In a list longer than maxBrokenPart it is 1.
+func findBrokenLines(data []byte, parseErr error) (first, last int) {
+	lines := bytes.SplitAfter(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	parseTop := func(lineCount int) error {
+		var node yaml.Node
+		err := yaml.NewDecoder(bytes.NewReader(bytes.Join(lines[:lineCount], nil))).Decode(&node)
+		if errors.Is(err, io.EOF) {
+			return nil // only comments
+		}
+		return err
+	}
+	// The parser reads from the top, so every part that holds the mistake
+	// gives the same error.
+	last = 1 + sort.Search(len(lines)-1, func(i int) bool {
+		err := parseTop(i + 1)
+		return err != nil && err.Error() == parseErr.Error()
+	})
+	for first = last; first > max(1, last-maxBrokenPart); first-- {
+		if parseTop(first-1) == nil {
+			return first, last
+		}
+	}
+	return 1, last // no start found nearby: it can be anywhere before
 }
 
 // loadPollConfig reads the poll settings from the YAML file at path, and
@@ -459,7 +519,11 @@ func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
 	if err != nil {
 		return cfg, err
 	}
+	return fc.notifyConfig(path)
+}
 
+// notifyConfig is loadNotifyConfig for a file that is parsed already.
+func (fc fileConfig) notifyConfig(path string) (cfg match.NotifyConfig, err error) {
 	// 1. The two thresholds.
 	cfg.MinOverall = match.DefaultNotifyMinOverall
 	if fc.Notify.MinOverall != nil {
@@ -641,16 +705,19 @@ func loadPrefilter(path string) (cfg match.PrefilterConfig, ok bool, err error) 
 	if err != nil {
 		return cfg, false, fmt.Errorf("read prefilter %s: %w", path, err)
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true) // a typo like "title_dropp:" is an error
-	// io.EOF means the file is empty or only comments: caught by IsEmpty below.
-	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return cfg, false, fmt.Errorf("parse prefilter %s: %w", path, err)
+	cfg, err = parsePrefilter(path, data)
+	return cfg, err == nil, err
+}
+
+// parsePrefilter parses data, the content of the word list file at path.
+func parsePrefilter(path string, data []byte) (cfg match.PrefilterConfig, err error) {
+	if err := decodeStrictYAML(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse prefilter %s: %w", path, err)
 	}
 	if cfg.IsEmpty() {
-		return cfg, false, fmt.Errorf("prefilter %s: every word list is empty, so no job would be dropped; "+
+		return cfg, fmt.Errorf("prefilter %s: every word list is empty, so no job would be dropped; "+
 			"fill the lists (an AI agent can build them with you from docs/queries/prefilter-words.sql), "+
 			"or remove the file to skip the pre-filter", path)
 	}
-	return cfg, true, nil
+	return cfg, nil
 }

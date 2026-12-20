@@ -67,7 +67,7 @@ go run ./cmd/gogetjob company add <ats> <slug> <name>   # ats: greenhouse, ashby
 go run ./cmd/gogetjob company list       # with the ids and each board's last error
 go run ./cmd/gogetjob company deactivate <id>   # the poll skips the board; its listed jobs are delisted at once
 go run ./cmd/gogetjob company activate <id>     # the poll reads the board again; the next good fetch lists its jobs again
-go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>, /companies; Ctrl-C stops it
+go run ./cmd/gogetjob serve      # web UI on serve.addr (default 127.0.0.1:8080): /jobs/<id>, /companies, /profile; Ctrl-C stops it
                                  # with the two TELEGRAM_ variables set, it also receives the taps on the alerts
 go mod tidy                      # sync go.mod/go.sum after adding/removing imports
 ```
@@ -132,7 +132,8 @@ internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedde
 internal/board/           slug check and one read of a new board, for `company add` and the web UI
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
-internal/web/             web UI of serve: handlers, templates/, static/ (embedded); writes only feedback, progress and companies
+internal/settings/        the files of the page /profile: save in one step, old versions, the alert line in config.yaml
+internal/web/             web UI of serve: handlers, templates/, static/ (embedded); writes only feedback, progress, companies and the profile files
 internal/util/            small helpers that import nothing from this module
 docs/                     design.md, phase2-plan.html, deploy.md, todo.md, queries/
 requirements.txt          Python packages of the Workday worker (curl_cffi)
@@ -148,7 +149,8 @@ Tests live next to the code (Go convention); fixtures in `testdata/`.
   in the `phase-2` GitHub issues.
 - **Phase 3 alerts + web UI — started**: Telegram alerts (#43), the job
   page of `serve` (#42), like / dislike (#73), the progress of a job
-  (#72) and the company list (#75) are done; the other pages are #74 and #76.
+  (#72), the company list (#75) and the profile page (#76) are done; the job
+  list is #74.
 - Later: Phase 4 tailored CV/cover letter · 5 apply
   agent · 6 auto-grow company list.
 - Smaller open items: `docs/todo.md`.

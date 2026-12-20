@@ -1,0 +1,66 @@
+{{define "title"}}Preview{{end}}
+
+{{define "main"}}
+<h1>{{.Title}}: preview, not saved yet</h1>
+
+{{with .WordLists}}
+<h2>Would drop {{.Dropped.Total}} job{{if ne .Dropped.Total 1}}s{{end}}{{with .Dropped.Summary}}: {{.}}{{end}}</h2>
+{{template "jobs" .Dropped}}
+<h2>Would keep {{.Kept.Total}} dropped job{{if ne .Kept.Total 1}}s{{end}}</h2>
+{{template "jobs" .Kept}}
+<p>These are the differences to the lists in the file. The next poll judges only the {{.NewJobs}} job{{if ne .NewJobs 1}}s{{end}} in state “new”;
+a job in state “kept” is judged again only if its details bring a new employment type or place. Every other job stays as it is until the company changes it.</p>
+{{with .DroppedByOld}}<p>{{.}} more would be dropped by the old and the new lists alike.</p>{{end}}
+{{if .IsKeepPlacesChanged}}<p class="warning">location.keep changed: the poll reads Workday boards by these countries. Jobs of a country you take out are no longer read and become delisted.</p>{{end}}
+{{end}}
+
+{{with .AlertLine}}
+<table>
+<tr><th></th><th>now</th><th>new</th></tr>
+<tr><th>alert from (min_overall)</th><td>{{.OldLine.MinOverall}}</td><td>{{.NewLine.MinOverall}}</td></tr>
+<tr><th>top fit from (top_overall)</th><td>{{.OldLine.TopOverall}}</td><td>{{.NewLine.TopOverall}}</td></tr>
+<tr><th>alerts for the jobs of the last 7 days</th><td>{{.Old.AlertsLastDays}}</td><td>{{.New.AlertsLastDays}}</td></tr>
+<tr><th>top fits of them</th><td>{{.Old.TopFitsLastDays}}</td><td>{{.New.TopFitsLastDays}}</td></tr>
+<tr><th>waiting jobs that reach the line</th><td>{{.Old.ReadyJobs}}</td><td>{{.New.ReadyJobs}}</td></tr>
+<tr><th>sent by the next poll</th><td>{{.Old.NextRunSends}}</td><td>{{.New.NextRunSends}}</td></tr>
+</table>
+<p>One poll sends at most {{.MaxPerRun}} alerts (max_per_run); the others wait for the polls after it.
+Jobs that the next poll scores itself come on top.</p>
+{{end}}
+
+{{with .Cost}}
+<p>{{.Jobs}} open job{{if ne .Jobs 1}}s{{end}} had an alert. To score {{if eq .Jobs 1}}it{{else}}them{{end}} again with this profile would cost
+{{if .IsKnown}}about <strong>${{printf "%.2f" .Total}}</strong> (${{printf "%.3f" .PerJob}} per job, the average of the newest calls to {{.Model}}).
+{{else if .Model}}an unknown amount: the price of {{.Model}} is not in the tool.
+{{else}}an unknown amount: no scoring call is recorded yet.{{end}}
+Saving does not do it: the new profile counts for jobs that are scored from now on.</p>
+{{end}}
+
+<h2>What changes in the file</h2>
+<ul class="diff">
+{{range .Changes}}<li class="{{if .IsAdded}}added{{else}}removed{{end}}">{{if .IsAdded}}+{{else}}−{{end}} <small>{{.Number}}</small> {{.Text}}</li>
+{{else}}<li>only the line breaks at the end</li>
+{{end}}</ul>
+
+<form class="profile-form" method="post" action="/profile/{{.Part}}">
+  <input type="hidden" name="edited_from" value="{{.EditedFrom}}">
+  <input type="hidden" name="seal" value="{{.Seal}}">
+  {{if .IsAlertLine}}
+  <input type="hidden" name="min_overall" value="{{.MinOverall}}">
+  <input type="hidden" name="top_overall" value="{{.TopOverall}}">
+  {{else}}
+  <input type="hidden" name="text" value="{{.Text}}">
+  {{end}}
+  <button>Save</button>
+  <button formaction="/profile/{{.Part}}/edit">Change it again</button>
+  <a href="/profile">Cancel</a>
+</form>
+{{end}}
+
+{{define "jobs"}}
+<ul class="previewed-jobs">
+{{range .Jobs}}<li>{{if .IsAlerted}}<span class="tag">alerted</span> {{end}}{{if .IsLiked}}<span class="tag">👍 liked</span> {{end}}{{if .HasProgress}}<span class="tag">{{.Progress.Label}}</span> {{end}}{{if .IsDelisted}}<span class="tag">delisted</span> {{end}}<a href="/jobs/{{.ID}}">{{.Title}}</a> · {{.Company}} · {{or .Location "location unknown"}}<br><small>{{.Reason}} · {{.State}}</small></li>
+{{else}}<li>none</li>
+{{end}}</ul>
+{{with .NotShown}}<p>and {{.}} more</p>{{end}}
+{{end}}

@@ -33,9 +33,23 @@ form ─▶ slug check, already in the list? ─▶ one read in the background �
                                              kept in memory only)                             board only)
 ```
 
+- `GET /profile` changes the scoring profile, the word lists and the alert
+  line (#76). Each edit takes the same steps, and the preview asks the
+  functions the poll uses:
+
+```
+edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ the next poll reads it
+        (signed, so only a previewed text can be saved)      └──▶ data/versions/: the old text, the last 20
+```
+
+  Of `config.yaml` the page shows and changes only `notify.min_overall` and
+  `notify.top_overall`: the file also names a program that the poll runs, and
+  the page has no login. A request under a foreign host name gets a 421, as on every page.
+
 ## Data (all git-ignored)
 
 - `data/gogetjob.db` — SQLite database. Companies are managed in the web UI.
+- `data/versions/` — old versions of what the page `/profile` changed.
 - `profile/` — hard filters, "what I want" text, story bank.
 
 ## Tables (v1)
@@ -239,6 +253,7 @@ internal/store/    SQLite access, migrations
 internal/poller/   scheduling of a poll run, worker pool, dedup, delisting
 internal/match/    hard filters + LLM scoring
 internal/notify/   Telegram
+internal/settings/ the files of the page /profile and their old versions
 internal/web/      web UI: handlers, templates, CSS (embedded into the binary)
 internal/store/migrations/  SQL schema (embedded into the binary)
 ```

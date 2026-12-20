@@ -163,9 +163,19 @@ func readScoreProfile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read score profile: %w", err)
 	}
-	profile := strings.TrimSpace(string(data))
+	profile, err := parseScoreProfile(string(data))
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return profile, nil
+}
+
+// parseScoreProfile returns the profile in text, the content of its file. An
+// empty one is an error.
+func parseScoreProfile(text string) (string, error) {
+	profile := strings.TrimSpace(text)
 	if profile == "" {
-		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
+		return "", errors.New("the score profile is empty: write your experience, skills and wishes into it")
 	}
 	return profile, nil
 }
