@@ -20,7 +20,7 @@ type CandidateStatus string
 
 const (
 	CandidateNew         CandidateStatus = "new"         // not vetted yet
-	CandidateApproved    CandidateStatus = "approved"    // waits to be added, by the vet or by the owner
+	CandidateApproved    CandidateStatus = "approved"    // by a vet or by the owner; waits to be added
 	CandidateAsk         CandidateStatus = "ask"         // few passes: the owner decides
 	CandidateSkipped     CandidateStatus = "skipped"     // the owner does not want it
 	CandidateNoMatch     CandidateStatus = "no_match"    // no pass; vetted again after VetRules.RevetAfter
@@ -43,7 +43,7 @@ type Candidate struct {
 	JobsSeen  int          // jobs on the board
 	JDsRead   int          // job descriptions read
 	Examples  []VetExample // up to maxVetExamples passing jobs
-	VetError  string       // why the vet did not finish; "" = nothing to say
+	VetError  string       // what went wrong in it; "" = nothing
 	FoundAt   string       // when it was added to the table
 	VettedAt  string       // when the last vet was saved
 	NextVetAt string       // no vet before this time
@@ -83,9 +83,9 @@ type NewCandidate struct {
 type AddCandidateAnswer string
 
 const (
-	CandidateInserted AddCandidateAnswer = "inserted"
-	AlreadyCompany    AddCandidateAnswer = "already a company" // also when it is a candidate too
-	AlreadyCandidate  AddCandidateAnswer = "already a candidate"
+	NewlyInserted    AddCandidateAnswer = "inserted"
+	AlreadyCompany   AddCandidateAnswer = "already a company" // also when it is a candidate too
+	AlreadyCandidate AddCandidateAnswer = "already a candidate"
 )
 
 // AddCandidate adds a board found at now, unless companies or candidates
@@ -110,7 +110,7 @@ func AddCandidate(ctx context.Context, db *sql.DB, board NewCandidate, now time.
 		return "", fmt.Errorf("add candidate %s/%s: %w", board.ATS, board.Slug, err)
 	}
 	if inserted > 0 {
-		return CandidateInserted, nil
+		return NewlyInserted, nil
 	}
 	company, err := FindCompany(ctx, db, board.ATS, board.Slug)
 	if err != nil {
@@ -162,14 +162,15 @@ func LoadCandidate(ctx context.Context, db *sql.DB, candidateID int64) (Candidat
 }
 
 // LoadDueCandidates returns the candidates that are due for a vet at now,
-// the one found first first: the new ones, and the no_match and incomplete
-// ones whose next_vet_at has come.
+// oldest FoundAt first: the new ones, and the no_match and incomplete ones
+// whose next_vet_at has come. A board that got into the company list in the
+// meantime, e.g. by hand, is not due.
 func LoadDueCandidates(ctx context.Context, db *sql.DB, now time.Time) ([]Candidate, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT `+candidateColumns+`
 		FROM candidates
-		WHERE status = ?
-		   OR (status IN (?, ?) AND next_vet_at <= ?)
+		WHERE (status = ? OR (status IN (?, ?) AND next_vet_at <= ?))
+		  AND NOT EXISTS (SELECT 1 FROM companies WHERE ats = candidates.ats AND ats_slug = candidates.slug)
 		ORDER BY found_at, id`,
 		CandidateNew, CandidateNoMatch, CandidateIncomplete, utcText(now))
 	if err != nil {
@@ -198,7 +199,7 @@ type VetResult struct {
 	JobsSeen   int          // jobs on the board
 	JDsRead    int          // job descriptions read
 	Examples   []VetExample // passing jobs; the first maxVetExamples are saved
-	Error      string       // why the vet did not finish; "" = nothing to say
+	Error      string       // what went wrong, also in a finished vet: "board not found"; "" = nothing
 }
 
 // VetRules are the limits that turn a VetResult into a status.
