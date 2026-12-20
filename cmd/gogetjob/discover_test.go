@@ -88,6 +88,8 @@ func TestDiscoverImport_ReadsOneBoardPerLine(t *testing.T) {
 			[]string{"lever example-co|NULL|file:boards.txt"}},
 		{"several spaces and tabs between the words", "  lever \t example-co   Example \t Co  \n",
 			[]string{"lever example-co|Example Co|file:boards.txt"}},
+		{"hidden characters and broken UTF-8 are left out of the name", "lever example-co Ex\u200bam\x1bple\xff Co\n",
+			[]string{"lever example-co|Example Co|file:boards.txt"}},
 		// --- comments ---
 		{"comment lines and empty lines are no boards", "# a list\n\n   \n  # more\n#lever example-co\n", nil},
 		{"comment after the name", "lever example-co Example Co # found by hand\n",
@@ -182,19 +184,21 @@ func TestDiscoverImport_InvalidLinesAreReportedTheOthersImported(t *testing.T) {
 		"jsonld http://jobs.example.com/sitemap.xml",
 		tooLongForAScanner,
 		"greenhouse # the slug is missing",
+		"lever exam\u200bple-co",
 		"lever last-co",
 	}
 
 	printed := strings.Split(runImport(t, db, strings.Join(lines, "\n")), "\n")
 
 	wantStarts := []string{
-		"discover import: added=2 company=0 candidate=0 invalid=6",
+		"discover import: added=2 company=0 candidate=0 invalid=7",
 		`line 3: unknown ats "greenhous"`,
 		"line 4: the slug is missing, want <ats> <slug> [name ...]",
 		`line 5: workday slug "acme": `,
 		`line 6: jsonld slug "http://jobs.example.com/sitemap.xml": `,
 		"line 7: the slug is missing",
 		"line 8: the slug is missing",
+		`line 9: lever slug "exam\u200bple-co" has a hidden character`,
 		"", // after the last line break
 	}
 	if len(printed) != len(wantStarts) {

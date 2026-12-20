@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gogetjob/internal/board"
 	"gogetjob/internal/source"
@@ -48,16 +50,16 @@ func runDiscover(ctx context.Context, db *sql.DB, sources map[string]source.Sour
 
 // importSummary says what became of the boards of one file.
 type importSummary struct {
-	Added        int      // new candidates
-	Company      int      // in the company list already
-	Candidate    int      // a candidate already, also by an earlier line of the file
-	InvalidLines []string // `line 17: unknown ats "greenhous"`
+	Added            int      // new candidates
+	AlreadyCompany   int      // in the company list already
+	AlreadyCandidate int      // a candidate already, also by an earlier line of the file
+	InvalidLines     []string // `line 17: unknown ats "greenhous"`
 }
 
 // print writes the numbers in one line, then one line per invalid line.
 func (summary importSummary) print(out io.Writer) {
 	fmt.Fprintf(out, "discover import: added=%d company=%d candidate=%d invalid=%d\n",
-		summary.Added, summary.Company, summary.Candidate, len(summary.InvalidLines))
+		summary.Added, summary.AlreadyCompany, summary.AlreadyCandidate, len(summary.InvalidLines))
 	for _, invalidLine := range summary.InvalidLines {
 		fmt.Fprintln(out, invalidLine)
 	}
@@ -88,7 +90,7 @@ func importBoards(ctx context.Context, db *sql.DB, sources map[string]source.Sou
 		answer, err := store.AddCandidate(ctx, db, store.NewCandidate{
 			ATS:    words[0],
 			Slug:   words[1],
-			Name:   strings.Join(words[2:], " "),
+			Name:   removeHiddenCharacters(strings.Join(words[2:], " ")),
 			Source: "file:" + filepath.Base(path),
 		}, now)
 		if err != nil {
@@ -98,9 +100,9 @@ func importBoards(ctx context.Context, db *sql.DB, sources map[string]source.Sou
 		case store.NewlyInserted:
 			summary.Added++
 		case store.AlreadyCompany:
-			summary.Company++
+			summary.AlreadyCompany++
 		case store.AlreadyCandidate:
-			summary.Candidate++
+			summary.AlreadyCandidate++
 		}
 	}
 	return summary, nil
@@ -130,5 +132,29 @@ func checkBoardWords(sources map[string]source.Source, words []string) error {
 	if !slices.Contains(store.KnownATS(), ats) {
 		return fmt.Errorf("%w %q", store.ErrUnknownATS, ats)
 	}
-	return board.CheckSlug(sources, ats, slug)
+	if err := board.CheckSlug(sources, ats, slug); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(slug, isHiddenCharacter) {
+		return fmt.Errorf("%s slug %q has a hidden character", ats, slug)
+	}
+	return nil
+}
+
+// isHiddenCharacter reports whether r changes how a text looks without
+// showing itself: a control character (the start of a terminal color), a
+// format character (a zero-width space), or a byte that is no UTF-8.
+func isHiddenCharacter(r rune) bool {
+	return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf)
+}
+
+// removeHiddenCharacters cleans a name from a public file: "Ex\u200bample" →
+// "Example". A board is not lost for its name; a slug must be exact.
+func removeHiddenCharacters(text string) string {
+	return strings.Map(func(r rune) rune {
+		if isHiddenCharacter(r) {
+			return -1 // drops it
+		}
+		return r
+	}, text)
 }
