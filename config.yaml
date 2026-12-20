@@ -150,7 +150,7 @@ discover:
   # `gogetjob discover` vets the job boards that wait as candidates for the
   # company list: it reads each one once and counts its passes, the jobs that
   # fit you. The passes decide what happens with the board:
-  #   strong_passes or more ─▶ added without a question
+  #   strong_passes or more ─▶ added without a question, a few per day
   #   fewer, at least 1     ─▶ you are asked
   #   0                     ─▶ vetted again after revet_after
 
@@ -201,6 +201,14 @@ discover:
 
   # A poll is running: look again after this time. Must be greater than 0.
   # poll_wait: 30s
+
+  # Most boards added to the company list per calendar day (UTC), most passes
+  # first. The others wait for the next day. 0 = none.
+  # max_adds_per_day: 15
+
+  # No board is added while more jobs than this wait for their description or
+  # their score: a new board brings many. 0 = add only when no job waits.
+  # max_backlog: 500
 
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one

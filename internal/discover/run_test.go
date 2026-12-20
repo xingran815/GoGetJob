@@ -44,7 +44,8 @@ import (
 
 var runNow = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
-// testConfig is a run without pauses and without a poll lock.
+// testConfig is a run without pauses and without a poll lock that adds no
+// board (add_test.go does).
 func testConfig(sources map[string]source.Source) Config {
 	return Config{
 		Vet: match.VetConfig{
@@ -226,7 +227,7 @@ func TestRun_CountsEachResult(t *testing.T) {
 
 	summary := mustRun(t, t.Context(), db, testConfig(map[string]source.Source{"lever": lever, "ashby": ashby}), runNow)
 
-	if want := "discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1"; summary.String() != want {
+	if want := "discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 added=0 waiting=1"; summary.String() != want {
 		t.Errorf("summary = %q\nwant      %q", summary, want)
 	}
 	want := map[string]string{"lever/strong": "approved", "lever/weak": "ask", "lever/none": "no_match", "lever/gone": "no_match",

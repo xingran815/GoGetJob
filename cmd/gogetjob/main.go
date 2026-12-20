@@ -11,7 +11,8 @@
 //	gogetjob company   add / list companies, switch one off or on
 //	                   (the page /companies of serve does it too)
 //	gogetjob discover  read the job boards that wait as candidates for the
-//	                   company list, slowly, and judge them (cron);
+//	                   company list, slowly, judge them, and add approved
+//	                   ones, a few per day (cron); -no-add adds none;
 //	                   discover import <file>: load a list of job boards as
 //	                   candidates; sends no request
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
@@ -29,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 
 	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
@@ -45,6 +47,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N[,N...]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
+		fmt.Fprintln(os.Stderr, "       gogetjob [flags] discover [-no-add]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -57,6 +60,7 @@ func main() {
 	var stages []pollStage
 	var scoreJobIDs []int64
 	var notifyJobID int64
+	var isDiscoveryRun, noAdd bool // of `discover` without a further word
 	switch flag.Arg(0) {
 	case "poll":
 		stages = parsePollFlags(flag.Args()[1:])
@@ -71,6 +75,15 @@ func main() {
 		if notifyJobID, err = parseNotifyFlags(flag.Args()[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
+		}
+	case "discover":
+		isDiscoveryRun = flag.NArg() == 1 || strings.HasPrefix(flag.Arg(1), "-")
+		if isDiscoveryRun {
+			var err error
+			if noAdd, err = parseDiscoverFlags(flag.Args()[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
 		}
 	}
 
@@ -151,8 +164,8 @@ func main() {
 		}
 	case "discover":
 		var err error
-		if flag.NArg() == 1 {
-			err = runDiscoverVets(db, *configPath, *prefilterPath, os.Stdout)
+		if isDiscoveryRun {
+			err = runDiscoverVets(db, *configPath, *prefilterPath, noAdd, os.Stdout)
 		} else {
 			// The clients only check the slugs here.
 			sources := initSources(nil, 0, nil, source.JSONLDConfig{})

@@ -3,12 +3,14 @@ package main
 // `gogetjob discover ...` finds job boards for the company list: `import`
 // loads a list of them as candidates (issue #98; rules: discover_test.go), and
 // without a further word it vets the candidates that wait (#100; rules:
-// internal/discover/run_test.go).
+// internal/discover/run_test.go) and adds approved ones to the company list
+// (#101; rules: internal/discover/add_test.go).
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -33,19 +35,37 @@ import (
 const maxBoardFieldLength = 500
 
 const discoverUsage = `usage:
-  gogetjob discover                 vet the candidates that wait: read each board once, slowly
+  gogetjob discover                 vet the candidates that wait: read each board once, slowly;
+                                    then add approved ones to the company list, a few per day
+  gogetjob discover -no-add         vet only, add nothing
   gogetjob discover import <file>   load a list of job boards as candidates; sends no request
                                     (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
 
+// parseDiscoverFlags reads the flags of a discovery run, the words after
+// `discover`. Another word beside them is an error.
+func parseDiscoverFlags(args []string) (noAdd bool, err error) {
+	discoverFlags := flag.NewFlagSet("discover", flag.ContinueOnError)
+	discoverFlags.BoolVar(&noAdd, "no-add", false, "vet only: add no approved board to the company list")
+	if err := discoverFlags.Parse(args); err != nil {
+		return false, err
+	}
+	if discoverFlags.NArg() > 0 {
+		return false, fmt.Errorf("discover: unexpected argument %q\n%s", discoverFlags.Arg(0), discoverUsage)
+	}
+	return noAdd, nil
+}
+
 // runDiscoverVets handles `gogetjob discover`: one run over the candidates that
-// are due. It prints the summary line to out, also when the run ends early.
+// are due, which then adds approved boards, unless noAdd. It prints the summary
+// line to out, also when the run ends early.
 // Ctrl-C and SIGTERM end it at once and are no error; a second signal kills the
 // process.
-func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, out io.Writer) error {
+func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, noAdd bool, out io.Writer) error {
 	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
 	if err != nil {
 		return err
 	}
+	cfg.NoAdd = noAdd
 	_, maxBodyBytes, err := loadPollConfig(configPath)
 	if err != nil {
 		return err
@@ -60,7 +80,7 @@ func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, out io.Writer
 
 	summary, err := discover.Run(ctx, db, cfg, time.Now())
 	if ctx.Err() != nil {
-		log.Print("discover: stopped by a signal; the boards left are vetted in a later run")
+		log.Print("discover: stopped by a signal; the boards left are vetted or added in a later run")
 	}
 	fmt.Fprintln(out, summary)
 	return err

@@ -349,22 +349,23 @@ func TestCandidate_TheOwnerDecidesUntilItIsAdded(t *testing.T) {
 		wantStatus    CandidateStatus
 		wantDecidedAt string
 		wantCompanyID int64
+		wantAddedAt   string
 	}{
-		{"ask is not added yet", markAdded, ErrCandidateRefused, CandidateAsk, "", 0},
-		{"ask to approved", approve, nil, CandidateApproved, "2026-12-20T11:00:00Z", 0},
-		{"approved to skipped", skip, nil, CandidateSkipped, "2026-12-20T12:00:00Z", 0},
-		{"skipped is never added", markAdded, ErrCandidateRefused, CandidateSkipped, "2026-12-20T12:00:00Z", 0},
-		{"skipped to approved", approve, nil, CandidateApproved, "2026-12-20T14:00:00Z", 0},
-		{"approved to added keeps the time of the decision", markAdded, nil, CandidateAdded, "2026-12-20T14:00:00Z", 7},
-		{"added is not skipped", skip, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
-		{"added is not approved", approve, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
-		{"added is not added again", markAdded, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
+		{"ask is not added yet", markAdded, ErrCandidateRefused, CandidateAsk, "", 0, ""},
+		{"ask to approved", approve, nil, CandidateApproved, "2026-12-20T11:00:00Z", 0, ""},
+		{"approved to skipped", skip, nil, CandidateSkipped, "2026-12-20T12:00:00Z", 0, ""},
+		{"skipped is never added", markAdded, ErrCandidateRefused, CandidateSkipped, "2026-12-20T12:00:00Z", 0, ""},
+		{"skipped to approved", approve, nil, CandidateApproved, "2026-12-20T14:00:00Z", 0, ""},
+		{"approved to added keeps the time of the decision", markAdded, nil, CandidateAdded, "2026-12-20T14:00:00Z", 7, "2026-12-20T15:00:00Z"},
+		{"added is not skipped", skip, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7, "2026-12-20T15:00:00Z"},
+		{"added is not approved", approve, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7, "2026-12-20T15:00:00Z"},
+		{"added is not added again", markAdded, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7, "2026-12-20T15:00:00Z"},
 	}
 	for hour, step := range steps {
 		if err := step.change(hour); !errors.Is(err, step.wantErr) {
 			t.Errorf("%s: err = %v, want %v", step.name, err, step.wantErr)
 		}
-		want.Status, want.DecidedAt, want.CompanyID = step.wantStatus, step.wantDecidedAt, step.wantCompanyID
+		want.Status, want.DecidedAt, want.CompanyID, want.AddedAt = step.wantStatus, step.wantDecidedAt, step.wantCompanyID, step.wantAddedAt
 		if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: candidate = %+v\n want %+v", step.name, got, want)
 		}
@@ -487,5 +488,28 @@ func TestMigrate015_KeepsEveryRow(t *testing.T) {
 	// A misspelt status would never be due, never asked and never added.
 	if _, err := db.Exec(`UPDATE candidates SET status = 'nomatch'`); err == nil {
 		t.Error("status = 'nomatch' was stored, want the CHECK to refuse it")
+	}
+}
+
+// 016 on a database with candidates: every row stays as it is, and no board
+// counts as added on any day.
+func TestMigrate016_KeepsEveryCandidate(t *testing.T) {
+	db := openDBBefore(t, "migrations/016")
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (7, 'Acme', 'lever', 'acme')`)
+	mustExec(t, db, `INSERT INTO candidates (id, ats, slug, source, status, passes, found_at, decided_at, company_id) VALUES
+		(1, 'lever', 'acme', 'manual', 'added', 5, '2026-12-01T08:00:00Z', ?, 7),
+		(2, 'lever', 'beta', 'manual', 'new', 0, '2026-12-01T08:00:00Z', NULL, NULL)`, vettedAtSaved)
+	const oldColumns = `SELECT id, ats, slug, source, status, passes, found_at, decided_at, company_id FROM candidates ORDER BY id`
+	before := dump(t, db, oldColumns)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate (016): %v", err)
+	}
+
+	if after := dump(t, db, oldColumns); after != before {
+		t.Errorf("candidates = %s want %s", after, before)
+	}
+	if added, err := CountAddedOnDay(t.Context(), db, vettedAt); err != nil || added != 0 {
+		t.Errorf("CountAddedOnDay = %d, %v; want 0", added, err)
 	}
 }

@@ -1,10 +1,11 @@
 package store
 
 // The candidates (issue #97): every job board the discovery has seen. The
-// statuses and columns are explained in migrations/015_candidates.sql; the
-// rules and their tests are in candidates_test.go.
+// statuses and columns are explained in migrations/015_candidates.sql and
+// 016_candidate_added_at.sql; the rules and their tests are in candidates_test.go.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -50,6 +51,7 @@ type Candidate struct {
 	DecidedAt string       // when the owner decided, else when the board was added
 	AskedAt   string       // when the owner was asked
 	CompanyID int64        // the companies row of an added board; 0 = none
+	AddedAt   string       // when AddApprovedCandidate added it; "" also for a board that was a company already
 }
 
 // VetExample is one passing job. The json names are stored in the database.
@@ -128,7 +130,7 @@ func AddCandidate(ctx context.Context, db *sql.DB, board NewCandidate, now time.
 const candidateColumns = `id, ats, slug, COALESCE(name, ''), COALESCE(website, ''), source, status,
 		       passes, jobs_seen, jds_read, examples, COALESCE(vet_error, ''),
 		       found_at, COALESCE(vetted_at, ''), COALESCE(next_vet_at, ''),
-		       COALESCE(decided_at, ''), COALESCE(asked_at, ''), COALESCE(company_id, 0)`
+		       COALESCE(decided_at, ''), COALESCE(asked_at, ''), COALESCE(company_id, 0), COALESCE(added_at, '')`
 
 // scanCandidate reads one row of candidateColumns with scan, the Scan of a
 // *sql.Row or a *sql.Rows.
@@ -138,7 +140,7 @@ func scanCandidate(scan func(targets ...any) error) (Candidate, error) {
 	if err := scan(&c.ID, &c.ATS, &c.Slug, &c.Name, &c.Website, &c.Source, &c.Status,
 		&c.Passes, &c.JobsSeen, &c.JDsRead, &examplesJSON, &c.VetError,
 		&c.FoundAt, &c.VettedAt, &c.NextVetAt,
-		&c.DecidedAt, &c.AskedAt, &c.CompanyID); err != nil {
+		&c.DecidedAt, &c.AskedAt, &c.CompanyID, &c.AddedAt); err != nil {
 		return Candidate{}, err
 	}
 	if err := json.Unmarshal(examplesJSON, &c.Examples); err != nil {
@@ -148,7 +150,7 @@ func scanCandidate(scan func(targets ...any) error) (Candidate, error) {
 }
 
 // LoadCandidate returns one candidate; an unknown id is ErrUnknownCandidate.
-func LoadCandidate(ctx context.Context, db *sql.DB, candidateID int64) (Candidate, error) {
+func LoadCandidate(ctx context.Context, db rowQuerier, candidateID int64) (Candidate, error) {
 	candidate, err := scanCandidate(db.QueryRowContext(ctx, `
 		SELECT `+candidateColumns+`
 		FROM candidates
@@ -167,9 +169,7 @@ func LoadCandidate(ctx context.Context, db *sql.DB, candidateID int64) (Candidat
 // whose next_vet_at has come. A board that got into the company list in the
 // meantime, e.g. by hand, is not due.
 func LoadDueCandidates(ctx context.Context, db *sql.DB, now time.Time) ([]Candidate, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT `+candidateColumns+`
-		FROM candidates
+	due, err := loadCandidates(ctx, db, `
 		WHERE (status = ? OR (status IN (?, ?) AND next_vet_at <= ?))
 		  AND NOT EXISTS (SELECT 1 FROM companies WHERE ats = candidates.ats AND ats_slug = candidates.slug)
 		ORDER BY found_at, id`,
@@ -177,20 +177,41 @@ func LoadDueCandidates(ctx context.Context, db *sql.DB, now time.Time) ([]Candid
 	if err != nil {
 		return nil, fmt.Errorf("load due candidates: %w", err)
 	}
+	return due, nil
+}
+
+// LoadApprovedCandidates returns the approved boards that are not in the
+// company list yet, in the order they are added: most passes first, then
+// oldest FoundAt.
+func LoadApprovedCandidates(ctx context.Context, db *sql.DB) ([]Candidate, error) {
+	approved, err := loadCandidates(ctx, db, `
+		WHERE status = ?
+		  AND NOT EXISTS (SELECT 1 FROM companies WHERE ats = candidates.ats AND ats_slug = candidates.slug)
+		ORDER BY passes DESC, found_at, id`, CandidateApproved)
+	if err != nil {
+		return nil, fmt.Errorf("load approved candidates: %w", err)
+	}
+	return approved, nil
+}
+
+// loadCandidates returns the candidates that whereAndOrder, the end of a
+// SELECT, names.
+func loadCandidates(ctx context.Context, db *sql.DB, whereAndOrder string, args ...any) ([]Candidate, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+candidateColumns+` FROM candidates `+whereAndOrder, args...)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 
-	var due []Candidate
+	var candidates []Candidate
 	for rows.Next() {
 		candidate, err := scanCandidate(rows.Scan)
 		if err != nil {
-			return nil, fmt.Errorf("load due candidates: scan: %w", err)
+			return nil, fmt.Errorf("scan: %w", err)
 		}
-		due = append(due, candidate)
+		candidates = append(candidates, candidate)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load due candidates: %w", err)
-	}
-	return due, nil
+	return candidates, rows.Err()
 }
 
 // VetResult is what one vet of a board found.
@@ -284,15 +305,73 @@ func saveDecision(ctx context.Context, db *sql.DB, candidateID int64, decision C
 	return nil
 }
 
-// MarkCandidateAdded saves that an approved board is now company companyID.
-// decided_at becomes now, unless the owner decided before. A status other
-// than approved is ErrCandidateRefused, an unknown id ErrUnknownCandidate.
-func MarkCandidateAdded(ctx context.Context, db *sql.DB, candidateID, companyID int64, now time.Time) error {
+// AddApprovedCandidate adds an approved board to the company list at now and
+// returns the id of its company, which is called Name, or Slug without one.
+// Both rows change or neither: after an error the candidate is as it was. The
+// errors are those of AddCompany and MarkCandidateAdded.
+// The caller checks the form of the slug first (board.CheckSlug).
+func AddApprovedCandidate(ctx context.Context, db *sql.DB, candidate Candidate, now time.Time) (companyID int64, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("add candidate %d to the companies: %w", candidate.ID, err)
+	}
+	defer tx.Rollback() // undoes everything on an early return; no-op after Commit
+
+	companyID, err = AddCompany(ctx, tx, cmp.Or(candidate.Name, candidate.Slug), candidate.ATS, candidate.Slug)
+	if err != nil {
+		return 0, err
+	}
+	if err := MarkCandidateAdded(ctx, tx, candidate.ID, companyID, now); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("add candidate %d to the companies: %w", candidate.ID, err)
+	}
+	return companyID, nil
+}
+
+// LinkApprovedCompanies marks every approved board that is a company already,
+// e.g. added by hand, as added with the id of that company, also one that is
+// off. AddedAt stays empty, so they count for no day (CountAddedOnDay).
+func LinkApprovedCompanies(ctx context.Context, db *sql.DB, now time.Time) (linked int64, err error) {
+	linked, err = changedRows(db.ExecContext(ctx, `
+		UPDATE candidates
+		SET status = ?, company_id = companies.id, decided_at = COALESCE(decided_at, ?)
+		FROM companies
+		WHERE candidates.status = ?
+		  AND companies.ats = candidates.ats AND companies.ats_slug = candidates.slug`,
+		CandidateAdded, utcText(now), CandidateApproved))
+	if err != nil {
+		return 0, fmt.Errorf("link approved candidates to their companies: %w", err)
+	}
+	return linked, nil
+}
+
+// CountAddedOnDay returns how many boards AddApprovedCandidate added on the
+// calendar day (UTC) of now.
+func CountAddedOnDay(ctx context.Context, db *sql.DB, now time.Time) (int, error) {
+	dayStart := now.UTC().Truncate(24 * time.Hour)
+	var added int
+	err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM candidates
+		WHERE added_at >= ? AND added_at < ?`,
+		utcText(dayStart), utcText(dayStart.AddDate(0, 0, 1))).Scan(&added)
+	if err != nil {
+		return 0, fmt.Errorf("count the boards added on %s: %w", dayStart.Format(time.DateOnly), err)
+	}
+	return added, nil
+}
+
+// MarkCandidateAdded saves that an approved board became company companyID at
+// now. decided_at becomes now too, unless the owner decided before. A status
+// other than approved is ErrCandidateRefused, an unknown id
+// ErrUnknownCandidate.
+func MarkCandidateAdded(ctx context.Context, db execer, candidateID, companyID int64, now time.Time) error {
 	err := changeCandidate(ctx, db, candidateID, `
 		UPDATE candidates
-		SET status = ?, company_id = ?, decided_at = COALESCE(decided_at, ?)
+		SET status = ?, company_id = ?, decided_at = COALESCE(decided_at, ?), added_at = ?
 		WHERE id = ? AND status = ?`,
-		CandidateAdded, companyID, utcText(now),
+		CandidateAdded, companyID, utcText(now), utcText(now),
 		candidateID, CandidateApproved)
 	if err != nil {
 		return fmt.Errorf("mark candidate %d as added: %w", candidateID, err)
@@ -304,7 +383,7 @@ func MarkCandidateAdded(ctx context.Context, db *sql.DB, candidateID, companyID 
 // statuses that allow the change: one statement, so no other process can
 // change the status in between. No row changed is ErrUnknownCandidate or
 // ErrCandidateRefused.
-func changeCandidate(ctx context.Context, db *sql.DB, candidateID int64, update string, args ...any) error {
+func changeCandidate(ctx context.Context, db execer, candidateID int64, update string, args ...any) error {
 	changed, err := changedRows(db.ExecContext(ctx, update, args...))
 	if err != nil || changed > 0 {
 		return err
