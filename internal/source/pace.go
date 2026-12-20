@@ -180,6 +180,9 @@ func answerClockFrom(ctx context.Context) *answerClock {
 // how long the pauses will be. So the JSON-LD client plans no pages by it, and
 // its last page can be cut off.
 func WithAnswerTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if pacer := requestPacerFrom(ctx); pacer != nil {
+		pacer.isGatePassed = false // that was for the board before, maybe hours ago
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	clock := &answerClock{timeLeft: timeout, startedAt: time.Now()}
 	clock.timer = time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })

@@ -269,8 +269,9 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
 - A board that is left out because its host answered 429 does not count for
   `max_boards_per_run`. Else a long list of boards on one such host would keep
   all others waiting.
-- The JSON-LD client reads `robots.txt` only for its pause: a 429 there means 10 s
-  between two pages, as in the poll, and does not stop the site.
+- Two 429s do not stop a JSON-LD site, because the poll needs the client as it is:
+  one on `robots.txt` (it means 10 s between two pages), and one on a job page
+  when the page cache already has all pages of the board.
 
 Config, block `discover` of `config.yaml`:
 

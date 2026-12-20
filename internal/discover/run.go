@@ -112,14 +112,14 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 	}
 
 	workers := map[string]*atsWorker{} // by ATS
-	var summary Summary
+	boardsLeft := cfg.MaxBoardsPerRun
 	for ctx.Err() == nil {
 		// 1. The oldest boards that may still be asked, up to the cap.
 		due = slices.DeleteFunc(due, func(candidate store.Candidate) bool {
 			worker := workers[candidate.ATS]
 			return worker != nil && !worker.mayAsk(candidate)
 		})
-		round := due[:min(len(due), cfg.MaxBoardsPerRun-summary.Vetted)]
+		round := due[:min(len(due), boardsLeft)]
 		due = due[len(round):]
 		if len(round) == 0 {
 			break
@@ -140,14 +140,16 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 		}
 		wg.Wait()
 
-		summary = Summary{}
+		boardsLeft = cfg.MaxBoardsPerRun
 		for _, worker := range workers {
-			summary.add(worker.summary)
+			boardsLeft -= worker.boardsAsked
 		}
 	}
 
+	var summary Summary
 	var errs []error
 	for _, worker := range workers {
+		summary.add(worker.summary)
 		errs = append(errs, worker.err)
 	}
 	return summary, errors.Join(errs...) // nil when all are nil
@@ -172,6 +174,7 @@ type atsWorker struct {
 	client       source.Source // of its ATS
 	pacer        *source.RequestPacer
 	stoppedHosts map[string]bool // they answered 429 (see hostOf)
+	boardsAsked  int             // also those without a saved result
 	summary      Summary         // of all its boards so far
 	err          error           // the database error that stopped it
 }
@@ -190,6 +193,7 @@ func (w *atsWorker) vetQueue(ctx context.Context, queue []store.Candidate) {
 		if !w.mayAsk(candidate) {
 			continue
 		}
+		w.boardsAsked++
 		result, status, err := match.VetCandidate(ctx, w.db, candidate, w.cfg, w.now)
 		if ctx.Err() != nil && err != nil {
 			return // the run was stopped

@@ -3,7 +3,7 @@ package discover
 // Rules of one discovery run (issue #100), checked here:
 //   - The candidates that are due are vetted, oldest first, at most
 //     MaxBoardsPerRun of them. A board that is left out after a 429 does not
-//     count for that cap.
+//     count for that cap; one that was asked counts, also without a result.
 //   - Each ATS has one worker: its boards are vetted one after the other, and
 //     the workers of two ATSs run at the same time.
 //   - A worker pauses before every request except its first.
@@ -640,6 +640,23 @@ func TestRun_ABoardWhoseStatusChangedIsPassedOver(t *testing.T) {
 	want := map[string]string{"lever/a": "skipped", "lever/b": "no_match"}
 	if got := candidateStatuses(t, db); !reflect.DeepEqual(got, want) || summary.Vetted != 1 {
 		t.Errorf("statuses = %v, summary = %v; want %v and 1 vetted board", got, summary, want)
+	}
+}
+
+func TestRun_ABoardWithoutASavedResultCountsForTheCap(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/a", "lever/b", "lever/c")
+	lever := &fakeATS{onRequest: func(slug string) {
+		if _, err := db.Exec(`UPDATE candidates SET status = 'skipped' WHERE slug = ?`, slug); err != nil {
+			t.Error(err)
+		}
+	}}
+	cfg := testConfig(map[string]source.Source{"lever": lever})
+	cfg.MaxBoardsPerRun = 2
+
+	mustRun(t, t.Context(), db, cfg, runNow)
+	if got, want := lever.slugs(), []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("asked %q, want %q", got, want)
 	}
 }
 

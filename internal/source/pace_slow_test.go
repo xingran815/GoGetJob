@@ -84,6 +84,23 @@ func TestSlowRequestPacer_AsksTheGateOncePerRequest(t *testing.T) {
 	})
 }
 
+// The last request of a board was never sent, e.g. because of a broken URL, and
+// the next board comes an hour later: the old answer of the gate says nothing.
+func TestSlowRequestPacer_ANewBoardAsksTheGateAgain(t *testing.T) {
+	gate := &fakeGate{}
+	ctx := WithRequestPacer(t.Context(), NewSlowRequestPacer(0, 0, gate))
+	PauseBeforeDeadline(ctx)
+
+	ctx, cancel := WithAnswerTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := WaitBeforeRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(gate.askedAt) != 2 {
+		t.Errorf("the gate was asked %d times, want 2: again for the new board", len(gate.askedAt))
+	}
+}
+
 func TestSlowRequestPacer_CancelEndsTheWaitForTheGate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -179,7 +196,7 @@ func TestJSONLDFetch_SaysThatTheAnswerTimeoutStoppedIt(t *testing.T) {
 	s.handle("/jobs/a", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	j := newJL(s, 0, JSONLDConfig{CacheDir: t.TempDir()}, &jlClock{jlStart})
 
-	ctx, cancel := WithAnswerTimeout(t.Context(), 500*time.Millisecond)
+	ctx, cancel := WithAnswerTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	_, err := j.Fetch(ctx, s.url("/list"))
 	if err == nil || !strings.Contains(err.Error(), "stopped by the fetch deadline") || !errors.Is(err, context.DeadlineExceeded) {
