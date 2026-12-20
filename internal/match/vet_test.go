@@ -565,29 +565,37 @@ func TestVetCandidate_ASkippedCandidateIsRefused(t *testing.T) {
 // 5. Deadlines
 // ---------------------------------------------------------------------------
 
-// deadlineBoard notes how much time each request has when it goes out.
+// deadlineBoard notes how much time each request has: it answers only when the
+// time is over.
 type deadlineBoard struct {
 	fakeBoardWithoutJDs
+	listPages int // requests for one list
 	timesLeft []time.Duration
 }
 
-// noteTimeLeft begins a request as every real client does.
-func (b *deadlineBoard) noteTimeLeft(ctx context.Context) {
+// useWholeDeadline is one request, begun as every real client does.
+func (b *deadlineBoard) useWholeDeadline(ctx context.Context) {
 	if source.WaitBeforeRequest(ctx) != nil {
 		b.timesLeft = append(b.timesLeft, 0) // the pause used up the deadline
 		return
 	}
-	deadline, _ := ctx.Deadline()
-	b.timesLeft = append(b.timesLeft, time.Until(deadline))
+	start := time.Now()
+	<-ctx.Done()
+	b.timesLeft = append(b.timesLeft, time.Since(start))
 }
 
 func (b *deadlineBoard) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
-	b.noteTimeLeft(ctx)
+	for range b.listPages - 1 {
+		if err := source.WaitBeforeRequest(ctx); err != nil {
+			return nil, err
+		}
+	}
+	b.useWholeDeadline(ctx)
 	return b.fakeBoardWithoutJDs.Fetch(ctx, slug)
 }
 
 func (b *deadlineBoard) FetchDetail(ctx context.Context, slug string, ref source.JobRef) (source.Detail, error) {
-	b.noteTimeLeft(ctx)
+	b.useWholeDeadline(ctx)
 	return b.fakeBoardWithoutJDs.FetchDetail(ctx, slug, ref)
 }
 
@@ -604,7 +612,7 @@ func TestVetBoard_EveryRequestHasItsWholeDeadline(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		ctx := source.WithRequestPacer(t.Context(), source.NewRequestPacer(pause))
-		board := &deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer", "Analyst"})}
+		board := &deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer", "Analyst"}), listPages: 3}
 		start := time.Now()
 		vetBoard(ctx, board, "acme", cfg)
 		vetBoard(ctx, board, "acme", cfg) // the next board of the same worker
@@ -613,8 +621,8 @@ func TestVetBoard_EveryRequestHasItsWholeDeadline(t *testing.T) {
 		if !slices.Equal(board.timesLeft, want) {
 			t.Errorf("time left per request = %v, want %v", board.timesLeft, want)
 		}
-		if took := time.Since(start); took != 5*pause {
-			t.Errorf("6 requests took %v, want 5 pauses: %v", took, 5*pause)
+		if took, want := time.Since(start), 9*pause+2*listDeadline+4*jdDeadline; took != want {
+			t.Errorf("10 requests took %v, want 9 pauses and 6 deadlines: %v", took, want)
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
@@ -622,6 +630,17 @@ func TestVetBoard_EveryRequestHasItsWholeDeadline(t *testing.T) {
 		vetBoard(t.Context(), board, "acme", cfg)
 		if want := []time.Duration{time.Hour, jdDeadline}; !slices.Equal(board.timesLeft, want) {
 			t.Errorf("a source with its own list deadline: time left = %v, want %v", board.timesLeft, want)
+		}
+	})
+}
+
+// The client only sees a cancelled ctx; the saved error must say why.
+func TestVetBoard_ABoardThatIsTooSlowIsNamedSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		board := &deadlineBoard{fakeBoardWithoutJDs: fakeBoardWithoutJDs{fakeBoard: fakeBoard{listErr: context.Canceled}}}
+		result := vetBoard(t.Context(), board, "acme", testVetConfig())
+		if want := "the board took longer than 1s to answer"; result.IsFinished || !strings.Contains(result.Error, want) {
+			t.Errorf("result = %+v, want not finished, with the error %q", result, want)
 		}
 	})
 }

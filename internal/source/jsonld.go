@@ -578,7 +578,7 @@ func (j *JSONLD) waitForPage(ctx context.Context, httpClient *http.Client, i int
 	if !hasTimeLeft(ctx, pause+httpClient.Timeout) {
 		return true, nil
 	}
-	if err := sleepContext(ctx, pause); err != nil {
+	if err := pacer.pauseFor(ctx, pause); err != nil {
 		return false, err
 	}
 	pacer.markRequestSent() // the pause above was at least the pacer's

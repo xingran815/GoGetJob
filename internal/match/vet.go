@@ -106,8 +106,8 @@ type VetConfig struct {
 // ctx, a database error, or the status changed and no longer allows a vet
 // (store.ErrCandidateRefused).
 //
-// A pacer in ctx (source.WithRequestPacer) spaces the requests. Between two
-// boards, and between two JDs, its pause is outside the deadlines.
+// A pacer in ctx (source.WithRequestPacer) spaces the requests. Its pauses are
+// outside the deadlines.
 func VetCandidate(ctx context.Context, db *sql.DB, candidate store.Candidate, cfg VetConfig, now time.Time) (store.VetResult, store.CandidateStatus, error) {
 	client, ok := cfg.Sources[candidate.ATS]
 	if !ok {
@@ -163,15 +163,19 @@ func vetBoard(ctx context.Context, client source.Source, slug string, cfg VetCon
 }
 
 // fetchBoard returns the jobs of the board, within the deadline the poll
-// would give it.
+// would give it. The pauses do not count: a discovery run makes long ones, and
+// it can wait for a whole poll between two list pages.
 func fetchBoard(ctx context.Context, client source.Source, slug string, timeout time.Duration) ([]source.Job, error) {
 	if slowSource, ok := client.(source.SlowSource); ok {
 		timeout = slowSource.FetchTimeout()
 	}
-	source.PauseBeforeDeadline(ctx)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := source.WithAnswerTimeout(ctx, timeout)
 	defer cancel()
-	return client.Fetch(ctx, slug)
+	jobs, err := client.Fetch(ctx, slug)
+	if err != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("the board took longer than %s to answer: %w", timeout, err)
+	}
+	return jobs, err
 }
 
 // isDroppedByPrefilter reports whether the poll's pre-filter drops the job.
