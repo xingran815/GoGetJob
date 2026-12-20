@@ -175,7 +175,7 @@ new ─▶ vet ─▶ approved ─▶ added          strong_passes or more, or t
          ├──▶ ask ─▶ approved / skipped  fewer passes: the owner decides
          ├──▶ no_match                   0 passes; vetted again after revet_after
          └──▶ incomplete                 the vet did not finish; again after retry_after
-unsupported                              no client for its ATS; never vetted
+unsupported ─▶ new                       no client for its ATS; never vetted until there is one
 ```
 
 | Function (`internal/store/candidates.go`) | From | To |
@@ -185,6 +185,7 @@ unsupported                              no client for its ATS; never vetted
 | `ApproveCandidate`, `SkipCandidate` | `ask`, `approved`, `skipped` | `approved`, `skipped` |
 | `MarkCandidateAsked` | any | the same status, with `asked_at` |
 | `AddApprovedCandidate` | `approved` | `added`, with `company_id` and `added_at`; writes the `companies` row too |
+| `UpdateUnsupportedCandidate` | `unsupported` | `new` with the `ats` and `slug` of its board, or `unsupported` with another job system; nothing when the board is a company or a candidate already |
 | `LinkApprovedCompanies` | `approved`, and the board is a company already | `added`, with `company_id` |
 
 - `gogetjob discover import <file>` adds the boards of a list with
@@ -210,7 +211,7 @@ url
  2. a link, frame or script on the page names a board ────▶ found, the first one counts
  3. the same on up to 3 careers pages of the same site ───▶ found
  4. one of the pages read is itself a job list ───────────▶ found, as `jsonld`
- 5. else ─────────────────────────────────────────────────▶ not found
+ 5. else ─────────────────────────────────────────────────▶ not found; the website is saved as `unsupported`
 ```
 
 `board.ReadAddress` knows these addresses, with or without `www.`, also of a page
@@ -247,6 +248,34 @@ below the board:
   its text, host or path (not "join"), or the host a careers page leads to. Not
   LinkedIn and other sites with the jobs of many companies (`jobSites`); these are
   never asked either.
+
+### Companies whose job system has no client (#104)
+
+A website without a board is kept as an `unsupported` candidate. The count per
+job system shows which client is worth writing next.
+
+| Column | Value |
+|---|---|
+| `ats` | the registered name of the job system's host (`jobs.example-ats.test` → `example-ats.test`), or `custom`: the jobs are on the own site, or nothing points anywhere |
+| `slug` | where the jobs are: the page on the job system, else the careers page, else the website |
+| `website` | the address as typed |
+
+```
+start of every discovery run, without a request:
+unsupported ── `slug` is a board address now (`board.ReadAddress`), or ──▶ new, with the right ats and slug
+               `ats` is the name of a client and `slug` fits it            vetted in the same run
+```
+
+- Why `slug` is the page on the job system: an address on the company's own site
+  can never become a board address. The home page of a job system, or a page
+  that another company has already, names no company: then it is the careers page.
+- A new client needs its hosts in `board.ReadAddress`; then its companies move.
+- The same website is saved once, with or without `www.` or a slash at the end. A
+  second `discover add` can name the job system of the row, or turn it into the
+  board that was found. It never goes back to `custom`.
+- A row whose board is a candidate or a company already stays `unsupported` and
+  in the count. The log of each run says how many.
+- A website whose first page cannot be read is not saved.
 
 ### The vet: which jobs are passes (#99)
 
@@ -296,6 +325,8 @@ request. The vet asks for as few as it can:
 never in the way of a poll.
 
 ```
+unsupported boards that have a client now become new (#104)
+        │
 candidates that are due, oldest first, at most max_boards_per_run
         │
 one worker per ATS ──▶ before each request: pause, then wait while a poll runs
