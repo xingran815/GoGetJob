@@ -189,6 +189,8 @@ unsupported                              no client for its ATS; never vetted
 
 - `gogetjob discover import <file>` adds the boards of a list with
   `AddCandidate` (#98), `source` = `file:<file name>`. It sends no request.
+- `gogetjob discover add <url>` adds the board of one website (#103), `source` =
+  `manual`; see "From a website to its board" below.
 - Every other change is refused, and the row stays as it is.
 - `approved` with `decided_at` = the owner said so: no vet changes it. Without
   `decided_at` only a vet said so.
@@ -197,6 +199,47 @@ unsupported                              no client for its ATS; never vetted
   board that is in the company list by now, e.g. added by hand.
 - `examples` is JSON: `[{"title":"Platform Engineer","location":"Oslo"}]`, at
   most 3.
+
+### From a website to its board (#103)
+
+`gogetjob discover add <url>` calls `board.Resolver.Resolve`:
+
+```
+url
+ 1. the address itself is a board ────────────────────────▶ found, without a request
+ 2. a link, frame or script on the page names a board ────▶ found, the first one counts
+ 3. the same on up to 3 careers pages of the same site ───▶ found
+ 4. one of the pages read is itself a job list ───────────▶ found, as `jsonld`
+ 5. else ─────────────────────────────────────────────────▶ not found
+```
+
+`board.ReadAddress` knows these addresses, with or without `www.`, also of a page
+below the board:
+
+| ATS | Address | Slug |
+|---|---|---|
+| greenhouse | `boards.greenhouse.io/<slug>`, `job-boards.greenhouse.io/<slug>`, `…/embed/job_board?for=<slug>` | `<slug>` |
+| lever | `jobs.lever.co/<slug>` | `<slug>` |
+| ashby | `jobs.ashbyhq.com/<slug>` | `<slug>` |
+| personio | `<slug>.jobs.personio.de`, `<slug>.jobs.personio.com` | `<slug>` |
+| smartrecruiters | `jobs.smartrecruiters.com/<slug>`, `careers.smartrecruiters.com/<slug>` | `<slug>` |
+| workday | `<tenant>.wd<N>.myworkdayjobs.com/[<language>/]<site>` | `<tenant>/wd<N>/<site>` |
+
+- A careers page: the text or the path of the link has a word that begins with
+  career, jobs, karriere, stellen, vacatures, work with us, or the word join. It
+  is on the host of the website or a subdomain. A careers page can name more.
+- Requests: at most `resolve_max_requests`, a redirect counts as one, with the
+  pause of a discovery run between two. It does not wait for a poll. A 429 ends
+  the search.
+- Only https and only public addresses, redirects too
+  (`internal/source/public_only.go`). The page is only searched for addresses.
+- A job list is a page with an ItemList, or a sitemap, with at least one job URL.
+  A list on a careers page comes before one on the first page.
+- The name is the title of the first page, else the host. A url that is a board
+  itself gives no name, so the company will be called like the slug.
+- The job system: the first link or frame to another site with a careers word in
+  its text, host or path (not "join"), or the host a careers page leads to. Not
+  LinkedIn and other sites with the jobs of many companies.
 
 ### The vet: which jobs are passes (#99)
 
@@ -364,6 +407,7 @@ Config, block `discover` of `config.yaml`:
 | `max_adds_per_day` | 15 | most boards added per calendar day in UTC; 0 = none |
 | `max_backlog` | 500 | no board is added while more jobs than this wait |
 | `max_asks_per_run` | 10 | most questions in one run; 0 = none |
+| `resolve_max_requests` | 5 | most requests of `discover add` to one website |
 
 ## Core interface
 
@@ -452,6 +496,8 @@ field is ever lost, instead of picking fields one by one.
 - A job with 3 failed requests gets 3 new tries 24 h after its last failure.
 - A discovery run (#100): one worker per ATS, 5 to 7 s before every request,
   none while a poll runs; a 429 stops its host for the run.
+- `discover add` (#103): at most `discover.resolve_max_requests` (5) requests per
+  website, 5 to 7 s between two.
 
 ## Layout
 

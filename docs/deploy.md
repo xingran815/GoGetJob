@@ -498,6 +498,36 @@ line 80: workday slug "acme": slug has 1 parts, want 3: tenant/wdN/site, like ac
   file cannot be read or the database fails; after a database error, import
   the file again.
 
+## Add the job board of a website (#103)
+
+`discover add` looks for the job board of a company on its website and adds it as
+a candidate (`docs/design.md`, "From a website to its board"). The next discovery
+run vets it. It sends **real requests** to the website, at most 5, with 5 to 7 s
+between two.
+
+```bash
+ssh <vm> 'cd gogetjob && bin/gogetjob discover add https://www.example.com'
+```
+
+| It prints | Exit code |
+|---|---|
+| `candidate added: ashby exampleco (ExampleCo)` | 0 |
+| `already a candidate: …`, `already a company: …` | 0 |
+| `no board found for https://www.example.com` | 1 |
+| `discover add: https://www.example.com: unexpected status 404`: the website cannot be read | 1 |
+
+- After `no board found` there can be more lines. `job system: jobs.example-ats.test`:
+  the website uses a job system the tool has no client for. `not read: …`: a
+  careers page that could not be read, so the board may be there.
+- `scheme "http", want https`: type the address with `https://`.
+- `… is not a public address`: the website, or a page it leads to, is in a private
+  network. It is not asked.
+- Wrong board (the website links to the board of another company first): the
+  vet judges it like any other, and "Skip" in Telegram or `company deactivate`
+  removes it. The right one: `company add`.
+- Key in `config.yaml`, block `discover`, optional: `resolve_max_requests` (5).
+  Add it on the VM only after the binary that knows it is deployed.
+
 ## Word lists for new job boards (#99)
 
 A **vet** reads the board of a candidate once and counts its **passes**, the

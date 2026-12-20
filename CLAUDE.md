@@ -69,6 +69,8 @@ go run ./cmd/gogetjob company deactivate <id>   # the poll skips the board; its 
 go run ./cmd/gogetjob company activate <id>     # the poll reads the board again; the next good fetch lists its jobs again
 go run ./cmd/gogetjob discover import <file>    # load a list of boards as candidates; sends no request
                                                 # one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt
+go run ./cmd/gogetjob discover add <url>        # find a company's job board from its website (https) and add it as a candidate
+                                                # real requests to the website, at most resolve_max_requests; no board: exit code 1
 go run ./cmd/gogetjob discover           # vet the candidates that are due: reads each board once, slowly (real requests), never during a poll
                                          # then adds approved boards to the company list, at most max_adds_per_day; -no-add: adds none
                                          # with the two TELEGRAM_ variables set, it sends which boards it added and asks about boards with few passes, at most max_asks_per_run
@@ -140,7 +142,7 @@ cmd/gogetjob/             entry point, subcommands
 internal/source/          Source interface + Job, sentinel errors, one client per ATS,
                           Workday's Python worker (workday_worker.py)
 internal/store/           Open (WAL pragmas), Migrate, migrations/*.sql (embedded), companies
-internal/board/           slug check and one read of a new board, for `company add` and the web UI
+internal/board/           slug check and one read of a new board, for `company add` and the web UI; the board of a website, for `discover add`
 internal/poller/          poll run, one worker pool per ATS, upsert, delisting, run summary
 internal/match/           (Phase 2) pre-filter, detail stage, LLM scoring
 internal/discover/        one discovery run: the vet of the waiting candidates, the check of the poll lock, the add of approved boards, when which message is sent

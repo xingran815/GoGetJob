@@ -107,11 +107,11 @@ var _ PoolNamer = (*JSONLD)(nil)
 
 // NewJSONLD returns a JSON-LD client. A nil httpClient gets one with a
 // 10 second timeout (for one request) that reaches only public addresses
-// (newPublicOnlyTransport); maxBodyBytes <= 0 means
+// (NewPublicOnlyTransport); maxBodyBytes <= 0 means
 // DefaultMaxBodyBytes. A zero (or negative) field of cfg means its default.
 func NewJSONLD(httpClient *http.Client, maxBodyBytes int64, cfg JSONLDConfig) *JSONLD {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second, Transport: newPublicOnlyTransport()}
+		httpClient = &http.Client{Timeout: 10 * time.Second, Transport: NewPublicOnlyTransport()}
 	}
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = DefaultMaxBodyBytes
