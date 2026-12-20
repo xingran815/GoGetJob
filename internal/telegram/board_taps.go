@@ -16,14 +16,15 @@ import (
 
 // boardAction is one button below a question.
 type boardAction struct {
-	word  string // stands in the tap data, with the rule of tapAction.word
-	label string
-	save  func(ctx context.Context, db *sql.DB, candidateID int64, now time.Time) error // saves the choice
+	word   string // stands in the tap data, with the rule of tapAction.word
+	label  string
+	choice store.CandidateStatus // what the candidate becomes
+	save   func(ctx context.Context, db *sql.DB, candidateID int64, now time.Time) error
 }
 
 var (
-	addBoardAction  = boardAction{word: "add_board", label: "Add", save: store.ApproveCandidate}
-	skipBoardAction = boardAction{word: "skip_board", label: "Skip", save: store.SkipCandidate}
+	addBoardAction  = boardAction{word: "add_board", label: "Add", choice: store.CandidateApproved, save: store.ApproveCandidate}
+	skipBoardAction = boardAction{word: "skip_board", label: "Skip", choice: store.CandidateSkipped, save: store.SkipCandidate}
 )
 
 // findBoardAction reads the tap on a button of a question: "add_board:17" is
@@ -68,35 +69,42 @@ func choiceText(status store.CandidateStatus) string {
 }
 
 // saveAndShowBoardTap saves the choice of one tap and shows it in the message.
-// Once the board is in the company list, a tap changes nothing. A tap that can
-// never be saved is logged and ignored. An error means: try again later. A tap
-// that comes again is harmless: its word names the choice, not a change.
+// Once the board is in the company list, also by hand, a tap changes nothing. A
+// tap that can never be saved is logged and ignored. An error means: try again
+// later. A tap that comes again is harmless: its word names the choice, not a
+// change.
 func (r *TapReceiver) saveAndShowBoardTap(ctx context.Context, tap callbackQuery, action boardAction, candidateID int64) error {
-	saveErr := action.save(ctx, r.db, candidateID, time.Now())
-	if errors.Is(saveErr, store.ErrUnknownCandidate) {
-		r.refuseTap(ctx, tap, saveErr)
+	candidate, err := store.LoadCandidate(ctx, r.db, candidateID)
+	if errors.Is(err, store.ErrUnknownCandidate) {
+		r.refuseTap(ctx, tap, err)
 		return nil
 	}
-	if saveErr != nil && !errors.Is(saveErr, store.ErrCandidateRefused) {
-		return saveErr
-	}
-	candidate, err := store.LoadCandidate(ctx, r.db, candidateID)
 	if err != nil {
 		return err
 	}
-	if candidate.Status == store.CandidateAdded {
-		log.Printf("telegram: tap changes nothing: candidate=%d is added already", candidateID)
+	company, err := store.FindCompany(ctx, r.db, candidate.ATS, candidate.Slug)
+	if err != nil {
+		return err
+	}
+	if company != nil {
+		log.Printf("telegram: tap changes nothing: candidate=%d is a company already", candidateID)
 		r.answerTap(ctx, tap, "Already added")
 		return nil
 	}
-	if saveErr != nil {
-		r.refuseTap(ctx, tap, saveErr)
+
+	err = action.save(ctx, r.db, candidateID, time.Now())
+	if errors.Is(err, store.ErrCandidateRefused) {
+		r.refuseTap(ctx, tap, err)
 		return nil
 	}
-	log.Printf("telegram: tap saved candidate=%d status=%s", candidateID, candidate.Status)
+	if err != nil {
+		return err
+	}
+	log.Printf("telegram: tap saved candidate=%d status=%s", candidateID, action.choice)
 
+	candidate.Status = action.choice
 	r.showChoice(ctx, tap, candidate)
-	r.answerTap(ctx, tap, choiceText(candidate.Status))
+	r.answerTap(ctx, tap, choiceText(action.choice))
 	return nil
 }
 

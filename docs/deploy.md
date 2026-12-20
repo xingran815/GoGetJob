@@ -530,8 +530,9 @@ scp profile/discover.yaml <vm>:gogetjob/profile/discover.yaml
 ## Discovery run (#100, #101, #102)
 
 `gogetjob discover` vets all candidates that are due, adds approved boards to the
-company list, sends its Telegram messages, then exits. It sends **real requests**, slowly: one worker per ATS,
-5 to 7 s before each request.
+company list, sends its Telegram messages, then exits. It sends **real
+requests** to job boards, slowly: one worker per ATS, 5 to 7 s before each
+request.
 
 - At most 15 boards are added per day (UTC), most passes first, and none while
   more than 500 jobs wait for their description or their score
@@ -596,7 +597,7 @@ and a cron line (`crontab -e`), here every 6 hours:
 - `waiting`: approved boards that are not in the company list yet (0 after a
   stopped run: not counted). The lines before say why: `15 added today`,
   `backlog of 812 jobs`, `lever answered 429 in this run`, `-no-add`, or
-  `they cannot be added, see the log`.
+  `the slug or the ATS is refused`.
 - `incomplete`: the board could not be read; it is tried again after
   `retry_after`. `stopped_hosts`: hosts that answered 429 (too many requests).
   Their other boards wait for the next run.

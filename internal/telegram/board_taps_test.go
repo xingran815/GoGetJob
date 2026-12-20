@@ -5,8 +5,8 @@ package telegram
 //
 //   - Add makes the candidate approved, Skip makes it skipped. The message then
 //     says so and has one button for the other choice.
-//   - He may change his mind until the board is added. After that a tap answers
-//     "Already added" and changes nothing.
+//   - He may change his mind until the board is added. After that, also when he
+//     added it by hand, a tap answers "Already added" and changes nothing.
 //   - A tap from another chat, with broken data, for an unknown candidate or for
 //     one without a question saves nothing and does not block the next taps.
 //   - A tap that could not be saved is delivered again.
@@ -94,29 +94,45 @@ func TestBoardTaps_AddSkipAndAChangeOfMind(t *testing.T) {
 }
 
 func TestBoardTaps_AfterTheAddNothingChanges(t *testing.T) {
-	db, fake := newBoardTapTestDB(t), newFakeTapServer(t)
-	if err := store.ApproveCandidate(t.Context(), db, 1, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.MarkCandidateAdded(t.Context(), db, 1, 1, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	before, err := store.LoadCandidate(t.Context(), db, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startReceiver(t, db, fake)
+	for _, test := range []struct {
+		name string
+		add  func(ctx context.Context, db *sql.DB) error
+	}{
+		{"added by a discovery run", func(ctx context.Context, db *sql.DB) error {
+			if err := store.ApproveCandidate(ctx, db, 1, time.Now()); err != nil {
+				return err
+			}
+			_, err := store.AddApprovedCandidate(ctx, db, store.Candidate{ID: 1, ATS: "lever", Slug: "examplesoft"}, time.Now())
+			return err
+		}},
+		{"added by hand, so the status is still ask", func(ctx context.Context, db *sql.DB) error {
+			_, err := store.AddCompany(ctx, db, "ExampleSoft", "lever", "examplesoft")
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, fake := newBoardTapTestDB(t), newFakeTapServer(t)
+			if err := test.add(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			before, err := store.LoadCandidate(t.Context(), db, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			startReceiver(t, db, fake)
 
-	fake.add(tap("tap-1", "skip_board:1"))
-	fake.add(tap("tap-2", "add_board:1"))
-	fake.confirmedAll(t)
+			fake.add(tap("tap-1", "skip_board:1"))
+			fake.add(tap("tap-2", "add_board:1"))
+			fake.confirmedAll(t)
 
-	if after, err := store.LoadCandidate(t.Context(), db, 1); err != nil || !reflect.DeepEqual(after, before) {
-		t.Errorf("candidate = %+v, %v\nwant it unchanged: %+v", after, err, before)
-	}
-	want := []map[string]any{{"callback_query_id": "tap-1", "text": "Already added"}, {"callback_query_id": "tap-2", "text": "Already added"}}
-	if !reflect.DeepEqual(fake.answers, want) || len(fake.textEdits) != 0 {
-		t.Errorf("answers = %v, edits = %v; want %v and no edit", fake.answers, fake.textEdits, want)
+			if after, err := store.LoadCandidate(t.Context(), db, 1); err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("candidate = %+v, %v\nwant it unchanged: %+v", after, err, before)
+			}
+			want := []map[string]any{{"callback_query_id": "tap-1", "text": "Already added"}, {"callback_query_id": "tap-2", "text": "Already added"}}
+			if !reflect.DeepEqual(fake.answers, want) || len(fake.textEdits) != 0 {
+				t.Errorf("answers = %v, edits = %v; want %v and no edit", fake.answers, fake.textEdits, want)
+			}
+		})
 	}
 }
 

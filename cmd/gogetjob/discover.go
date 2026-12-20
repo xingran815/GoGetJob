@@ -61,8 +61,8 @@ func parseDiscoverFlags(args []string) (noAdd bool, err error) {
 // runDiscoverVets handles `gogetjob discover`: one run over the candidates that
 // are due, which then adds approved boards, unless noAdd. It prints the summary
 // line to out, also when the run ends early.
-// Ctrl-C and SIGTERM end it at once and are no error; a second signal kills the
-// process. Without the two Telegram variables it sends no message; with one of
+// Ctrl-C and SIGTERM end it at once, but for a message on its way, and are no
+// error; a second signal kills the process. Without the two Telegram variables it sends no message; with one of
 // them it does not start, as poll.
 func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, noAdd bool, out io.Writer) error {
 	cfg, err := loadDiscoverConfig(configPath, prefilterPath)

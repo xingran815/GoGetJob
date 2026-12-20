@@ -77,7 +77,8 @@ edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ t
 - **candidates** — every board the discovery has seen, unique (ats, slug):
   name, website, source, status, passes, jobs_seen, jds_read, examples,
   vet_error, found_at, vetted_at, next_vet_at, decided_at, asked_at,
-  company_id, added_at, stopped_at_jd_limit; see "Candidates" below. Rows are never deleted
+  company_id, added_at, stopped_at_jd_limit; see "Candidates" below. Rows are
+  never deleted
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
@@ -327,7 +328,7 @@ New board? ExampleSoft · lever · 2 of 85 jobs pass      one per board at `ask`
 ```
 [ Add ]  ─ getUpdates ─▶ serve ─▶ approved ─▶ "Added to the queue" [ Skip instead ] ─▶ a later run adds it
 [ Skip ] ─ getUpdates ─▶ serve ─▶ skipped  ─▶ "Skipped" [ Add instead ]
-after the board is `added`: the tap answers "Already added", nothing changes
+once the board is in the company list, also by hand: "Already added", nothing changes
 ```
 
 - When the vet stopped at `max_jds_per_board`, the first line of a question ends

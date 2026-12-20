@@ -38,10 +38,10 @@ func (message boardMessage) replyMarkup() *replyMarkup {
 	return &replyMarkup{InlineKeyboard: [][]messageButton{message.buttons}}
 }
 
-// SendAddReport sends the message about the boards a run added. Its errors are
+// SendAddedReport sends the message about the boards a run added. Its errors are
 // those of Send.
-func (s *Sender) SendAddReport(ctx context.Context, report discover.AddReport) error {
-	return s.sendBoardMessage(ctx, buildAddReport(report))
+func (s *Sender) SendAddedReport(ctx context.Context, report discover.AddedReport) error {
+	return s.sendBoardMessage(ctx, buildAddedReport(report))
 }
 
 // SendQuestion asks whether the board of candidate should be added. Its errors
@@ -69,14 +69,14 @@ func (s *Sender) sendBoardMessage(ctx context.Context, message boardMessage) err
 	return nil
 }
 
-// buildAddReport lays out the message about the added boards:
+// buildAddedReport lays out the message about the added boards:
 //
 //	Discovery: 3 boards added
 //	ExampleChips · workday · 12 of 640 jobs pass
 //	ExampleCloud · greenhouse · 7 of 120
 //	ExampleLabs · ashby · 5 of 31
 //	4 more wait: 15 added today
-func buildAddReport(report discover.AddReport) boardMessage {
+func buildAddedReport(report discover.AddedReport) boardMessage {
 	boards := "boards"
 	if len(report.Added) == 1 {
 		boards = "board"

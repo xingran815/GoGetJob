@@ -29,8 +29,8 @@ const (
 )
 
 // TapReceiver saves the taps on the buttons of the alerts and of the questions
-// about boards, and redraws the buttons. Only one may run per bot: Telegram answers a second one with
-// 409 Conflict.
+// about boards, and redraws the buttons. Only one may run per bot: Telegram
+// answers a second one with 409 Conflict.
 type TapReceiver struct {
 	botClient
 	chatID       string // only taps from this chat count

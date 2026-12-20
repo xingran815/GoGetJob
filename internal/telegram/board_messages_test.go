@@ -38,17 +38,17 @@ func askedCandidate() store.Candidate {
 	}
 }
 
-func TestBuildAddReport(t *testing.T) {
+func TestBuildAddedReport(t *testing.T) {
 	chips := store.Candidate{Name: "ExampleChips", ATS: "workday", Passes: 12, JobsSeen: 640}
 	cloud := store.Candidate{Slug: "examplecloud", ATS: "greenhouse", Passes: 7, JobsSeen: 120} // no name
 	labs := store.Candidate{Name: "ExampleLabs", ATS: "ashby", Passes: 5, JobsSeen: 31}
 	for _, test := range []struct {
 		name   string
-		report discover.AddReport
+		report discover.AddedReport
 		want   string
 	}{
 		{"three boards, others wait for two reasons",
-			discover.AddReport{Added: []store.Candidate{chips, cloud, labs},
+			discover.AddedReport{Added: []store.Candidate{chips, cloud, labs},
 				WaitReasons: []discover.WaitReason{{Boards: 2, Reason: "lever answered 429 in this run"}, {Boards: 4, Reason: "15 added today"}}},
 			"Discovery: 3 boards added\n" +
 				"ExampleChips · workday · 12 of 640 jobs pass\n" +
@@ -56,11 +56,11 @@ func TestBuildAddReport(t *testing.T) {
 				"ExampleLabs · ashby · 5 of 31\n" +
 				"2 more wait: lever answered 429 in this run\n" +
 				"4 more wait: 15 added today"},
-		{"one board, none waits", discover.AddReport{Added: []store.Candidate{labs}},
+		{"one board, none waits", discover.AddedReport{Added: []store.Candidate{labs}},
 			"Discovery: 1 board added\nExampleLabs · ashby · 5 of 31 jobs pass"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := buildAddReport(test.report)
+			got := buildAddedReport(test.report)
 			if want := (boardMessage{text: test.want}); !reflect.DeepEqual(got, want) {
 				t.Errorf("message:\n%+v\nwant:\n%+v", got, want)
 			}
@@ -112,7 +112,7 @@ func TestBoardMessages_HostileTextStaysOnItsLineAndIsCut(t *testing.T) {
 		candidate.Examples[i] = store.VetExample{Title: hostile, Location: hostile}
 	}
 	candidate.Examples = append(candidate.Examples, candidate.Examples[0])
-	report := discover.AddReport{WaitReasons: []discover.WaitReason{{Boards: 4, Reason: "15 added today"}}}
+	report := discover.AddedReport{WaitReasons: []discover.WaitReason{{Boards: 4, Reason: "15 added today"}}}
 	for range 100 {
 		report.Added = append(report.Added, candidate)
 	}
@@ -122,7 +122,7 @@ func TestBoardMessages_HostileTextStaysOnItsLineAndIsCut(t *testing.T) {
 		wantLines int
 	}{
 		"question": {buildQuestion(candidate).text, 1 + 3},
-		"report":   {buildAddReport(report).text, 1 + 20 + 1 + 1},
+		"report":   {buildAddedReport(report).text, 1 + 20 + 1 + 1},
 	} {
 		if lines := strings.Count(test.text, "\n") + 1; lines != test.wantLines {
 			t.Errorf("%s: %d lines, want %d:\n%s", name, lines, test.wantLines, test.text)
@@ -134,7 +134,7 @@ func TestBoardMessages_HostileTextStaysOnItsLineAndIsCut(t *testing.T) {
 			t.Errorf("%s: the text of the board is changed:\n%s", name, test.text)
 		}
 	}
-	if text := buildAddReport(report).text; !strings.HasSuffix(text, "\nand 80 more\n4 more wait: 15 added today") {
+	if text := buildAddedReport(report).text; !strings.HasSuffix(text, "\nand 80 more\n4 more wait: 15 added today") {
 		t.Errorf("the report does not end with the boards left out and those that wait:\n%s", text)
 	}
 }
@@ -145,8 +145,8 @@ func TestSendBoardMessages_BodyIsSilentPlainText(t *testing.T) {
 	if err := sender.SendQuestion(t.Context(), askedCandidate()); err != nil {
 		t.Fatal(err)
 	}
-	report := discover.AddReport{Added: []store.Candidate{askedCandidate()}}
-	if err := sender.SendAddReport(t.Context(), report); err != nil {
+	report := discover.AddedReport{Added: []store.Candidate{askedCandidate()}}
+	if err := sender.SendAddedReport(t.Context(), report); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,7 +163,7 @@ func TestSendBoardMessages_BodyIsSilentPlainText(t *testing.T) {
 	if len(sent) != 2 {
 		t.Fatalf("%d requests, want 2", len(sent))
 	}
-	for i, want := range []map[string]any{question, wantBody(buildAddReport(report).text)} {
+	for i, want := range []map[string]any{question, wantBody(buildAddedReport(report).text)} {
 		if sent[i].path != "/bot"+testToken+"/sendMessage" || !reflect.DeepEqual(sent[i].body, want) {
 			t.Errorf("request %d to %s:\n got  %v\n want %v", i+1, sent[i].path, sent[i].body, want)
 		}
@@ -188,7 +188,7 @@ func TestSendBoardMessages_Failures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			for _, err := range []error{
 				test.sender.SendQuestion(t.Context(), askedCandidate()),
-				test.sender.SendAddReport(t.Context(), discover.AddReport{Added: []store.Candidate{askedCandidate()}}),
+				test.sender.SendAddedReport(t.Context(), discover.AddedReport{Added: []store.Candidate{askedCandidate()}}),
 			} {
 				if err == nil || !strings.Contains(err.Error(), test.wantInError) || errors.Is(err, match.ErrNotifySystemic) != test.wantSystemic {
 					t.Errorf("err = %v, want %q in it and systemic = %v", err, test.wantInError, test.wantSystemic)

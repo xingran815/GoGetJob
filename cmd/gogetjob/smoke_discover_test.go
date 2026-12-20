@@ -140,7 +140,7 @@ func TestBinary_DiscoverSendsItsMessagesToTelegram(t *testing.T) {
 	}
 
 	output, err = withBoth.run(t, discoverArgs...)
-	if want := "the message about the 1 added boards was not sent: "; err != nil || !strings.Contains(string(output), want) {
+	if want := "the message about the added boards was not sent: added=1: "; err != nil || !strings.Contains(string(output), want) {
 		t.Errorf("with both: %v, want exit 0 and %q; output:\n%s", err, want, output)
 	}
 	if len(askedHosts) != 1 {

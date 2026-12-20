@@ -34,25 +34,28 @@ import (
 
 // fakeMessenger notes what it is told to send.
 type fakeMessenger struct {
-	reports   []AddReport
+	reports   []AddedReport
 	questions []string         // slugs, also of failed sends
-	errs      map[string]error // by slug; "report" = of SendAddReport
+	errs      map[string]error // by slug; "report" = of SendAddedReport
 	onSend    func()           // runs inside every send; nil = nothing
 }
 
-func (f *fakeMessenger) SendAddReport(_ context.Context, report AddReport) error {
+func (f *fakeMessenger) SendAddedReport(ctx context.Context, report AddedReport) error {
 	f.reports = append(f.reports, report)
-	return f.answer("report")
+	return f.answer(ctx, "report")
 }
 
-func (f *fakeMessenger) SendQuestion(_ context.Context, candidate store.Candidate) error {
+func (f *fakeMessenger) SendQuestion(ctx context.Context, candidate store.Candidate) error {
 	f.questions = append(f.questions, candidate.Slug)
-	return f.answer(candidate.Slug)
+	return f.answer(ctx, candidate.Slug)
 }
 
-func (f *fakeMessenger) answer(key string) error {
+func (f *fakeMessenger) answer(ctx context.Context, key string) error {
 	if f.onSend != nil {
 		f.onSend()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() // as an HTTP request
 	}
 	return f.errs[key]
 }
@@ -131,7 +134,7 @@ func TestMessages_EveryReasonToWaitIsInTheReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []WaitReason{{1, "ashby answered 429 in this run"}, {1, "1 added today"}, {1, "they cannot be added, see the log"}}
+	want := []WaitReason{{1, "ashby answered 429 in this run"}, {1, "1 added today"}, {1, "the slug or the ATS is refused"}}
 	if !reflect.DeepEqual(report.WaitReasons, want) || report.Waiting != 3 || len(report.Added) != 1 {
 		t.Errorf("report = %+v, want 1 board added, 3 waiting, and %+v", report, want)
 	}
@@ -252,7 +255,7 @@ func TestMessages_AFailedSendIsLoggedAndAskedAgain(t *testing.T) {
 				t.Errorf("asked %q, summary %v; want %q and added=1", messenger.questions, summary, test.wantQuestions)
 			}
 			wantAsked(t, db, test.wantAsked)
-			if !strings.Contains(logOutput.String(), "not sent: made-up") {
+			if !strings.Contains(logOutput.String(), "not sent: ") {
 				t.Errorf("the log does not say what was not sent:\n%s", logOutput)
 			}
 
@@ -277,7 +280,7 @@ func TestMessages_WithoutAMessengerOneLogLine(t *testing.T) {
 	wantAsked(t, db, "")
 }
 
-// The question is out when the stop comes: it must not come a second time.
+// The question is on its way when the stop comes: it must not come a second time.
 func TestMessages_AStopKeepsWhatWasAsked(t *testing.T) {
 	db := newTestDB(t)
 	addAsk(t, db, 2, "lever/first")

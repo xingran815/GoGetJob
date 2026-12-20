@@ -15,8 +15,8 @@ import (
 	"gogetjob/internal/store"
 )
 
-// AddReport is what addApprovedBoards did.
-type AddReport struct {
+// AddedReport is what addApprovedBoards did.
+type AddedReport struct {
 	Added       []store.Candidate // the boards that are companies now, in the order of the add
 	Waiting     int               // approved boards that are no companies yet; 0 when they could not be loaded
 	WaitReasons []WaitReason      // why they wait; not complete after an error
@@ -42,7 +42,7 @@ type WaitReason struct {
 // step, not of the start of the run: it decides which day a board counts for.
 // An error is always about the database; the boards added before it are in the
 // report. The log says why boards wait.
-func addApprovedBoards(ctx context.Context, db *sql.DB, cfg Config, rateLimitedATS map[string]bool, now time.Time) (report AddReport, err error) {
+func addApprovedBoards(ctx context.Context, db *sql.DB, cfg Config, rateLimitedATS map[string]bool, now time.Time) (report AddedReport, err error) {
 	if !cfg.NoAdd {
 		if err := linkApprovedCompanies(ctx, db, now); err != nil {
 			return report, err
@@ -93,7 +93,7 @@ func addApprovedBoards(ctx context.Context, db *sql.DB, cfg Config, rateLimitedA
 			return report, err
 		}
 	}
-	report.noteWaiting(refused, "they cannot be added, see the log")
+	report.noteWaiting(refused, "the slug or the ATS is refused")
 	return report, nil
 }
 
@@ -109,7 +109,7 @@ func linkApprovedCompanies(ctx context.Context, db *sql.DB, now time.Time) error
 
 // leaveOutRateLimited returns the boards of the other ATSs, in the same order,
 // and notes in report how many boards of rateLimitedATS wait.
-func leaveOutRateLimited(approved []store.Candidate, rateLimitedATS map[string]bool, report *AddReport) []store.Candidate {
+func leaveOutRateLimited(approved []store.Candidate, rateLimitedATS map[string]bool, report *AddedReport) []store.Candidate {
 	var mayBeAdded []store.Candidate
 	waitingByATS := map[string]int{}
 	for _, candidate := range approved {
@@ -137,7 +137,7 @@ func addBoard(ctx context.Context, db *sql.DB, cfg Config, candidate store.Candi
 }
 
 // noteWaiting notes and logs why boards wait; without boards it does nothing.
-func (report *AddReport) noteWaiting(boards int, reason string) {
+func (report *AddedReport) noteWaiting(boards int, reason string) {
 	if boards > 0 {
 		report.WaitReasons = append(report.WaitReasons, WaitReason{boards, reason})
 		log.Printf("discover: %d approved boards wait: %s", boards, reason)

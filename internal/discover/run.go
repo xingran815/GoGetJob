@@ -1,6 +1,6 @@
 // Package discover finds job boards for the company list. A run (issue #100)
-// vets the boards that wait as candidates, slowly and never during a poll, and
-// adds approved ones (#101), and tells the owner (#102):
+// vets the boards that wait as candidates, slowly and never during a poll, adds
+// approved ones (#101) and tells the owner (#102):
 //
 //	candidates that are due, oldest first
 //	        │
@@ -52,7 +52,7 @@ type Config struct {
 	MaxBoardsPerRun int           // 0 = none
 	PollLock        string        // the file that is locked while a poll runs; "" = do not look
 	PollWait        time.Duration // look at a held PollLock again after this time; must be > 0
-	NoAdd           bool          // vet only, add no board to the company list
+	NoAdd           bool          // add no board to the company list; questions are still sent
 	MaxAddsPerDay   int           // boards added per calendar day in UTC; 0 = none
 	MaxBacklog      int           // add no board while more jobs than this wait (match.CountBacklog)
 	Messenger       Messenger     // tells the owner about boards; nil = not set up: the run logs one line and sends nothing
