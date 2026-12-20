@@ -1,15 +1,8 @@
 package store
 
-// The candidates (issue #97): every job board the discovery has seen that
-// was not in the company list. The columns are explained in
-// migrations/015_candidates.sql; the rules and their tests are in
-// candidates_test.go.
-//
-//	new ─▶ vet ─▶ approved ─▶ added
-//	         ├──▶ ask ─▶ approved / skipped   the owner decides
-//	         ├──▶ no_match                    vetted again later
-//	         └──▶ incomplete                  vetted again soon
-//	unsupported                               no client for its ATS
+// The candidates (issue #97): every job board the discovery has seen. The
+// statuses and columns are explained in migrations/015_candidates.sql; the
+// rules and their tests are in candidates_test.go.
 
 import (
 	"context"
@@ -160,7 +153,7 @@ func LoadCandidate(ctx context.Context, db *sql.DB, candidateID int64) (Candidat
 		FROM candidates
 		WHERE id = ?`, candidateID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Candidate{}, fmt.Errorf("load candidate %d: %w", candidateID, ErrUnknownCandidate)
+		err = ErrUnknownCandidate
 	}
 	if err != nil {
 		return Candidate{}, fmt.Errorf("load candidate %d: %w", candidateID, err)
