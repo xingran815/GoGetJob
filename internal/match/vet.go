@@ -226,7 +226,11 @@ func readJDs(ctx context.Context, jdFetcher source.DetailFetcher, slug string, j
 	failedRequests, failedInARow := 0, 0
 	var lastFailure error
 	for sentRequests, job := range jobs {
-		if result.Passes >= cfg.Rules.StrongPasses || sentRequests >= cfg.MaxJDsPerBoard || ctx.Err() != nil {
+		if result.Passes >= cfg.Rules.StrongPasses || ctx.Err() != nil {
+			break
+		}
+		if sentRequests >= cfg.MaxJDsPerBoard {
+			result.IsStoppedAtJDLimit = true
 			break
 		}
 		source.PauseBeforeDeadline(ctx)

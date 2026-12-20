@@ -161,6 +161,7 @@ func defaultTestDiscoverConfig() discover.Config {
 		PollWait:        30 * time.Second,
 		MaxAddsPerDay:   15,
 		MaxBacklog:      500,
+		MaxAsksPerRun:   10,
 	}
 }
 
@@ -171,17 +172,17 @@ func TestLoadDiscoverConfig_Values(t *testing.T) {
 		change       func(cfg *discover.Config) // what differs from the defaults
 	}{
 		{"no key: the defaults", "", func(*discover.Config) {}},
-		{"every key set", "  request_delay: 9s\n  request_jitter: 4s\n  max_boards_per_run: 7\n  poll_lock: /tmp/my.lock\n  poll_wait: 1m\n  strong_passes: 2\n  max_adds_per_day: 3\n  max_backlog: 40\n",
+		{"every key set", "  request_delay: 9s\n  request_jitter: 4s\n  max_boards_per_run: 7\n  poll_lock: /tmp/my.lock\n  poll_wait: 1m\n  strong_passes: 2\n  max_adds_per_day: 3\n  max_backlog: 40\n  max_asks_per_run: 6\n",
 			func(cfg *discover.Config) {
 				cfg.RequestDelay, cfg.RequestJitter, cfg.PollWait = 9*time.Second, 4*time.Second, time.Minute
 				cfg.MaxBoardsPerRun, cfg.PollLock = 7, "/tmp/my.lock"
 				cfg.Vet.Rules.StrongPasses = 2
-				cfg.MaxAddsPerDay, cfg.MaxBacklog = 3, 40
+				cfg.MaxAddsPerDay, cfg.MaxBacklog, cfg.MaxAsksPerRun = 3, 40, 6
 			}},
-		{"0 means none, not the default", "  request_delay: 0s\n  request_jitter: 0s\n  max_boards_per_run: 0\n  max_adds_per_day: 0\n  max_backlog: 0\n",
+		{"0 means none, not the default", "  request_delay: 0s\n  request_jitter: 0s\n  max_boards_per_run: 0\n  max_adds_per_day: 0\n  max_backlog: 0\n  max_asks_per_run: 0\n",
 			func(cfg *discover.Config) {
 				cfg.RequestDelay, cfg.RequestJitter, cfg.MaxBoardsPerRun = 0, 0, 0
-				cfg.MaxAddsPerDay, cfg.MaxBacklog = 0, 0
+				cfg.MaxAddsPerDay, cfg.MaxBacklog, cfg.MaxAsksPerRun = 0, 0, 0
 			}},
 		{"an empty poll_lock switches the check off", "  poll_lock: \"\"\n",
 			func(cfg *discover.Config) { cfg.PollLock = "" }},
@@ -210,6 +211,7 @@ func TestLoadDiscoverConfig_Mistakes(t *testing.T) {
 		{"negative max_boards_per_run", "  max_boards_per_run: -1\n", "discover.max_boards_per_run: must not be negative"},
 		{"negative max_adds_per_day", "  max_adds_per_day: -1\n", "discover.max_adds_per_day: must not be negative"},
 		{"negative max_backlog", "  max_backlog: -1\n", "discover.max_backlog: must not be negative"},
+		{"negative max_asks_per_run", "  max_asks_per_run: -1\n", "discover.max_asks_per_run: must not be negative"},
 		// It would look at the lock without a pause.
 		{"poll_wait 0s", "  poll_wait: 0s\n", "discover.poll_wait: must be greater than 0"},
 		{"a mistake in a key of the vet", "  strong_passes: 0\n", "discover.strong_passes: must be greater than 0"},
@@ -245,8 +247,8 @@ func TestLoadDiscoverConfig_RepoFileShowsTheDefaults(t *testing.T) {
 		}
 		keys += "  " + shownKey[1] + "\n"
 	}
-	if len(shownKeys) != 14 || wordsKey != "words: "+defaultVetWordsPath {
-		t.Errorf("config.yaml shows %d keys of discover and %q, want 14 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
+	if len(shownKeys) != 15 || wordsKey != "words: "+defaultVetWordsPath {
+		t.Errorf("config.yaml shows %d keys of discover and %q, want 15 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
 	}
 	configPath, prefilterPath := writeVetFiles(t, keys)
 	cfg, err := loadDiscoverConfig(configPath, prefilterPath)

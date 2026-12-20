@@ -3,8 +3,9 @@ package main
 // `gogetjob discover ...` finds job boards for the company list: `import`
 // loads a list of them as candidates (issue #98; rules: discover_test.go), and
 // without a further word it vets the candidates that wait (#100; rules:
-// internal/discover/run_test.go) and adds approved ones to the company list
-// (#101; rules: internal/discover/add_test.go).
+// internal/discover/run_test.go), adds approved ones to the company list
+// (#101; rules: internal/discover/add_test.go) and tells the owner in Telegram
+// (#102; rules: internal/discover/messages_test.go).
 
 import (
 	"context"
@@ -28,6 +29,7 @@ import (
 	"gogetjob/internal/discover"
 	"gogetjob/internal/source"
 	"gogetjob/internal/store"
+	"gogetjob/internal/telegram"
 )
 
 // maxBoardFieldLength is the limit of a slug and of a name, in characters, as
@@ -36,8 +38,9 @@ const maxBoardFieldLength = 500
 
 const discoverUsage = `usage:
   gogetjob discover                 vet the candidates that wait: read each board once, slowly;
-                                    then add approved ones to the company list, a few per day
-  gogetjob discover -no-add         vet only, add nothing
+                                    then add approved ones to the company list, a few per day,
+                                    and ask in Telegram about boards with few passes
+  gogetjob discover -no-add         the same, but add nothing
   gogetjob discover import <file>   load a list of job boards as candidates; sends no request
                                     (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
 
@@ -45,7 +48,7 @@ const discoverUsage = `usage:
 // `discover`. Another word beside them is an error.
 func parseDiscoverFlags(args []string) (noAdd bool, err error) {
 	discoverFlags := flag.NewFlagSet("discover", flag.ContinueOnError)
-	discoverFlags.BoolVar(&noAdd, "no-add", false, "vet only: add no approved board to the company list")
+	discoverFlags.BoolVar(&noAdd, "no-add", false, "add no approved board to the company list")
 	if err := discoverFlags.Parse(args); err != nil {
 		return false, err
 	}
@@ -58,14 +61,22 @@ func parseDiscoverFlags(args []string) (noAdd bool, err error) {
 // runDiscoverVets handles `gogetjob discover`: one run over the candidates that
 // are due, which then adds approved boards, unless noAdd. It prints the summary
 // line to out, also when the run ends early.
-// Ctrl-C and SIGTERM end it at once and are no error; a second signal kills the
-// process.
+// Ctrl-C and SIGTERM end it at once, but for a message on its way, and are no
+// error; a second signal kills the process. Without the two Telegram variables it sends no message; with one of
+// them it does not start, as poll.
 func runDiscoverVets(db *sql.DB, configPath, prefilterPath string, noAdd bool, out io.Writer) error {
 	cfg, err := loadDiscoverConfig(configPath, prefilterPath)
 	if err != nil {
 		return err
 	}
 	cfg.NoAdd = noAdd
+	sender, err := telegram.NewSenderFromEnv(nil)
+	if err != nil && !errors.Is(err, telegram.ErrNotConfigured) {
+		return fmt.Errorf("discover: %w", err)
+	}
+	if sender != nil { // else Messenger stays a plain nil, which the run checks for
+		cfg.Messenger = sender
+	}
 	_, maxBodyBytes, err := loadPollConfig(configPath)
 	if err != nil {
 		return err

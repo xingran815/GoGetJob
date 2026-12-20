@@ -1,6 +1,6 @@
 // Package discover finds job boards for the company list. A run (issue #100)
-// vets the boards that wait as candidates, slowly and never during a poll, and
-// adds approved ones (#101):
+// vets the boards that wait as candidates, slowly and never during a poll, adds
+// approved ones (#101) and tells the owner (#102):
 //
 //	candidates that are due, oldest first
 //	        │
@@ -8,9 +8,12 @@
 //	        │
 //	approved boards, most passes first ──▶ a few per day become companies
 //	        │
+//	messages to the owner: the boards added, a question per board with few passes
+//	        │
 //	Summary
 //
-// The rules and their tests are in run_test.go and add_test.go.
+// The rules and their tests are in run_test.go, add_test.go and
+// messages_test.go.
 package discover
 
 import (
@@ -38,6 +41,7 @@ const (
 	DefaultPollWait        = 30 * time.Second
 	DefaultMaxAddsPerDay   = 15
 	DefaultMaxBacklog      = 500
+	DefaultMaxAsksPerRun   = 10
 )
 
 // Config is what a run needs.
@@ -48,9 +52,11 @@ type Config struct {
 	MaxBoardsPerRun int           // 0 = none
 	PollLock        string        // the file that is locked while a poll runs; "" = do not look
 	PollWait        time.Duration // look at a held PollLock again after this time; must be > 0
-	NoAdd           bool          // vet only, add no board to the company list
+	NoAdd           bool          // add no board to the company list; questions are still sent
 	MaxAddsPerDay   int           // boards added per calendar day in UTC; 0 = none
 	MaxBacklog      int           // add no board while more jobs than this wait (match.CountBacklog)
+	Messenger       Messenger     // tells the owner about boards; nil = not set up: the run logs one line and sends nothing
+	MaxAsksPerRun   int           // most questions in one run; 0 = none
 }
 
 // Summary counts what one run did.
@@ -97,10 +103,11 @@ func (s *Summary) add(worker Summary) {
 }
 
 // Run vets the candidates that are due at now, the time of the run, then adds
-// approved boards to the company list (addApprovedBoards). The Summary is right
-// also beside an error, which is always about the database or the poll lock,
-// never about a board. A cancelled ctx ends the run early and is no error: a
-// board whose vet was cut off keeps its old row, and no further board is added.
+// approved boards to the company list (addApprovedBoards) and tells the owner
+// (sendMessages). The Summary is right also beside an error, which is always
+// about the database or the poll lock, never about a board or a message. A
+// cancelled ctx ends the run early and is no error: a board whose vet was cut
+// off keeps its old row, no further board is added and no message is sent.
 //
 // It works in rounds. A board that is left out because its host answered 429
 // does not count for MaxBoardsPerRun: the next round takes another one instead.
@@ -168,10 +175,11 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 		rateLimitedATS[ats] = len(worker.stoppedHosts) > 0
 	}
 	if ctx.Err() == nil {
-		var err error
-		summary.Added, summary.Waiting, err = addApprovedBoards(ctx, db, cfg, rateLimitedATS, now.Add(time.Since(startedAt)))
+		report, addErr := addApprovedBoards(ctx, db, cfg, rateLimitedATS, now.Add(time.Since(startedAt)))
+		summary.Added, summary.Waiting = len(report.Added), report.Waiting
+		messagesErr := sendMessages(ctx, db, cfg, report, now.Add(time.Since(startedAt)))
 		if ctx.Err() == nil { // else it is the stop, no error
-			errs = append(errs, err)
+			errs = append(errs, addErr, messagesErr)
 		}
 	}
 	return summary, errors.Join(errs...) // nil when all are nil

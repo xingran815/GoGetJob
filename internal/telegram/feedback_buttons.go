@@ -39,24 +39,34 @@ var tapActions = []tapAction{likeAction, dislikeAction, wrongWorkAction, wrongLe
 // errBrokenTapData means the data of a tap is not one that tapData makes.
 var errBrokenTapData = errors.New("broken tap data")
 
-// tapData is what Telegram hands back when he taps the button of action
-// below the alert of job jobID: "like:4812". At most 64 bytes.
-func tapData(action tapAction, jobID int64) string {
-	return action.word + ":" + strconv.FormatInt(jobID, 10)
+// tapData is what Telegram hands back when he taps the button with this word
+// about the job or the candidate id: "like:4812". At most 64 bytes.
+func tapData(word string, id int64) string {
+	return word + ":" + strconv.FormatInt(id, 10)
 }
 
-// parseTapData is the way back: "wrong_level:4812" is a dislike of job
-// 4812 with the reason "wrong level". Anything tapData does not make is
+// splitTapData is the way back. Anything tapData does not make is
+// errBrokenTapData.
+func splitTapData(data string) (word string, id int64, err error) {
+	word, idText, _ := strings.Cut(data, ":")
+	id, err = strconv.ParseInt(idText, 10, 64)
+	// The last check refuses other ways to write the id: "+4812", "04812".
+	if err != nil || id <= 0 || data != tapData(word, id) {
+		return "", 0, errBrokenTapData
+	}
+	return word, id, nil
+}
+
+// parseTapData reads the tap on a button of an alert: "wrong_level:4812" is a
+// dislike of job 4812 with the reason "wrong level". Any other data is
 // errBrokenTapData.
 func parseTapData(data string) (store.Feedback, error) {
-	word, idText, _ := strings.Cut(data, ":")
-	jobID, err := strconv.ParseInt(idText, 10, 64)
-	if err != nil || jobID <= 0 {
-		return store.Feedback{}, errBrokenTapData
+	word, jobID, err := splitTapData(data)
+	if err != nil {
+		return store.Feedback{}, err
 	}
 	for _, action := range tapActions {
-		// The second check refuses other ways to write the id: "+4812", "04812".
-		if word == action.word && data == tapData(action, jobID) {
+		if word == action.word {
 			return store.Feedback{JobID: jobID, Verdict: action.verdict, Reason: action.reason}, nil
 		}
 	}
@@ -96,7 +106,7 @@ func feedbackRows(jobID int64, newest *store.Feedback) [][]messageButton {
 func tapButtons(jobID int64, actions ...tapAction) []messageButton {
 	row := make([]messageButton, len(actions))
 	for i, action := range actions {
-		row[i] = messageButton{Text: action.label, TapData: tapData(action, jobID)}
+		row[i] = messageButton{Text: action.label, TapData: tapData(action.word, jobID)}
 	}
 	return row
 }

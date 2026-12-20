@@ -1,8 +1,9 @@
 package store
 
 // The candidates (issue #97): every job board the discovery has seen. The
-// statuses and columns are explained in migrations/015_candidates.sql and
-// 016_candidate_added_at.sql; the rules and their tests are in candidates_test.go.
+// statuses and columns are explained in migrations/015_candidates.sql,
+// 016_candidate_added_at.sql and 017_stopped_at_jd_limit.sql; the rules and
+// their tests are in candidates_test.go.
 
 import (
 	"cmp"
@@ -52,6 +53,8 @@ type Candidate struct {
 	AskedAt   string       // when the owner was asked
 	CompanyID int64        // the companies row of an added board; 0 = none
 	AddedAt   string       // when AddApprovedCandidate added it; "" also for a board that was a company already
+
+	IsStoppedAtJDLimit bool // the last vet left jobs unread (see VetResult)
 }
 
 // VetExample is one passing job. The json names are stored in the database.
@@ -130,7 +133,8 @@ func AddCandidate(ctx context.Context, db *sql.DB, board NewCandidate, now time.
 const candidateColumns = `id, ats, slug, COALESCE(name, ''), COALESCE(website, ''), source, status,
 		       passes, jobs_seen, jds_read, examples, COALESCE(vet_error, ''),
 		       found_at, COALESCE(vetted_at, ''), COALESCE(next_vet_at, ''),
-		       COALESCE(decided_at, ''), COALESCE(asked_at, ''), COALESCE(company_id, 0), COALESCE(added_at, '')`
+		       COALESCE(decided_at, ''), COALESCE(asked_at, ''), COALESCE(company_id, 0), COALESCE(added_at, ''),
+		       stopped_at_jd_limit`
 
 // scanCandidate reads one row of candidateColumns with scan, the Scan of a
 // *sql.Row or a *sql.Rows.
@@ -140,7 +144,8 @@ func scanCandidate(scan func(targets ...any) error) (Candidate, error) {
 	if err := scan(&c.ID, &c.ATS, &c.Slug, &c.Name, &c.Website, &c.Source, &c.Status,
 		&c.Passes, &c.JobsSeen, &c.JDsRead, &examplesJSON, &c.VetError,
 		&c.FoundAt, &c.VettedAt, &c.NextVetAt,
-		&c.DecidedAt, &c.AskedAt, &c.CompanyID, &c.AddedAt); err != nil {
+		&c.DecidedAt, &c.AskedAt, &c.CompanyID, &c.AddedAt,
+		&c.IsStoppedAtJDLimit); err != nil {
 		return Candidate{}, err
 	}
 	if err := json.Unmarshal(examplesJSON, &c.Examples); err != nil {
@@ -194,6 +199,21 @@ func LoadApprovedCandidates(ctx context.Context, db *sql.DB) ([]Candidate, error
 	return approved, nil
 }
 
+// LoadCandidatesToAsk returns at most limit boards whose question the owner did
+// not get yet, most passes first, then oldest FoundAt. A board that got into
+// the company list in the meantime, e.g. by hand, needs no question.
+func LoadCandidatesToAsk(ctx context.Context, db *sql.DB, limit int) ([]Candidate, error) {
+	toAsk, err := loadCandidates(ctx, db, `
+		WHERE status = ? AND asked_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM companies WHERE ats = candidates.ats AND ats_slug = candidates.slug)
+		ORDER BY passes DESC, found_at, id
+		LIMIT ?`, CandidateAsk, limit)
+	if err != nil {
+		return nil, fmt.Errorf("load candidates to ask about: %w", err)
+	}
+	return toAsk, nil
+}
+
 // loadCandidates returns the candidates that whereAndOrder, the end of a
 // SELECT, names.
 func loadCandidates(ctx context.Context, db *sql.DB, whereAndOrder string, args ...any) ([]Candidate, error) {
@@ -222,6 +242,10 @@ type VetResult struct {
 	JDsRead    int          // job descriptions read
 	Examples   []VetExample // passing jobs; the first maxVetExamples are saved
 	Error      string       // what went wrong, also in a finished vet: "board not found"; "" = nothing
+
+	// IsStoppedAtJDLimit says that jobs were left unread because the vet had sent
+	// as many JD requests as it may.
+	IsStoppedAtJDLimit bool
 
 	// IsRateLimited says that a 429 ended the vet: the host wants no more
 	// requests for now. Not saved.
@@ -264,17 +288,30 @@ func SaveVetResult(ctx context.Context, db *sql.DB, candidateID int64, result Ve
 	err = changeCandidate(ctx, db, candidateID, `
 		UPDATE candidates
 		SET status = ?, passes = ?, jobs_seen = ?, jds_read = ?, examples = ?,
-		    vet_error = NULLIF(?, ''), vetted_at = ?, next_vet_at = NULLIF(?, '')
+		    vet_error = NULLIF(?, ''), vetted_at = ?, next_vet_at = NULLIF(?, ''),
+		    stopped_at_jd_limit = ?
 		WHERE id = ?
 		  AND (status IN (?, ?, ?, ?) OR (status = ? AND decided_at IS NULL))`,
 		status, result.Passes, result.JobsSeen, result.JDsRead, string(examplesJSON),
 		result.Error, utcText(now), nextVetAt,
+		result.IsStoppedAtJDLimit,
 		candidateID,
 		CandidateNew, CandidateAsk, CandidateNoMatch, CandidateIncomplete, CandidateApproved)
 	if err != nil {
 		return "", fmt.Errorf("save vet result of candidate %d: %w", candidateID, err)
 	}
 	return status, nil
+}
+
+// MarkCandidateAsked saves that the owner got the question about the board at
+// now. Every status allows it: he may have answered already. An unknown id is
+// ErrUnknownCandidate.
+func MarkCandidateAsked(ctx context.Context, db *sql.DB, candidateID int64, now time.Time) error {
+	err := changeCandidate(ctx, db, candidateID, `UPDATE candidates SET asked_at = ? WHERE id = ?`, utcText(now), candidateID)
+	if err != nil {
+		return fmt.Errorf("mark candidate %d as asked: %w", candidateID, err)
+	}
+	return nil
 }
 
 // ApproveCandidate saves that the owner wants the board, decided at now. He

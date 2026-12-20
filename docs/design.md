@@ -11,7 +11,7 @@ that run on their own:
 | Command | How it runs | What it does |
 |---|---|---|
 | `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert |
-| `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll; adds approved ones, a few per day |
+| `gogetjob discover` | cron, every few hours; exits when done | vets the job boards that wait as candidates for the company list, slowly, never during a poll; adds approved ones, a few per day; tells the owner in Telegram and asks about boards with few passes |
 | `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback, progress; receives the taps on the Telegram buttons |
 
 - All three share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
@@ -77,7 +77,8 @@ edit ─▶ Preview: which jobs, how many alerts, what cost ─▶ Save ─▶ t
 - **candidates** — every board the discovery has seen, unique (ats, slug):
   name, website, source, status, passes, jobs_seen, jds_read, examples,
   vet_error, found_at, vetted_at, next_vet_at, decided_at, asked_at,
-  company_id, added_at; see "Candidates" below. Rows are never deleted
+  company_id, added_at, stopped_at_jd_limit; see "Candidates" below. Rows are
+  never deleted
 
 Delisting: a job missing from a *successful* fetch gets `delisted_at` set.
 A failed fetch never delists anything (failure isolation). Switching a company
@@ -182,6 +183,7 @@ unsupported                              no client for its ATS; never vetted
 | `AddCandidate` | – | `new` or `unsupported`; nothing when the board is a company or a candidate already |
 | `SaveVetResult` | `new`, `ask`, `no_match`, `incomplete`, `approved` by a vet | the four results above |
 | `ApproveCandidate`, `SkipCandidate` | `ask`, `approved`, `skipped` | `approved`, `skipped` |
+| `MarkCandidateAsked` | any | the same status, with `asked_at` |
 | `AddApprovedCandidate` | `approved` | `added`, with `company_id` and `added_at`; writes the `companies` row too |
 | `LinkApprovedCompanies` | `approved`, and the board is a company already | `added`, with `company_id` |
 
@@ -224,7 +226,7 @@ request. The vet asks for as few as it can:
 
 | What happened | Saved as |
 |---|---|
-| read to the end, or stopped in step 1 or 2 | finished: `passes`, `jobs_seen`, `jds_read`, up to 3 `examples`; `vet_error` says how many JDs could not be read |
+| read to the end, or stopped in step 1 or 2 | finished: `passes`, `jobs_seen`, `jds_read`, up to 3 `examples`; `vet_error` says how many JDs could not be read; `stopped_at_jd_limit` = 1 when `max_jds_per_board` left jobs unread |
 | the board does not exist | finished, 0 passes, `vet_error` = `board not found` |
 | a 429 | not finished |
 | `max_failed_in_a_row` JD requests failed in a row, or every JD request failed | not finished |
@@ -238,7 +240,7 @@ request. The vet asks for as few as it can:
 - `jobs_seen` counts the jobs in the list. Of a Workday board that is only the
   wanted countries and remote (`location.keep` in `profile/prefilter.yaml`).
 
-### A discovery run: vet all that wait, then add a few (#100, #101)
+### A discovery run: vet all that wait, add a few, tell the owner (#100, #101, #102)
 
 `gogetjob discover` is one run (`internal/discover`). It is slow on purpose and
 never in the way of a poll.
@@ -251,6 +253,8 @@ one worker per ATS ──▶ before each request: pause, then wait while a poll 
         │
 add approved boards to the company list (next section)
         │
+Telegram: which boards were added, a question per board at `ask`
+        │
 discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 added=1 waiting=0
 ```
 
@@ -260,7 +264,7 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 adde
 | pause | `request_delay` plus a random part up to `request_jitter`, before every request of a worker but its first |
 | a 429 | the board is `incomplete`; its host gets no more requests in this run: the whole ATS, one Workday tenant, or one JSON-LD site. The boards not asked stay due |
 | a poll runs | no request starts; the worker looks at `poll_lock` again every `poll_wait` |
-| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was; no further board is added |
+| Ctrl-C, SIGTERM | no new board; a vet in progress is thrown away and its row stays as it was; no further board is added, no message is sent |
 | a database error | stops that worker; the exit code is 1 |
 
 - The pauses and the wait for a poll do not count for the deadline of a list
@@ -278,7 +282,7 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1 adde
 
 ### Adding approved boards (#101)
 
-The last step of a run. It sends no request. It is slow because every new board
+The step after the vets. It sends no request. It is slow because every new board
 costs requests at each poll, and its jobs need detail requests and scoring.
 
 ```
@@ -303,6 +307,44 @@ approved boards, most passes first, then oldest found_at
   with that company's id. It has no `added_at` and does not count for the day.
 - `discover -no-add` does nothing of this.
 
+### Messages about boards (#102)
+
+The last step of a run, all silent. Without the two Telegram variables the run
+logs one line instead.
+
+```
+Discovery: 3 boards added                        one message, only when boards were added
+ExampleChips · workday · 12 of 640 jobs pass
+ExampleCloud · greenhouse · 7 of 120
+ExampleLabs · ashby · 5 of 31
+4 more wait: 15 added today                      one line per reason
+
+New board? ExampleSoft · lever · 2 of 85 jobs pass      one per board at `ask` without
+· Platform Engineer, Zorb Cluster — Oslo                `asked_at`, most passes first,
+· Site Reliability Engineer — Remote                    at most max_asks_per_run
+[ Add ] [ Skip ]
+```
+
+```
+[ Add ]  ─ getUpdates ─▶ serve ─▶ approved ─▶ "Added to the queue" [ Skip instead ] ─▶ a later run adds it
+[ Skip ] ─ getUpdates ─▶ serve ─▶ skipped  ─▶ "Skipped" [ Add instead ]
+once the board is in the company list, also by hand: "Already added", nothing changes
+```
+
+- When the vet stopped at `max_jds_per_board`, the first line of a question ends
+  with `2 pass, 200 of 640 JDs read`.
+- A question about a `jsonld` board has a second line, `Site: jobs.example.com`: it
+  can be any website, and its name is only what the imported list claims.
+- `asked_at` is set after the send that worked. A failed question is asked again
+  in the next run; the message about added boards is not repeated. After a
+  failure that the next message would hit too (Telegram is down, a 429), the run
+  sends none. No failed send changes the exit code.
+- The data of the buttons is `add_board:<candidate id>` and
+  `skip_board:<candidate id>`. As with the words of #73, they never change their
+  meaning. A tap that comes twice is harmless: it names the choice.
+- After a tap `serve` writes the whole message again from the `candidates` row.
+- `discover -no-add` still asks; only the adding waits.
+
 Config, block `discover` of `config.yaml`:
 
 | Key | Default | Meaning |
@@ -321,6 +363,7 @@ Config, block `discover` of `config.yaml`:
 | `poll_wait` | 30s | look at a held lock again after this time |
 | `max_adds_per_day` | 15 | most boards added per calendar day in UTC; 0 = none |
 | `max_backlog` | 500 | no board is added while more jobs than this wait |
+| `max_asks_per_run` | 10 | most questions in one run; 0 = none |
 
 ## Core interface
 

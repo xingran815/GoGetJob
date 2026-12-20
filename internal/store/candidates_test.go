@@ -219,6 +219,7 @@ func TestSaveVetResult_StatusAndNextDate(t *testing.T) {
 		{"as many passes as strong_passes", VetResult{IsFinished: true, Passes: 4, JobsSeen: 640, JDsRead: 12, Examples: examples}, CandidateApproved, noNextVet},
 		{"one pass less than strong_passes", VetResult{IsFinished: true, Passes: 3, JobsSeen: 85, Examples: examples}, CandidateAsk, noNextVet},
 		{"one pass", VetResult{IsFinished: true, Passes: 1, JobsSeen: 85, Examples: examples[:1]}, CandidateAsk, noNextVet},
+		{"stopped at the JD limit", VetResult{IsFinished: true, Passes: 2, JobsSeen: 640, JDsRead: 200, IsStoppedAtJDLimit: true}, CandidateAsk, noNextVet},
 		{"no pass", VetResult{IsFinished: true, JobsSeen: 85, JDsRead: 80}, CandidateNoMatch, in10Days},
 		{"no board is a finished vet with an error text", VetResult{IsFinished: true, Error: "board not found"}, CandidateNoMatch, in10Days},
 		// --- not finished ---
@@ -231,7 +232,7 @@ func TestSaveVetResult_StatusAndNextDate(t *testing.T) {
 			mustAddCandidate(t, db, acmeBoard)
 			// What an earlier vet left must be gone; asked_at is not from a vet.
 			mustExec(t, db, `UPDATE candidates SET status = 'incomplete', passes = 77, jobs_seen = 77, jds_read = 77,
-				examples = '[{"title":"old","location":"old"}]', vet_error = 'old', vetted_at = '2026-12-18T00:00:00Z', next_vet_at = '2026-12-19T00:00:00Z', asked_at = ?`, askedAt)
+				examples = '[{"title":"old","location":"old"}]', vet_error = 'old', vetted_at = '2026-12-18T00:00:00Z', next_vet_at = '2026-12-19T00:00:00Z', stopped_at_jd_limit = 1, asked_at = ?`, askedAt)
 
 			status, err := SaveVetResult(t.Context(), db, 1, tt.result, testVetRules, vettedAt)
 			if err != nil || status != tt.wantStatus {
@@ -241,7 +242,8 @@ func TestSaveVetResult_StatusAndNextDate(t *testing.T) {
 			want := Candidate{ID: 1, ATS: "lever", Slug: "acme", Name: "Acme", Website: "https://acme.example.com", Source: "file:boards.txt",
 				Status: tt.wantStatus, Passes: tt.result.Passes, JobsSeen: tt.result.JobsSeen, JDsRead: tt.result.JDsRead,
 				Examples: append([]VetExample{}, tt.result.Examples...), VetError: tt.result.Error,
-				FoundAt: foundAtSaved, VettedAt: vettedAtSaved, NextVetAt: tt.wantNextVetAt, AskedAt: askedAt}
+				FoundAt: foundAtSaved, VettedAt: vettedAtSaved, NextVetAt: tt.wantNextVetAt, AskedAt: askedAt,
+				IsStoppedAtJDLimit: tt.result.IsStoppedAtJDLimit}
 			if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
 				t.Errorf("candidate = %+v\n want      %+v", got, want)
 			}
@@ -405,6 +407,7 @@ func TestCandidate_AChangeTouchesOnlyItsOwnRow(t *testing.T) {
 			_, err := SaveVetResult(t.Context(), db, candidateID, VetResult{IsFinished: true, Passes: 4}, testVetRules, vettedAt)
 			return err
 		}},
+		{"MarkCandidateAsked", func(candidateID int64) error { return MarkCandidateAsked(t.Context(), db, candidateID, vettedAt) }},
 		{"SkipCandidate", func(candidateID int64) error { return SkipCandidate(t.Context(), db, candidateID, vettedAt) }},
 		{"ApproveCandidate", func(candidateID int64) error { return ApproveCandidate(t.Context(), db, candidateID, vettedAt) }},
 		{"MarkCandidateAdded", func(candidateID int64) error {
@@ -450,6 +453,7 @@ func TestCandidate_UnknownIDIsAnError(t *testing.T) {
 	_, vetErr := SaveVetResult(t.Context(), db, 99, VetResult{IsFinished: true}, testVetRules, vettedAt)
 	for name, err := range map[string]error{
 		"SaveVetResult":      vetErr,
+		"MarkCandidateAsked": MarkCandidateAsked(t.Context(), db, 99, vettedAt),
 		"ApproveCandidate":   ApproveCandidate(t.Context(), db, 99, vettedAt),
 		"SkipCandidate":      SkipCandidate(t.Context(), db, 99, vettedAt),
 		"MarkCandidateAdded": MarkCandidateAdded(t.Context(), db, 99, 1, vettedAt),
@@ -511,5 +515,27 @@ func TestMigrate016_KeepsEveryCandidate(t *testing.T) {
 	}
 	if added, err := CountAddedOnDay(t.Context(), db, vettedAt); err != nil || added != 0 {
 		t.Errorf("CountAddedOnDay = %d, %v; want 0", added, err)
+	}
+}
+
+// 017 on a database with candidates: every row stays as it is, and none says
+// that its vet stopped at the limit.
+func TestMigrate017_KeepsEveryCandidate(t *testing.T) {
+	db := openDBBefore(t, "migrations/017")
+	mustExec(t, db, `INSERT INTO candidates (id, ats, slug, source, status, passes, jds_read, found_at, asked_at) VALUES
+		(1, 'workday', 'acme/wd1/jobs', 'manual', 'ask', 2, 200, '2026-12-01T08:00:00Z', ?),
+		(2, 'lever', 'beta', 'manual', 'new', 0, 0, '2026-12-01T08:00:00Z', NULL)`, vettedAtSaved)
+	const oldColumns = `SELECT id, ats, slug, source, status, passes, jds_read, found_at, asked_at FROM candidates ORDER BY id`
+	before := dump(t, db, oldColumns)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate (017): %v", err)
+	}
+
+	if after := dump(t, db, oldColumns); after != before {
+		t.Errorf("candidates = %s want %s", after, before)
+	}
+	if candidate := mustLoadCandidate(t, db, 1); candidate.IsStoppedAtJDLimit {
+		t.Error("the old row says that its vet stopped at the JD limit, want no")
 	}
 }

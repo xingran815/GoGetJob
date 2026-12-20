@@ -260,6 +260,7 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 		maxJDsPerBoard int
 		wantAsked      []string
 		wantPasses     int
+		wantAtLimit    bool // IsStoppedAtJDLimit, also saved in the row
 	}{
 		{name: "the titles already give StrongPasses: no JD is read",
 			titles: []string{"Engineer", "Zorb Engineer", "Zorb Platform Lead"}, passingIDs: []string{"1"}, maxJDsPerBoard: 50,
@@ -269,7 +270,13 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 			wantAsked: []string{"1", "3"}, wantPasses: 2},
 		{name: "reading stops at MaxJDsPerBoard, with the passes so far",
 			titles: []string{"Engineer", "Analyst", "Writer", "Driver"}, passingIDs: []string{"1", "4"}, maxJDsPerBoard: 3,
-			wantAsked: []string{"1", "2", "3"}, wantPasses: 1},
+			wantAsked: []string{"1", "2", "3"}, wantPasses: 1, wantAtLimit: true},
+		{name: "as many as MaxJDsPerBoard: nothing is left unread",
+			titles: []string{"Engineer", "Analyst", "Zorb Recruiter"}, passingIDs: []string{"1"}, maxJDsPerBoard: 2,
+			wantAsked: []string{"1", "2"}, wantPasses: 1},
+		{name: "StrongPasses at the last allowed JD: the limit is not the reason",
+			titles: []string{"Engineer", "Analyst", "Writer"}, passingIDs: []string{"1", "2"}, maxJDsPerBoard: 2,
+			wantAsked: []string{"1", "2"}, wantPasses: 2},
 		{name: "all are read",
 			titles: []string{"Engineer", "Analyst"}, passingIDs: []string{"2"}, maxJDsPerBoard: 50,
 			wantAsked: []string{"1", "2"}, wantPasses: 1},
@@ -281,7 +288,7 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 			wantAsked: []string{"3"}, wantPasses: 0},
 		{name: "0 = titles only",
 			titles: []string{"Engineer", "Zorb Engineer"}, passingIDs: []string{"1"}, maxJDsPerBoard: 0,
-			wantAsked: nil, wantPasses: 1},
+			wantAsked: nil, wantPasses: 1, wantAtLimit: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -289,14 +296,18 @@ func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
 			cfg.MaxJDsPerBoard = test.maxJDsPerBoard
 			board := newBoardWithoutJDs(test.titles, test.passingIDs...)
 
-			result, _ := vetNewCandidate(t, board, cfg)
+			result, saved := vetNewCandidate(t, board, cfg)
 			if !slices.Equal(board.asked, test.wantAsked) {
 				t.Errorf("JDs asked for = %q, want %q", board.asked, test.wantAsked)
 			}
-			want := store.VetResult{IsFinished: true, Passes: test.wantPasses, JobsSeen: len(test.titles), JDsRead: len(test.wantAsked)}
+			want := store.VetResult{IsFinished: true, Passes: test.wantPasses, JobsSeen: len(test.titles), JDsRead: len(test.wantAsked),
+				IsStoppedAtJDLimit: test.wantAtLimit}
 			result.Examples = nil
 			if !reflect.DeepEqual(result, want) {
 				t.Errorf("result = %+v, want %+v", result, want)
+			}
+			if saved.IsStoppedAtJDLimit != test.wantAtLimit {
+				t.Errorf("saved: stopped at the JD limit = %v, want %v", saved.IsStoppedAtJDLimit, test.wantAtLimit)
 			}
 		})
 	}

@@ -54,6 +54,7 @@ type fakeTapServer struct {
 	arrived      chan struct{}    // closed when an update arrives, then replaced
 	polls        []map[string]any // the bodies of the getUpdates calls
 	edits        []map[string]any // ... of the editMessageReplyMarkup calls
+	textEdits    []map[string]any // ... of the editMessageText calls
 	answers      []map[string]any // ... of the answerCallbackQuery calls
 	refusal      string           // not "" = every edit and answer gets a 400 with this description
 }
@@ -97,6 +98,11 @@ func (f *fakeTapServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.edits = append(f.edits, body)
+		f.acceptOrRefuse(w, r)
+	case "/bot" + testToken + "/editMessageText":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.textEdits = append(f.textEdits, body)
 		f.acceptOrRefuse(w, r)
 	case "/bot" + testToken + "/answerCallbackQuery":
 		f.mu.Lock()
