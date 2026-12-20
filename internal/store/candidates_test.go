@@ -5,7 +5,7 @@ package store
 //   - A board is added once: not when it is a company or a candidate already.
 //   - Only an unsupported candidate may name an ATS the tool has no client for.
 //   - Due for a vet, oldest found first: new; or no_match and incomplete once
-//     next_vet_at has come.
+//     next_vet_at has come. Never a board that is a company by now.
 //   - The result of a vet decides the status and the date of the next vet. It
 //     never changes a skipped, an added or an unsupported row, nor one the
 //     owner approved.
@@ -41,8 +41,8 @@ var acmeBoard = NewCandidate{ATS: "lever", Slug: "acme", Name: "Acme", Website: 
 func mustAddCandidate(t *testing.T, db *sql.DB, board NewCandidate) {
 	t.Helper()
 	answer, err := AddCandidate(t.Context(), db, board, foundAt)
-	if err != nil || answer != CandidateInserted {
-		t.Fatalf("AddCandidate(%+v) = %q, %v; want %q", board, answer, err, CandidateInserted)
+	if err != nil || answer != NewlyInserted {
+		t.Fatalf("AddCandidate(%+v) = %q, %v; want %q", board, answer, err, NewlyInserted)
 	}
 }
 
@@ -138,6 +138,16 @@ func TestAddCandidate_OnlyAnUnsupportedOneNamesAnyATS(t *testing.T) {
 	}
 }
 
+// SQL queries find what is missing with IS NULL; the Go side reads "".
+func TestCandidate_EmptyIsStoredAsNULL(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, NewCandidate{ATS: "lever", Slug: "acme", Source: "manual"})
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 1})
+	if saved := dump(t, db, `SELECT name, website, vet_error, next_vet_at FROM candidates`); saved != "<nil> <nil> <nil> <nil>\n" {
+		t.Errorf("name, website, vet_error, next_vet_at = %s want all NULL", saved)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 2. Due for a vet
 // ---------------------------------------------------------------------------
@@ -161,8 +171,11 @@ func TestLoadDueCandidates(t *testing.T) {
 		(9, 'lever', 'never: approved',             'manual', 'approved',    '2026-11-01T00:00:00Z', ?1),
 		(10, 'lever', 'never: skipped',             'manual', 'skipped',     '2026-11-01T00:00:00Z', ?1),
 		(11, 'lever', 'never: added',               'manual', 'added',       '2026-11-01T00:00:00Z', ?1),
-		(12, 'x.test', 'never: unsupported',        'manual', 'unsupported', '2026-11-01T00:00:00Z', ?1)`,
+		(12, 'x.test', 'never: unsupported',        'manual', 'unsupported', '2026-11-01T00:00:00Z', ?1),
+		(13, 'lever', 'never: a company by now',    'manual', 'new',         '2026-11-01T00:00:00Z', NULL)`,
 		past, vettedAtSaved, future)
+	mustExec(t, db, `INSERT INTO companies (name, ats, ats_slug) VALUES ('Acme', 'lever', 'never: a company by now'),
+		('Beta', 'ashby', 'first: found first')`) // the same slug on another ats is another board
 
 	due, err := LoadDueCandidates(t.Context(), db, vettedAt)
 	if err != nil {

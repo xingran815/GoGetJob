@@ -168,8 +168,8 @@ A candidate is a job board that is not in the company list yet. A vet reads
 the board once and counts its passes, the jobs that fit.
 
 ```
-new ─▶ vet ─▶ approved ─▶ added          5 or more passes, or the owner said Add
-         ├──▶ ask ─▶ approved / skipped  1 to 4 passes: the owner decides
+new ─▶ vet ─▶ approved ─▶ added          strong_passes or more, or the owner said Add
+         ├──▶ ask ─▶ approved / skipped  fewer passes: the owner decides
          ├──▶ no_match                   0 passes; vetted again after revet_after
          └──▶ incomplete                 the vet did not finish; again after retry_after
 unsupported                              no client for its ATS; never vetted
@@ -186,7 +186,8 @@ unsupported                              no client for its ATS; never vetted
 - `approved` with `decided_at` = the owner said so: no vet changes it. Without
   `decided_at` only a vet said so.
 - `LoadDueCandidates` returns the boards to vet, oldest `found_at` first:
-  `new`, and `no_match` and `incomplete` once `next_vet_at` has come.
+  `new`, and `no_match` and `incomplete` once `next_vet_at` has come. Not a
+  board that is in the company list by now, e.g. added by hand.
 - `examples` is JSON: `[{"title":"Platform Engineer","location":"Oslo"}]`, at
   most 3.
 

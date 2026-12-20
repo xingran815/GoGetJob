@@ -3,8 +3,8 @@
 -- A candidate is a job board that is not in the company list yet. Rows are
 -- never deleted, so no board is vetted or suggested twice.
 --
---   new ─▶ vet ─▶ approved ─▶ added          5 or more passes, or the owner said Add
---            ├──▶ ask ─▶ approved / skipped  1 to 4 passes: the owner decides
+--   new ─▶ vet ─▶ approved ─▶ added          strong_passes or more, or the owner said Add
+--            ├──▶ ask ─▶ approved / skipped  fewer passes: the owner decides
 --            ├──▶ no_match                   0 passes; vetted again at next_vet_at
 --            └──▶ incomplete                 the vet did not finish; again at next_vet_at
 --   unsupported                              no client for its ATS
@@ -18,11 +18,14 @@
 --   name            company name; NULL = not known
 --   website         the address the board was found through; NULL = none
 --   source          where it was found, e.g. 'file:boards.txt', 'manual'
---   status          one of the words above
+--   status          one of the words above. The CHECK stops a misspelt one,
+--                   which no query would find. A new word needs a rebuild of
+--                   this table; that is simple while no table points at it
 --   passes, jobs_seen, jds_read   numbers of the last vet (JD = job description)
 --   examples        up to 3 passing jobs of the last vet, as JSON:
 --                   [{"title":"Platform Engineer","location":"Oslo"}]
---   vet_error       why the last vet did not finish; NULL = nothing to say
+--   vet_error       what went wrong in the last vet: why it did not finish, or
+--                   e.g. 'board not found' of a finished one; NULL = nothing
 --   found_at        when the board was first saved here
 --   vetted_at       when the last vet was saved; NULL = never
 --   next_vet_at     no vet before this time; NULL = no date
