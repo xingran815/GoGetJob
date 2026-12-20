@@ -1,0 +1,189 @@
+package main
+
+// Tests for issue #99: the block `discover` of the config file and the words
+// file of a vet. All words are made up.
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"gogetjob/internal/match"
+	"gogetjob/internal/store"
+)
+
+// writeVetFiles writes a words file, a pre-filter file and a config file that
+// names the words file, and returns the paths of the last two. discoverKeys
+// are more lines of the block `discover`.
+func writeVetFiles(t *testing.T, discoverKeys string) (configPath, prefilterPath string) {
+	t.Helper()
+	folder := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(folder, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	wordsPath := write("discover.yaml", "title: [zorb engineer]\nstrong: [zorbnet]\nweak: [infrastructure, cluster]\n")
+	configPath = write("config.yaml", "poll:\n  fetch_timeout: 3s\ndetail:\n  request_timeout: 4s\ndiscover:\n  words: "+wordsPath+"\n"+discoverKeys)
+	return configPath, write("prefilter.yaml", "title_drop: [recruiter]\n")
+}
+
+// defaultTestVetConfig is what the files of writeVetFiles mean without more keys.
+func defaultTestVetConfig() match.VetConfig {
+	return match.VetConfig{
+		Prefilter:       match.PrefilterConfig{TitleDrop: []string{"recruiter"}},
+		Words:           match.VetWords{Title: []string{"zorb engineer"}, Strong: []string{"zorbnet"}, Weak: []string{"infrastructure", "cluster"}},
+		WeakNeeded:      3,
+		MaxJDsPerBoard:  200,
+		MaxFailedInARow: 5,
+		Rules:           store.VetRules{StrongPasses: 5, RevetAfter: 2160 * time.Hour, RetryAfter: 24 * time.Hour},
+		FetchTimeout:    3 * time.Second,
+		RequestTimeout:  4 * time.Second,
+	}
+}
+
+func TestLoadVetConfig_Values(t *testing.T) {
+	tests := []struct {
+		name         string
+		discoverKeys string
+		change       func(cfg *match.VetConfig) // what differs from the defaults
+	}{
+		{"no key: the defaults", "", func(*match.VetConfig) {}},
+		{"every key set", "  strong_passes: 2\n  weak_needed: 1\n  max_jds_per_board: 7\n  max_failed_in_a_row: 3\n  revet_after: 48h\n  retry_after: 30m\n",
+			func(cfg *match.VetConfig) {
+				cfg.WeakNeeded, cfg.MaxJDsPerBoard, cfg.MaxFailedInARow = 1, 7, 3
+				cfg.Rules = store.VetRules{StrongPasses: 2, RevetAfter: 48 * time.Hour, RetryAfter: 30 * time.Minute}
+			}},
+		{"max_jds_per_board 0 means titles only, not the default", "  max_jds_per_board: 0\n",
+			func(cfg *match.VetConfig) { cfg.MaxJDsPerBoard = 0 }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			configPath, prefilterPath := writeVetFiles(t, test.discoverKeys)
+			want := defaultTestVetConfig()
+			test.change(&want)
+
+			cfg, err := loadVetConfig(configPath, prefilterPath)
+			if err != nil {
+				t.Fatalf("loadVetConfig: %v", err)
+			}
+			if !reflect.DeepEqual(cfg, want) {
+				t.Errorf("cfg = %+v\nwant  %+v", cfg, want)
+			}
+		})
+	}
+}
+
+func TestLoadVetConfig_Mistakes(t *testing.T) {
+	for _, test := range []struct{ name, discoverKeys, wantErr string }{
+		// 0 passes would approve nothing or everything, 0 weak words would
+		// make every job a pass.
+		{"strong_passes 0", "  strong_passes: 0\n", "discover.strong_passes: must be greater than 0"},
+		{"weak_needed 0", "  weak_needed: 0\n", "discover.weak_needed: must be greater than 0"},
+		{"max_failed_in_a_row 0", "  max_failed_in_a_row: 0\n", "discover.max_failed_in_a_row: must be greater than 0"},
+		{"negative max_jds_per_board", "  max_jds_per_board: -1\n", "discover.max_jds_per_board: must not be negative"},
+		{"revet_after 0s", "  revet_after: 0s\n", "discover.revet_after: must be greater than 0"},
+		{"negative retry_after", "  retry_after: -1h\n", "discover.retry_after: must be greater than 0"},
+		{"days are no Go duration", "  revet_after: 90d\n", "discover.revet_after: "},
+		{"unknown key (typo)", "  strong_pass: 5\n", "field strong_pass not found"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configPath, prefilterPath := writeVetFiles(t, test.discoverKeys)
+			_, err := loadVetConfig(configPath, prefilterPath)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) || !strings.Contains(err.Error(), configPath) {
+				t.Errorf("err = %v, want %q and the file name in it", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// The poll skips the pre-filter without its file. A vet cannot: every job of
+// every place would count.
+func TestLoadVetConfig_NeedsThePrefilterFile(t *testing.T) {
+	configPath, _ := writeVetFiles(t, "")
+	missingPath := filepath.Join(t.TempDir(), "prefilter.yaml")
+	if _, err := loadVetConfig(configPath, missingPath); err == nil || !strings.Contains(err.Error(), missingPath) {
+		t.Errorf("err = %v, want an error that names %s", err, missingPath)
+	}
+}
+
+// config.yaml shows each key of `discover` commented out, with its default.
+func TestLoadVetConfig_RepoFileShowsTheDefaults(t *testing.T) {
+	repoConfig, err := os.ReadFile("../../config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, discoverBlock, found := strings.Cut(string(repoConfig), "\ndiscover:\n")
+	if !found {
+		t.Fatal("config.yaml has no block discover")
+	}
+	discoverBlock, _, _ = strings.Cut(discoverBlock, "\njsonld:\n")
+	shownKeys := regexp.MustCompile(`(?m)^  # ([a-z_]+: \S+)$`).FindAllStringSubmatch(discoverBlock, -1)
+
+	var keys, wordsKey string
+	for _, shownKey := range shownKeys {
+		if strings.HasPrefix(shownKey[1], "words: ") {
+			wordsKey = shownKey[1]
+			continue
+		}
+		keys += "  " + shownKey[1] + "\n"
+	}
+	if len(shownKeys) != 7 || wordsKey != "words: "+defaultVetWordsPath {
+		t.Errorf("config.yaml shows %d keys of discover and %q, want 7 and the path %s", len(shownKeys), wordsKey, defaultVetWordsPath)
+	}
+	configPath, prefilterPath := writeVetFiles(t, keys)
+	cfg, err := loadVetConfig(configPath, prefilterPath)
+	if err != nil {
+		t.Fatalf("loadVetConfig with the keys of config.yaml: %v", err)
+	}
+	if want := defaultTestVetConfig(); !reflect.DeepEqual(cfg, want) {
+		t.Errorf("the keys config.yaml shows give %+v\nthe defaults are %+v", cfg, want)
+	}
+}
+
+func TestLoadVetWords_Mistakes(t *testing.T) {
+	for _, test := range []struct{ name, content, wantErr string }{
+		{"broken YAML", "title: [zorb]\nstrong: [zorbnet\n", "line 2: "},
+		{"unknown key", "title: [zorb]\n\nstrongs: [zorbnet]\n", "line 3: field strongs not found"},
+		{"a word instead of a list", "title: [zorb]\nweak: cluster\n", "line 2: cannot unmarshal"},
+		{"empty file", "", "title, strong and weak are all empty"},
+		{"three empty lists", "title: []\nstrong: []\nweak: []\n", "title, strong and weak are all empty"},
+		{"only entries without a letter", "strong: [\"100\"]\n", "title, strong and weak are all empty"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "discover.yaml")
+			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadVetWords(path)
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) || !strings.Contains(err.Error(), path) {
+				t.Errorf("err = %v, want %q and the file name in it", err, test.wantErr)
+			}
+		})
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "discover.yaml")
+		_, err := loadVetWords(path)
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "docs/discover.example.yaml") {
+			t.Errorf("err = %v, want it to name the file and the example", err)
+		}
+	})
+}
+
+// The example must load and have enough weak words for the default.
+func TestLoadVetWords_TheExampleFileIsValid(t *testing.T) {
+	words, err := loadVetWords("../../docs/discover.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(words.Title) == 0 || len(words.Strong) == 0 || len(words.Weak) < match.DefaultVetWeakNeeded {
+		t.Errorf("words = %+v, want words in every list, at least %d weak ones", words, match.DefaultVetWeakNeeded)
+	}
+}

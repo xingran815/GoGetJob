@@ -146,6 +146,43 @@ serve:
   # network of the machine) stop the start. Default: 127.0.0.1:8080.
   # addr: 127.0.0.1:8080
 
+discover:
+  # The vet of a job board that is not in the company list yet: read it once
+  # and count its passes, the jobs that fit you. No command uses these keys
+  # yet (#100 will). The passes decide what happens with the board:
+  #   strong_passes or more ─▶ added without a question
+  #   fewer, at least 1     ─▶ you are asked
+  #   0                     ─▶ vetted again after revet_after
+
+  # Your word lists for the vet (private, git-ignored), relative to the folder
+  # the command runs in. Example with the rules: docs/discover.example.yaml.
+  # words: profile/discover.yaml
+
+  # This many passes: the board is added without a question. On Workday and
+  # SmartRecruiters the vet also stops reading there. Must be greater than 0.
+  # strong_passes: 5
+
+  # This many different words of the list `weak` in a job description make the
+  # job a pass. Must be greater than 0.
+  # weak_needed: 3
+
+  # Most job descriptions asked for on one board, failed requests too. Only
+  # for Workday and SmartRecruiters, whose job list has none: one request per
+  # job. 0 = judge their jobs by the titles alone.
+  # max_jds_per_board: 200
+
+  # This many failed job description requests in a row end the vet. It then
+  # did not finish. Must be greater than 0.
+  # max_failed_in_a_row: 5
+
+  # A board with 0 passes is vetted again after this time. A Go duration has
+  # no days: 2160h = 90 days. Must be greater than 0.
+  # revet_after: 2160h
+
+  # A vet that did not finish (a 429, a board that is down) is tried again
+  # after this time. A Go duration: 24h. Must be greater than 0.
+  # retry_after: 24h
+
 jsonld:
   # Career sites read through their schema.org JobPosting blocks (one
   # request per job page). Pages are kept in a cache, one file per board,

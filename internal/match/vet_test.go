@@ -1,0 +1,552 @@
+package match
+
+// Rules of the vet of one job board (issue #99), checked here:
+//
+//   - A pass: the pre-filter keeps the job, and its title has a word of
+//     `title`, or its JD has one word of `strong` or VetConfig.WeakNeeded
+//     different words of `weak`.
+//   - A client whose list has the JDs gets no request besides the list.
+//   - Else the JDs are read one by one, titles with a weak word first, until
+//     StrongPasses passes, MaxJDsPerBoard requests, or the last job.
+//   - What a JD request brings (place, employment type) goes through the
+//     pre-filter too, as in the detail stage.
+//   - A 429, MaxFailedInARow failed JD requests in a row, or a failed list: the
+//     vet did not finish. Only an unknown board is finished with an error.
+//   - A cancelled run saves nothing.
+//
+// JD = job description. All boards, words and places here are made up.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"gogetjob/internal/source"
+	"gogetjob/internal/store"
+)
+
+var vetNow = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+// testVetConfig has other numbers than the defaults: a fixed one in the code
+// fails.
+func testVetConfig() VetConfig {
+	return VetConfig{
+		Prefilter: PrefilterConfig{
+			EmploymentTypeDrop: []string{"Intern"},
+			DepartmentDrop:     []string{"finance"},
+			TitleDrop:          []string{"recruiter"},
+			Location:           LocationWords{Keep: []string{"sampleton"}, Drop: []string{"freedonia"}},
+		},
+		Words: VetWords{
+			Title:  []string{"zorb engineer", "zorb platform"},
+			Strong: []string{"zorbnet", "quasar cluster"},
+			Weak:   []string{"infrastructure", "scheduler", "flux pipeline", "telemetry"},
+		},
+		WeakNeeded:      3,
+		MaxJDsPerBoard:  50,
+		MaxFailedInARow: 3,
+		Rules:           store.VetRules{StrongPasses: 2, RevetAfter: 10 * 24 * time.Hour, RetryAfter: 6 * time.Hour},
+		FetchTimeout:    time.Second,
+		RequestTimeout:  time.Second,
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+// fakeBoard plays a client whose list has every JD.
+type fakeBoard struct {
+	jobs         []source.Job
+	listErr      error
+	listRequests int
+}
+
+func (b *fakeBoard) Name() string { return "lever" }
+
+func (b *fakeBoard) Fetch(context.Context, string) ([]source.Job, error) {
+	b.listRequests++
+	return b.jobs, b.listErr
+}
+
+// fakeBoardWithoutJDs plays a client whose list has no JD, like Workday.
+type fakeBoardWithoutJDs struct {
+	fakeBoard
+	details map[string]source.Detail // by SourceJobID; a missing one is an error
+	errs    map[string]error         // by SourceJobID; wins over details
+	asked   []string                 // the SourceJobIDs, in the order of the requests
+	onAsk   func()                   // runs inside every request; nil = nothing
+}
+
+func (b *fakeBoardWithoutJDs) FetchDetail(_ context.Context, slug string, ref source.JobRef) (source.Detail, error) {
+	b.asked = append(b.asked, ref.SourceJobID)
+	if b.onAsk != nil {
+		b.onAsk()
+	}
+	if slug != "acme" || ref.URL != "https://jobs.example.com/"+ref.SourceJobID {
+		return source.Detail{}, fmt.Errorf("test: wrong request: slug %q, ref %+v", slug, ref)
+	}
+	if err := b.errs[ref.SourceJobID]; err != nil {
+		return source.Detail{}, err
+	}
+	return b.details[ref.SourceJobID], nil
+}
+
+// The JDs of the tests: passingJD has a strong word, otherJD no word at all.
+const (
+	passingJD = "You will run Zorbnet for us."
+	otherJD   = "You will water the plants."
+)
+
+// newBoardWithoutJDs returns a board with one job per title, in a place the
+// pre-filter keeps. Their ids are "1", "2", ... and their JDs are otherJD,
+// but passingJD for the ids in passingIDs.
+func newBoardWithoutJDs(titles []string, passingIDs ...string) *fakeBoardWithoutJDs {
+	board := &fakeBoardWithoutJDs{details: map[string]source.Detail{}, errs: map[string]error{}}
+	for i, title := range titles {
+		id := fmt.Sprint(i + 1)
+		board.jobs = append(board.jobs, source.Job{SourceJobID: id, Title: title, Location: "Sampleton", URL: "https://jobs.example.com/" + id})
+		jd := otherJD
+		if slices.Contains(passingIDs, id) {
+			jd = passingJD
+		}
+		board.details[id] = source.Detail{Description: jd}
+	}
+	return board
+}
+
+// vetNewCandidate vets a new candidate whose client is client, and returns
+// the result and the row that was saved.
+func vetNewCandidate(t *testing.T, client source.Source, cfg VetConfig) (store.VetResult, store.Candidate) {
+	t.Helper()
+	db := newTestDB(t)
+	if _, err := store.AddCandidate(t.Context(), db, store.NewCandidate{ATS: "lever", Slug: "acme", Source: "manual"}, vetNow.AddDate(0, 0, -1)); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Sources = map[string]source.Source{"lever": client}
+	result, status, err := VetCandidate(t.Context(), db, candidate, cfg, vetNow)
+	if err != nil {
+		t.Fatalf("VetCandidate: %v", err)
+	}
+	saved, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != status {
+		t.Errorf("returned status = %q, saved is %q", status, saved.Status)
+	}
+	if saved.VettedAt != "2026-12-20T10:00:00Z" {
+		t.Errorf("vetted_at = %q, want the time given to VetCandidate", saved.VettedAt)
+	}
+	return result, saved
+}
+
+// ---------------------------------------------------------------------------
+// 1. When a job is a pass
+// ---------------------------------------------------------------------------
+
+func TestVetCandidate_WhichJobIsAPass(t *testing.T) {
+	tests := []struct {
+		name     string
+		job      source.Job // Location "" becomes a place the pre-filter keeps
+		wantPass bool
+	}{
+		// --- the pre-filter comes first ---
+		{"dropped place, though the title has a title word", source.Job{Title: "Zorb Engineer", Location: "Freedonia"}, false},
+		{"dropped employment type, though the title has a title word", source.Job{Title: "Zorb Engineer", EmploymentType: "Intern"}, false},
+		{"dropped title word, though the title has a title word", source.Job{Title: "Recruiter, Zorb Engineer"}, false},
+		{"dropped department, though the title has a title word", source.Job{Title: "Zorb Engineer", Departments: []string{"Finance"}}, false},
+		{"dropped place, though the JD has a strong word", source.Job{Title: "Engineer", Location: "Freedonia", Description: passingJD}, false},
+
+		// --- the title ---
+		{"title phrase, any case, no JD needed", source.Job{Title: "Senior ZORB engineer (m/f/d)"}, true},
+		{"only a part of a title phrase", source.Job{Title: "Zorb Manager"}, false},
+		{"title phrase inside a longer word", source.Job{Title: "Zorb Engineering"}, false},
+		{"strong word in the title only", source.Job{Title: "Zorbnet Manager", Description: otherJD}, false},
+		{"title phrase in the JD only", source.Job{Title: "Manager", Description: "You help each zorb engineer."}, false},
+
+		// --- strong words in the JD ---
+		{"one strong word", source.Job{Title: "Engineer", Description: passingJD}, true},
+		{"one strong phrase over a line break", source.Job{Title: "Engineer", Description: "a Quasar\nCluster"}, true},
+		{"strong word inside a longer word", source.Job{Title: "Engineer", Description: "Zorbnets"}, false},
+
+		// --- weak words in the JD ---
+		{"two weak words", source.Job{Title: "Engineer", Description: "infrastructure, scheduler"}, false},
+		{"three weak words", source.Job{Title: "Engineer", Description: "Infrastructure, a flux pipeline and a scheduler"}, true},
+		{"one weak word three times", source.Job{Title: "Engineer", Description: "telemetry telemetry telemetry"}, false},
+		{"two weak words in the JD, a third in the title", source.Job{Title: "Telemetry Engineer", Description: "infrastructure, scheduler"}, false},
+
+		// --- no word ---
+		{"no word anywhere", source.Job{Title: "Engineer", Description: otherJD}, false},
+		{"no JD", source.Job{Title: "Engineer"}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.job.Location == "" {
+				test.job.Location = "Sampleton"
+			}
+			result, _ := vetNewCandidate(t, &fakeBoard{jobs: []source.Job{test.job}}, testVetConfig())
+			wantPasses := 0
+			if test.wantPass {
+				wantPasses = 1
+			}
+			if result.Passes != wantPasses {
+				t.Errorf("passes = %d, want %d", result.Passes, wantPasses)
+			}
+		})
+	}
+}
+
+// "Different words": the same word typed twice in the list is one word.
+func TestVetCandidate_AWeakWordListedTwiceCountsOnce(t *testing.T) {
+	cfg := testVetConfig()
+	cfg.Words.Weak = []string{"flux pipeline", "Flux-Pipeline", "flux  pipeline", "scheduler"}
+	board := &fakeBoard{jobs: []source.Job{{Title: "Engineer", Description: "a flux pipeline with a scheduler"}}}
+
+	if result, _ := vetNewCandidate(t, board, cfg); result.Passes != 0 {
+		t.Errorf("passes = %d, want 0: the JD has only two different weak words", result.Passes)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2. Which JDs are read
+// ---------------------------------------------------------------------------
+
+// The list has the JDs: every pass is counted, also above StrongPasses.
+func TestVetCandidate_ListWithJDsNeedsOneRequest(t *testing.T) {
+	board := &fakeBoard{}
+	for range 5 {
+		board.jobs = append(board.jobs, source.Job{Title: "Engineer", Location: "Sampleton", Description: passingJD})
+	}
+
+	result, _ := vetNewCandidate(t, board, testVetConfig())
+	if board.listRequests != 1 {
+		t.Errorf("list requests = %d, want 1", board.listRequests)
+	}
+	if !result.IsFinished || result.Passes != 5 || result.JobsSeen != 5 || result.JDsRead != 0 {
+		t.Errorf("result = %+v, want finished, 5 passes of 5 jobs, no JD request", result)
+	}
+}
+
+func TestVetCandidate_WhichJDsAreRead(t *testing.T) {
+	tests := []struct {
+		name           string
+		titles         []string
+		passingIDs     []string // the jobs whose JD is a pass
+		maxJDsPerBoard int
+		wantAsked      []string
+		wantPasses     int
+	}{
+		{name: "the titles already give StrongPasses: no JD is read",
+			titles: []string{"Engineer", "Zorb Engineer", "Zorb Platform Lead"}, passingIDs: []string{"1"}, maxJDsPerBoard: 50,
+			wantAsked: nil, wantPasses: 2},
+		{name: "one pass by title: reading stops at StrongPasses",
+			titles: []string{"Engineer", "Zorb Engineer", "Analyst", "Writer"}, passingIDs: []string{"3", "4"}, maxJDsPerBoard: 50,
+			wantAsked: []string{"1", "3"}, wantPasses: 2},
+		{name: "reading stops at MaxJDsPerBoard, with the passes so far",
+			titles: []string{"Engineer", "Analyst", "Writer", "Driver"}, passingIDs: []string{"1", "4"}, maxJDsPerBoard: 3,
+			wantAsked: []string{"1", "2", "3"}, wantPasses: 1},
+		{name: "all are read",
+			titles: []string{"Engineer", "Analyst"}, passingIDs: []string{"2"}, maxJDsPerBoard: 50,
+			wantAsked: []string{"1", "2"}, wantPasses: 1},
+		{name: "titles with a weak word first, each part in the board's order",
+			titles: []string{"Engineer", "Scheduler Expert", "Analyst", "Infrastructure Lead", "Flux Pipeline Lead"}, maxJDsPerBoard: 50,
+			wantAsked: []string{"2", "4", "5", "1", "3"}, wantPasses: 0},
+		{name: "no request for a job the pre-filter drops",
+			titles: []string{"Recruiter", "Infrastructure Recruiter", "Analyst"}, maxJDsPerBoard: 50,
+			wantAsked: []string{"3"}, wantPasses: 0},
+		{name: "0 = titles only",
+			titles: []string{"Engineer", "Zorb Engineer"}, passingIDs: []string{"1"}, maxJDsPerBoard: 0,
+			wantAsked: nil, wantPasses: 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testVetConfig()
+			cfg.MaxJDsPerBoard = test.maxJDsPerBoard
+			board := newBoardWithoutJDs(test.titles, test.passingIDs...)
+
+			result, _ := vetNewCandidate(t, board, cfg)
+			if !slices.Equal(board.asked, test.wantAsked) {
+				t.Errorf("JDs asked for = %q, want %q", board.asked, test.wantAsked)
+			}
+			want := store.VetResult{IsFinished: true, Passes: test.wantPasses, JobsSeen: len(test.titles), JDsRead: len(test.wantAsked)}
+			result.Examples = nil
+			if !reflect.DeepEqual(result, want) {
+				t.Errorf("result = %+v, want %+v", result, want)
+			}
+		})
+	}
+}
+
+// A job the poll would drop is never a pass: the detail stage drops a job
+// whose real place or employment type comes only with its JD.
+func TestVetCandidate_TheJDRequestBringsADroppedPlaceOrType(t *testing.T) {
+	board := newBoardWithoutJDs([]string{"Engineer", "Analyst", "Writer"})
+	board.details["1"] = source.Detail{Description: passingJD, Location: "Freedonia"}
+	board.details["2"] = source.Detail{Description: passingJD, EmploymentType: "Intern"}
+	board.details["3"] = source.Detail{Description: passingJD, Location: "Sampleton; Freedonia"}
+
+	result, _ := vetNewCandidate(t, board, testVetConfig())
+	want := []store.VetExample{{Title: "Writer", Location: "Sampleton; Freedonia"}}
+	if result.Passes != 1 || !reflect.DeepEqual(result.Examples, want) {
+		t.Errorf("passes = %d, examples = %+v; want only %+v", result.Passes, result.Examples, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. What is saved
+// ---------------------------------------------------------------------------
+
+func TestVetCandidate_FinishedIsSavedWithItsFirstPasses(t *testing.T) {
+	cfg := testVetConfig()
+	cfg.Rules.StrongPasses = 5
+	// The pass by title is found before the first JD is read.
+	board := newBoardWithoutJDs([]string{"Analyst", "Engineer", "Zorb Engineer", "Writer", "Driver"}, "1", "4", "5")
+
+	_, saved := vetNewCandidate(t, board, cfg)
+	want := []store.VetExample{
+		{Title: "Zorb Engineer", Location: "Sampleton"},
+		{Title: "Analyst", Location: "Sampleton"},
+		{Title: "Writer", Location: "Sampleton"},
+	}
+	if !reflect.DeepEqual(saved.Examples, want) {
+		t.Errorf("examples = %+v, want %+v", saved.Examples, want)
+	}
+	if saved.Status != store.CandidateAsk || saved.Passes != 4 || saved.JobsSeen != 5 || saved.JDsRead != 4 || saved.VetError != "" {
+		t.Errorf("saved = %+v, want status ask, 4 passes, 5 jobs, 4 JDs, no error", saved)
+	}
+}
+
+// Every row but the first two did not finish: such a vet never says no_match,
+// "0 passes".
+func TestVetCandidate_WhatWentWrongDecidesTheStatus(t *testing.T) {
+	var (
+		errNotFound    = fmt.Errorf("lever acme: status 404: %w", source.ErrNotFound)
+		errRateLimited = fmt.Errorf("lever acme: status 429 (no Retry-After): %w", source.ErrRateLimited)
+		errServer      = errors.New("lever acme: status 500")
+	)
+	boardWithDetailErrs := func(errs map[string]error) *fakeBoardWithoutJDs {
+		board := newBoardWithoutJDs([]string{"Engineer", "Analyst", "Writer", "Driver", "Cook", "Baker", "Pilot"})
+		board.errs = errs
+		return board
+	}
+	tests := []struct {
+		name       string
+		client     source.Source
+		wantStatus store.CandidateStatus
+		wantError  string // a part of vet_error; "" = empty
+		wantJDs    int
+	}{
+		// --- finished ---
+		{"empty board", &fakeBoard{jobs: []source.Job{}}, store.CandidateNoMatch, "", 0},
+		{"unknown board", &fakeBoard{listErr: errNotFound}, store.CandidateNoMatch, "board not found", 0},
+		{"failed JD requests, but never 3 in a row",
+			boardWithDetailErrs(map[string]error{"1": errServer, "2": errServer, "4": errServer, "5": errServer, "7": errServer}),
+			store.CandidateNoMatch, "", 2},
+
+		// --- not finished ---
+		{"429 on the list", &fakeBoard{listErr: errRateLimited}, store.CandidateIncomplete, "rate limited", 0},
+		{"429 on a JD", boardWithDetailErrs(map[string]error{"2": errRateLimited}), store.CandidateIncomplete, "rate limited", 1},
+		{"3 failed JD requests in a row",
+			boardWithDetailErrs(map[string]error{"2": errServer, "3": errServer, "4": errNotFound}),
+			store.CandidateIncomplete, "3 job descriptions in a row could not be read", 1},
+		{"any other failure of the list", &fakeBoard{listErr: errServer}, store.CandidateIncomplete, "status 500", 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, saved := vetNewCandidate(t, test.client, testVetConfig())
+			if saved.Status != test.wantStatus || saved.JDsRead != test.wantJDs {
+				t.Errorf("status = %q with %d JDs read, want %q with %d", saved.Status, saved.JDsRead, test.wantStatus, test.wantJDs)
+			}
+			if !strings.Contains(saved.VetError, test.wantError) || (test.wantError == "") != (saved.VetError == "") {
+				t.Errorf("vet_error = %q, want %q in it", saved.VetError, test.wantError)
+			}
+			wantNextVet := vetNow.Add(6 * time.Hour) // RetryAfter
+			if test.wantStatus == store.CandidateNoMatch {
+				wantNextVet = vetNow.Add(10 * 24 * time.Hour) // RevetAfter
+			}
+			if saved.NextVetAt != wantNextVet.Format(time.RFC3339) {
+				t.Errorf("next_vet_at = %q, want %s", saved.NextVetAt, wantNextVet.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
+// After a 429, and after the last allowed failure, no request follows.
+func TestVetCandidate_NoRequestAfterTheStop(t *testing.T) {
+	tests := []struct {
+		name      string
+		errs      map[string]error
+		wantAsked []string
+	}{
+		{"429", map[string]error{"2": source.ErrRateLimited}, []string{"1", "2"}},
+		{"3 failures in a row", map[string]error{"1": errors.New("x"), "2": errors.New("x"), "3": errors.New("x")}, []string{"1", "2", "3"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			board := newBoardWithoutJDs([]string{"Engineer", "Analyst", "Writer", "Driver", "Cook"})
+			board.errs = test.errs
+			vetNewCandidate(t, board, testVetConfig())
+			if !slices.Equal(board.asked, test.wantAsked) {
+				t.Errorf("JDs asked for = %q, want %q", board.asked, test.wantAsked)
+			}
+		})
+	}
+}
+
+// A small board has fewer jobs than MaxFailedInARow. When none of its JDs
+// could be read, "0 passes" would be a guess.
+func TestVetCandidate_NoJDCouldBeReadIsNotFinished(t *testing.T) {
+	board := newBoardWithoutJDs([]string{"Engineer", "Analyst"})
+	board.details = nil // an empty JD is a failed request too
+
+	result, saved := vetNewCandidate(t, board, testVetConfig())
+	if result.IsFinished || saved.Status != store.CandidateIncomplete || !strings.Contains(saved.VetError, "no job description could be read") {
+		t.Errorf("finished = %v, status = %q, vet_error = %q; want an incomplete vet that says why", result.IsFinished, saved.Status, saved.VetError)
+	}
+}
+
+// A failed JD request counts for MaxJDsPerBoard too: it is a cap on requests.
+func TestVetCandidate_FailedJDRequestsCountForTheCap(t *testing.T) {
+	cfg := testVetConfig()
+	cfg.MaxJDsPerBoard = 3
+	board := newBoardWithoutJDs([]string{"Engineer", "Analyst", "Writer", "Driver"})
+	board.errs = map[string]error{"2": errors.New("status 500")}
+
+	result, _ := vetNewCandidate(t, board, cfg)
+	if !slices.Equal(board.asked, []string{"1", "2", "3"}) || result.JDsRead != 2 || !result.IsFinished {
+		t.Errorf("JDs asked for = %q, result = %+v; want 3 requests, 2 JDs read, finished", board.asked, result)
+	}
+}
+
+// A site may write a part of an error text.
+func TestVetCandidate_VetErrorIsOneShortLine(t *testing.T) {
+	_, saved := vetNewCandidate(t, &fakeBoard{listErr: errors.New("bad\x1b[31m\nanswer " + strings.Repeat("ä", 1000))}, testVetConfig())
+	if !strings.HasPrefix(saved.VetError, "bad [31m answer ä") || len([]rune(saved.VetError)) != 500 {
+		t.Errorf("vet_error has %d characters: %q; want 500, without control characters", len([]rune(saved.VetError)), saved.VetError)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. Nothing is saved
+// ---------------------------------------------------------------------------
+
+func TestVetCandidate_NothingIsSaved(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := store.AddCandidate(t.Context(), db, store.NewCandidate{ATS: "lever", Slug: "acme", Source: "manual"}, vetNow); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("the run is cancelled between two JDs", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		board := newBoardWithoutJDs([]string{"Zorb Engineer", "Engineer", "Analyst"})
+		board.onAsk = cancel
+		cfg := testVetConfig()
+		cfg.Sources = map[string]source.Source{"lever": board}
+		if _, _, err := VetCandidate(ctx, db, before, cfg, vetNow); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if len(board.asked) != 1 {
+			t.Errorf("JD requests = %d, want none after the cancel", len(board.asked))
+		}
+	})
+	t.Run("no client for the ATS", func(t *testing.T) {
+		if _, _, err := VetCandidate(t.Context(), db, before, testVetConfig(), vetNow); err == nil || !strings.Contains(err.Error(), `no client for ats "lever"`) {
+			t.Errorf("err = %v, want it to name the ATS", err)
+		}
+	})
+
+	after, err := store.LoadCandidate(t.Context(), db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("candidate = %+v, want it unchanged: %+v", after, before)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. Deadlines
+// ---------------------------------------------------------------------------
+
+// deadlineBoard notes the time each request may take.
+type deadlineBoard struct {
+	fakeBoardWithoutJDs
+	listTime, jdTime time.Duration
+}
+
+func (b *deadlineBoard) Fetch(ctx context.Context, slug string) ([]source.Job, error) {
+	b.listTime = timeLeft(ctx)
+	return b.fakeBoardWithoutJDs.Fetch(ctx, slug)
+}
+
+func (b *deadlineBoard) FetchDetail(ctx context.Context, slug string, ref source.JobRef) (source.Detail, error) {
+	b.jdTime = timeLeft(ctx)
+	return b.fakeBoardWithoutJDs.FetchDetail(ctx, slug, ref)
+}
+
+// slowDeadlineBoard names its own deadline for the list, like Workday.
+type slowDeadlineBoard struct{ deadlineBoard }
+
+func (b *slowDeadlineBoard) FetchTimeout() time.Duration { return time.Hour }
+
+func timeLeft(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 0
+	}
+	return time.Until(deadline)
+}
+
+func TestVetCandidate_EveryRequestHasADeadline(t *testing.T) {
+	cfg := testVetConfig()
+	cfg.FetchTimeout, cfg.RequestTimeout = 20*time.Minute, 10*time.Minute
+	isAbout := func(got, want time.Duration) bool { return got > want-time.Minute && got <= want }
+
+	board := &deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer"})}
+	vetNewCandidate(t, board, cfg)
+	if !isAbout(board.listTime, cfg.FetchTimeout) || !isAbout(board.jdTime, cfg.RequestTimeout) {
+		t.Errorf("deadlines: list %v, JD %v; want %v, %v", board.listTime, board.jdTime, cfg.FetchTimeout, cfg.RequestTimeout)
+	}
+
+	slowBoard := &slowDeadlineBoard{deadlineBoard{fakeBoardWithoutJDs: *newBoardWithoutJDs([]string{"Engineer"})}}
+	vetNewCandidate(t, slowBoard, cfg)
+	if !isAbout(slowBoard.listTime, time.Hour) {
+		t.Errorf("list deadline of a slow source = %v, want its own: 1h", slowBoard.listTime)
+	}
+}
+
+func TestVetWords_IsEmpty(t *testing.T) {
+	tests := []struct {
+		name  string
+		words VetWords
+		want  bool
+	}{
+		{"no list", VetWords{}, true},
+		{"entries without a letter match nothing", VetWords{Title: []string{""}, Strong: []string{" "}, Weak: []string{"100"}}, true},
+		{"one title word", VetWords{Title: []string{"zorb"}}, false},
+		{"one strong word", VetWords{Strong: []string{"zorb"}}, false},
+		{"one weak word", VetWords{Weak: []string{"zorb"}}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.words.IsEmpty(); got != test.want {
+				t.Errorf("IsEmpty = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

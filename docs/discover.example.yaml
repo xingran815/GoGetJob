@@ -1,0 +1,24 @@
+# Example of profile/discover.yaml, the word lists for the vet of a job board
+# (#99). All words here are made up. Copy the file to profile/ (not in git) and
+# put your own words in: docs/deploy.md, "Word lists for new job boards".
+#
+# A job the pre-filter keeps is a pass when one of these is true:
+#   - its title has one entry of `title`
+#   - its job description has one entry of `strong`
+#   - its job description has `weak_needed` (config.yaml) different entries of `weak`
+#
+# As in prefilter.yaml, an entry matches whole words and ignores case. A digit
+# or a sign ends a word: "z9 cluster" is read as "z cluster". So write no entry
+# like "z100": only "z" is left, and that is in many texts.
+
+title: [zorb engineer, zorb platform]
+
+strong:            # rare words: one is enough
+  - zorbnet
+  - zorb cluster
+
+weak:              # common words: several different ones are needed
+  - infrastructure
+  - cluster
+  - scheduler
+  - telemetry
