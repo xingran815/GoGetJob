@@ -266,9 +266,9 @@ discover: vetted=6 approved=1 ask=1 no_match=2 incomplete=2 stopped_hosts=1
 - The lock is looked at with a shared `flock` that is given back at once, so a
   poll can start at any moment (but see `poll.sh` in `docs/deploy.md`).
 - `vetted_at` and `next_vet_at` count from the start of the run.
-- The cap is cut before the run: the boards found first, of whatever ATS. An ATS
-  that answers 429 in every run keeps its boards at the front, so a long list of
-  them makes newer boards of other ATSs wait.
+- A board that is left out because its host answered 429 does not count for
+  `max_boards_per_run`. Else a long list of boards on one such host would keep
+  all others waiting.
 - The JSON-LD client reads `robots.txt` only for its pause: a 429 there means 10 s
   between two pages, as in the poll, and does not stop the site.
 

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -89,6 +90,10 @@ func (s *Summary) add(worker Summary) {
 // Summary is right also beside an error, which is always about the database or
 // the poll lock, never about a board. A cancelled ctx ends the run early and is
 // no error: a board whose vet was cut off keeps its old row.
+//
+// It works in rounds. A board that is left out because its host answered 429
+// does not count for MaxBoardsPerRun: the next round takes another one instead.
+// Else a long list of boards on one such host would keep all others waiting.
 func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, error) {
 	var gate source.RequestGate // nil = always open
 	if cfg.PollLock != "" {
@@ -106,23 +111,45 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 		return Summary{}, err
 	}
 
-	var (
-		wg      sync.WaitGroup
-		mu      sync.Mutex // guards summary and errs
-		summary Summary
-		errs    []error
-	)
-	for _, queue := range groupByATS(due[:min(len(due), cfg.MaxBoardsPerRun)]) {
-		pacer := source.NewSlowRequestPacer(cfg.RequestDelay, cfg.RequestJitter, gate)
-		wg.Go(func() {
-			workerSummary, err := vetQueue(source.WithRequestPacer(ctx, pacer), db, queue, cfg.Vet, now)
-			mu.Lock()
-			defer mu.Unlock()
-			summary.add(workerSummary)
-			errs = append(errs, err)
+	workers := map[string]*atsWorker{} // by ATS
+	var summary Summary
+	for ctx.Err() == nil {
+		// 1. The oldest boards that may still be asked, up to the cap.
+		due = slices.DeleteFunc(due, func(candidate store.Candidate) bool {
+			worker := workers[candidate.ATS]
+			return worker != nil && !worker.mayAsk(candidate)
 		})
+		round := due[:min(len(due), cfg.MaxBoardsPerRun-summary.Vetted)]
+		due = due[len(round):]
+		if len(round) == 0 {
+			break
+		}
+
+		// 2. One worker per ATS vets its part of them. It lives for the whole
+		// run, so its pause also comes between two rounds.
+		var wg sync.WaitGroup
+		for ats, queue := range groupByATS(round) {
+			if workers[ats] == nil {
+				workers[ats] = &atsWorker{
+					db: db, cfg: cfg.Vet, now: now, client: cfg.Vet.Sources[ats], stoppedHosts: map[string]bool{},
+					pacer: source.NewSlowRequestPacer(cfg.RequestDelay, cfg.RequestJitter, gate),
+				}
+			}
+			worker := workers[ats]
+			wg.Go(func() { worker.vetQueue(ctx, queue) })
+		}
+		wg.Wait()
+
+		summary = Summary{}
+		for _, worker := range workers {
+			summary.add(worker.summary)
+		}
 	}
-	wg.Wait()
+
+	var errs []error
+	for _, worker := range workers {
+		errs = append(errs, worker.err)
+	}
 	return summary, errors.Join(errs...) // nil when all are nil
 }
 
@@ -137,46 +164,62 @@ func groupByATS(candidates []store.Candidate) map[string][]store.Candidate {
 	return queues
 }
 
-// vetQueue is one worker: it vets the candidates of one ATS one after the
-// other. A host that answered 429 gets no more requests; its boards stay due.
-// It stops at the first database error, because no result could be saved.
-func vetQueue(ctx context.Context, db *sql.DB, queue []store.Candidate, cfg match.VetConfig, now time.Time) (Summary, error) {
-	var summary Summary
-	stoppedHosts := map[string]bool{}
+// atsWorker vets the boards of one ATS, one after the other.
+type atsWorker struct {
+	db           *sql.DB
+	cfg          match.VetConfig
+	now          time.Time
+	client       source.Source // of its ATS
+	pacer        *source.RequestPacer
+	stoppedHosts map[string]bool // they answered 429 (see hostOf)
+	summary      Summary         // of all its boards so far
+	err          error           // the database error that stopped it
+}
+
+// mayAsk reports whether the board of candidate may get requests.
+func (w *atsWorker) mayAsk(candidate store.Candidate) bool {
+	return w.err == nil && !w.stoppedHosts[w.hostOf(candidate)]
+}
+
+// vetQueue vets the candidates in queue. One whose host answered 429 is left
+// out and stays due. The worker stops at the first database error, because no
+// result could be saved.
+func (w *atsWorker) vetQueue(ctx context.Context, queue []store.Candidate) {
+	ctx = source.WithRequestPacer(ctx, w.pacer)
 	for _, candidate := range queue {
-		host := hostOf(cfg.Sources[candidate.ATS], candidate)
-		if stoppedHosts[host] {
+		if !w.mayAsk(candidate) {
 			continue
 		}
-		result, status, err := match.VetCandidate(ctx, db, candidate, cfg, now)
+		result, status, err := match.VetCandidate(ctx, w.db, candidate, w.cfg, w.now)
 		if ctx.Err() != nil && err != nil {
-			return summary, nil // the run was stopped
+			return // the run was stopped
 		}
 		if errors.Is(err, store.ErrCandidateRefused) {
 			log.Printf("discover: %v", err) // its status changed during the vet
 			continue
 		}
 		if err != nil {
-			return summary, err
+			w.err = err
+			return
 		}
 
-		summary.countVet(status)
+		w.summary.countVet(status)
 		log.Printf("discover: %s %q: %s passes=%d jobs_seen=%d jds_read=%d error=%q",
 			candidate.ATS, candidate.Slug, status, result.Passes, result.JobsSeen, result.JDsRead, result.Error)
 		if result.IsRateLimited {
-			stoppedHosts[host] = true
-			summary.StoppedHosts++
+			host := w.hostOf(candidate)
+			w.stoppedHosts[host] = true
+			w.summary.StoppedHosts++
 			log.Printf("discover: no more requests to %q in this run: it answered 429", host)
 		}
 	}
-	return summary, nil
 }
 
 // hostOf names what a 429 of the candidate's board stops: the board's own host
 // (source.HostPerBoard: Workday), its site (source.PoolNamer: JSON-LD), or the
 // one host of the whole ATS, named by the ATS.
-func hostOf(client source.Source, candidate store.Candidate) string {
-	switch client := client.(type) {
+func (w *atsWorker) hostOf(candidate store.Candidate) string {
+	switch client := w.client.(type) {
 	case source.HostPerBoard:
 		return cmp.Or(client.BoardHost(candidate.Slug), candidate.ATS)
 	case source.PoolNamer:

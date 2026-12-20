@@ -2,7 +2,8 @@ package discover
 
 // Rules of one discovery run (issue #100), checked here:
 //   - The candidates that are due are vetted, oldest first, at most
-//     MaxBoardsPerRun of them.
+//     MaxBoardsPerRun of them. A board that is left out after a 429 does not
+//     count for that cap.
 //   - Each ATS has one worker: its boards are vetted one after the other, and
 //     the workers of two ATSs run at the same time.
 //   - A worker pauses before every request except its first.
@@ -370,6 +371,53 @@ func TestRun_A429StopsItsHostForTheRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The boards of the busy host were found first, and there are more of them than
+// the cap: in every run they would keep the others waiting.
+func TestRun_ABoardLeftOutAfterA429DoesNotUseUpTheCap(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "lever/a", "lever/b", "lever/c", "lever/d", "ashby/e", "ashby/f", "ashby/g")
+	synctest.Test(t, func(t *testing.T) {
+		lever, ashby := &fakeATS{errs: map[string]error{"a": errRateLimited}}, &fakeATS{}
+		cfg := testConfig(map[string]source.Source{"lever": lever, "ashby": ashby})
+		cfg.MaxBoardsPerRun, cfg.RequestDelay = 3, time.Minute
+
+		summary := mustRun(t, t.Context(), db, cfg, runNow)
+
+		if got, want := lever.slugs(), []string{"a"}; !slices.Equal(got, want) {
+			t.Errorf("asked the busy ATS for %q, want %q", got, want)
+		}
+		if got, want := ashby.slugs(), []string{"e", "f"}; !slices.Equal(got, want) {
+			t.Fatalf("asked the other ATS for %q, want %q: 3 boards in all", got, want)
+		}
+		if gap := ashby.requests[1].sentAt.Sub(ashby.requests[0].doneAt); gap < time.Minute {
+			t.Errorf("the second ashby board was asked %v after the first, want the pause of 1m", gap)
+		}
+		if summary.Vetted != 3 || summary.StoppedHosts != 1 {
+			t.Errorf("summary = %v, want 3 vetted boards and 1 stopped host", summary)
+		}
+	})
+}
+
+// Round 1 is acme/one (429) and acme/two (left out), round 2 is globex/one.
+func TestRun_PausesBetweenTwoRounds(t *testing.T) {
+	db := newTestDB(t)
+	addCandidates(t, db, "workday/acme/one", "workday/acme/two", "workday/globex/one")
+	synctest.Test(t, func(t *testing.T) {
+		workday := &hostPerBoardATS{fakeATS{errs: map[string]error{"acme/one": errRateLimited}}}
+		cfg := testConfig(map[string]source.Source{"workday": workday})
+		cfg.MaxBoardsPerRun, cfg.RequestDelay = 2, time.Minute
+
+		mustRun(t, t.Context(), db, cfg, runNow)
+
+		if got, want := workday.slugs(), []string{"acme/one", "globex/one"}; !slices.Equal(got, want) {
+			t.Fatalf("asked %q, want %q", got, want)
+		}
+		if gap := workday.requests[1].sentAt.Sub(workday.requests[0].doneAt); gap != time.Minute {
+			t.Errorf("round 2 began %v after the last answer, want the pause of 1m", gap)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

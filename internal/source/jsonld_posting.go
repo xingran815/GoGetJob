@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -338,10 +339,11 @@ func (posting jsonLDJobPosting) toJob() Job {
 
 	offices := posting.officeNames()
 	location := strings.Join(offices, "; ")
-	for _, locationType := range posting.JobLocationType {
-		if strings.EqualFold(strings.TrimSpace(locationType), "TELECOMMUTE") {
-			location = appendWorkplace(location, "Remote")
-		}
+	isRemote := slices.ContainsFunc(posting.JobLocationType, func(locationType string) bool {
+		return strings.EqualFold(strings.TrimSpace(locationType), "TELECOMMUTE")
+	})
+	if isRemote {
+		location = appendWorkplace(location, "Remote")
 	}
 
 	var departments []string
