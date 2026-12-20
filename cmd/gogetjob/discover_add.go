@@ -2,6 +2,7 @@ package main
 
 // `gogetjob discover add <url>` finds the job board of a company from its
 // website and adds it as a candidate (issue #103; rules: discover_add_test.go).
+// A website without a board is saved too (#104; discover_unsupported.go).
 
 import (
 	"context"
@@ -41,7 +42,8 @@ func runDiscoverAdd(db *sql.DB, configPath string, args []string, out io.Writer)
 
 // addBoardOfWebsite looks for the board of website with resolver and adds it as
 // a candidate; the next discovery run vets it. Without a board it prints the
-// job system the website points to and returns errNoBoardFound.
+// job system the website points to, saves the website as an unsupported
+// candidate and returns errNoBoardFound.
 func addBoardOfWebsite(db *sql.DB, resolver board.Resolver, website string, out io.Writer) error {
 	if util.OneLine(website, len(website)) != website {
 		return errors.New("discover add: the address has a hidden character, type it by hand") // it would be stored and printed
@@ -59,9 +61,20 @@ func addBoardOfWebsite(db *sql.DB, resolver board.Resolver, website string, out 
 		for _, unread := range found.UnreadPages {
 			fmt.Fprintf(out, "not read: %s\n", util.OneLine(unread.Error(), maxWebsiteLineLength))
 		}
+		if err := saveUnsupportedWebsite(ctx, db, website, found, out); err != nil {
+			return fmt.Errorf("discover add: %w", err)
+		}
 		return errNoBoardFound
 	}
 
+	isMoved, err := moveUnsupportedWebsite(ctx, db, website, found)
+	if err != nil {
+		return fmt.Errorf("discover add: %w", err)
+	}
+	if isMoved {
+		printCandidate(out, "candidate added", found.ATS, found.Slug, found.Name)
+		return nil
+	}
 	answer, err := store.AddCandidate(ctx, db, store.NewCandidate{
 		ATS:     found.ATS,
 		Slug:    found.Slug,
@@ -76,12 +89,17 @@ func addBoardOfWebsite(db *sql.DB, resolver board.Resolver, website string, out 
 	if answer != store.NewlyInserted {
 		whatHappened = string(answer) // "already a company"
 	}
-	fmt.Fprintf(out, "%s: %s %s", whatHappened, found.ATS, found.Slug)
-	if found.Name != "" {
-		fmt.Fprintf(out, " (%s)", found.Name)
+	printCandidate(out, whatHappened, found.ATS, found.Slug, found.Name)
+	return nil
+}
+
+// printCandidate prints `candidate added: ashby exampleco (ExampleCo)`.
+func printCandidate(out io.Writer, whatHappened, ats, slug, name string) {
+	fmt.Fprintf(out, "%s: %s %s", whatHappened, ats, slug)
+	if name != "" {
+		fmt.Fprintf(out, " (%s)", name)
 	}
 	fmt.Fprintln(out)
-	return nil
 }
 
 // loadResolver builds the Resolver from the config file: its limit and the

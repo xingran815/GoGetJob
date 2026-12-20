@@ -2,6 +2,8 @@
 // vets the boards that wait as candidates, slowly and never during a poll, adds
 // approved ones (#101) and tells the owner (#102):
 //
+//	boards without a client that have one now ──▶ new candidates (#104)
+//	        │
 //	candidates that are due, oldest first
 //	        │
 //	one worker per ATS ──▶ match.VetCandidate ──▶ the result is saved
@@ -12,8 +14,8 @@
 //	        │
 //	Summary
 //
-// The rules and their tests are in run_test.go, add_test.go and
-// messages_test.go.
+// The rules and their tests are in run_test.go, add_test.go, messages_test.go
+// and unsupported_test.go.
 package discover
 
 import (
@@ -102,12 +104,13 @@ func (s *Summary) add(worker Summary) {
 	s.StoppedHosts += worker.StoppedHosts
 }
 
-// Run vets the candidates that are due at now, the time of the run, then adds
-// approved boards to the company list (addApprovedBoards) and tells the owner
-// (sendMessages). The Summary is right also beside an error, which is always
-// about the database or the poll lock, never about a board or a message. A
-// cancelled ctx ends the run early and is no error: a board whose vet was cut
-// off keeps its old row, no further board is added and no message is sent.
+// Run moves the unsupported boards that have a client now to the new ones
+// (moveSupportedCandidates), vets the candidates that are due at now, the time
+// of the run, then adds approved boards to the company list (addApprovedBoards)
+// and tells the owner (sendMessages). The Summary is right also beside an error,
+// which is always about the database or the poll lock, never about a board or a
+// message. A cancelled ctx ends the run early and is no error: a board whose vet
+// was cut off keeps its old row, no further board is added and no message is sent.
 //
 // It works in rounds. A board that is left out because its host answered 429
 // does not count for MaxBoardsPerRun: the next round takes another one instead.
@@ -122,6 +125,9 @@ func Run(ctx context.Context, db *sql.DB, cfg Config, now time.Time) (Summary, e
 			return Summary{}, err
 		}
 		gate = lock
+	}
+	if err := moveSupportedCandidates(ctx, db, cfg.Vet.Sources); err != nil && ctx.Err() == nil {
+		return Summary{}, err
 	}
 	due, err := store.LoadDueCandidates(ctx, db, now)
 	if ctx.Err() != nil {

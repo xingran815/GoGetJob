@@ -22,7 +22,8 @@ import (
 //   - the board found on the website becomes a candidate: status new, source
 //     "manual", website as typed, name from the page;
 //   - a board that is a company or a candidate already only gets a line;
-//   - no board: the lines say so, the exit code is 1 and nothing is stored.
+//   - no board: the lines say so, the exit code is 1 and the website is saved
+//     as unsupported (#104; rules: discover_unsupported_test.go).
 //
 // How a board is found: internal/board/resolve_test.go. All sites are made up
 // and answer inside the test.
@@ -108,12 +109,12 @@ func TestDiscoverAdd_ACompanyIsNoNewCandidate(t *testing.T) {
 	}
 }
 
-func TestDiscoverAdd_NoBoardIsAnErrorAndStoresNothing(t *testing.T) {
+func TestDiscoverAdd_NoBoardIsAnErrorAndNoNewCandidate(t *testing.T) {
 	const website = "https://www.example.com/"
 	tests := []struct {
 		name        string
 		page        string
-		wantPrinted string
+		wantPrinted string // before the line about the saved candidate
 	}{
 		{"nothing at all", "<p>Hello</p>", "no board found for https://www.example.com/\n"},
 		{"a job system without a client", `<a href="https://jobs.example-ats.test/example-co">Jobs</a>`,
@@ -129,7 +130,8 @@ func TestDiscoverAdd_NoBoardIsAnErrorAndStoresNothing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
 			printed, err := runAdd(db, website, websiteTransport{website: tt.page, website + "broken-jobs": brokenPage})
-			if !errors.Is(err, errNoBoardFound) || printed != tt.wantPrinted {
+			beforeSaved, _, _ := strings.Cut(printed, "unsupported candidate added: ")
+			if !errors.Is(err, errNoBoardFound) || beforeSaved != tt.wantPrinted || strings.ContainsAny(printed, "\x1b\u009b") {
 				t.Errorf("printed %q, %v; want %q", printed, err, tt.wantPrinted)
 			}
 			if candidates := listNewCandidates(t, db); len(candidates) != 0 {
