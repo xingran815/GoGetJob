@@ -68,10 +68,16 @@ func ReadAddress(sources map[string]source.Source, address *url.URL) (ats, slug 
 		}
 		ats, slug = "workday", workday[1]+"/"+workday[2]+"/"+pathWord(path[0])
 	}
-	if ats == "" || address.User != nil || !isUsableSlug(slug) || ats != "workday" && strings.Contains(slug, "/") || CheckSlug(sources, ats, slug) != nil {
+	if ats == "" || address.User != nil || !isSlugOf(sources, ats, slug) {
 		return "", "", false
 	}
 	return ats, slug, true
+}
+
+// isSlugOf reports whether slug, found on a website, can name a board of ats.
+func isSlugOf(sources map[string]source.Source, ats, slug string) bool {
+	mayHaveSlash := ats == "workday" || ats == "jsonld"
+	return isUsableSlug(slug) && (mayHaveSlash || !strings.Contains(slug, "/")) && CheckSlug(sources, ats, slug) == nil
 }
 
 // pathWord returns one part of a path without its escapes, "" when it names no

@@ -70,7 +70,9 @@ go run ./cmd/gogetjob company activate <id>     # the poll reads the board again
 go run ./cmd/gogetjob discover import <file>    # load a list of boards as candidates; sends no request
                                                 # one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt
 go run ./cmd/gogetjob discover add <url>        # find a company's job board from its website (https) and add it as a candidate
-                                                # real requests to the website, at most resolve_max_requests; no board: exit code 1
+                                                # real requests to the website, at most resolve_max_requests; no board: exit code 1, and the website is kept as unsupported
+go run ./cmd/gogetjob discover unsupported      # count the companies per job system the tool has no client for; sends no request
+                                                # with a system (or custom) after it: list its companies
 go run ./cmd/gogetjob discover           # vet the candidates that are due: reads each board once, slowly (real requests), never during a poll
                                          # then adds approved boards to the company list, at most max_adds_per_day; -no-add: adds none
                                          # with the two TELEGRAM_ variables set, it sends which boards it added and asks about boards with few passes, at most max_asks_per_run

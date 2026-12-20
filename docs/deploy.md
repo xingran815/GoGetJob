@@ -516,7 +516,10 @@ ssh <vm> 'cd gogetjob && bin/gogetjob discover add https://www.example.com'
 | `no board found for https://www.example.com` | 1 |
 | `discover add: https://www.example.com: unexpected status 404`: the website cannot be read | 1 |
 
-- After `no board found` there can be more lines. `job system: jobs.example-ats.test`:
+- After `no board found` the website is kept for the day a client exists (next
+  section): `unsupported candidate added: example-ats.test https://… (ExampleCo)`,
+  or `… changed: …` or `already a candidate: …`.
+- There can be more lines. `job system: jobs.example-ats.test`:
   the website uses a job system the tool has no client for. `not read: …`: a
   careers page that could not be read, so the board may be there.
 - `scheme "http", want https`: type the address with `https://`.
@@ -527,6 +530,32 @@ ssh <vm> 'cd gogetjob && bin/gogetjob discover add https://www.example.com'
   removes it. The right one: `company add`.
 - Key in `config.yaml`, block `discover`, optional: `resolve_max_requests` (5).
   Add it on the VM only after the binary that knows it is deployed.
+
+## Companies whose job system has no client (#104)
+
+```bash
+ssh <vm> 'cd gogetjob && bin/gogetjob discover unsupported'
+ssh <vm> 'cd gogetjob && bin/gogetjob discover unsupported example-ats.test'
+```
+
+The first one counts the companies that `discover add` found no board for, per job
+system, most companies first. The second one lists those of one system: name,
+website, address of the jobs. Both send no request.
+
+```
+example-ats.test     14
+custom               9
+other-ats.test       3
+```
+
+- `custom`: the jobs are on the company's own site, or the website points to no
+  job system.
+- After the deploy of a new client, the next `gogetjob discover` moves the
+  companies whose saved address is a board of that client to the boards to vet.
+  The log says `discover: 14 unsupported boards have a client now and are new;
+  0 stay, because …`.
+- Companies that are still listed then have only their careers page or website as
+  address: run `discover add <website>` again for them.
 
 ## Word lists for new job boards (#99)
 

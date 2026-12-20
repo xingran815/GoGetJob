@@ -34,6 +34,10 @@ type Resolution struct {
 	Name        string  // title of the first page, else the website's host; "" when the address itself is a board
 	JobSystem   string  // without a board: host of the job system that the pages point to, as they wrote it; "" = none
 	UnreadPages []error // without a board: the careers pages that could not be read, and why
+
+	// Without a board: where its jobs are, "" = not known. Both without "#part".
+	JobSystemPage string // the page of the company on JobSystem
+	CareersPage   string // on the company's own site
 }
 
 // Resolve looks for the board of website, an https address:
@@ -79,6 +83,7 @@ func (r Resolver) Resolve(ctx context.Context, website string) (Resolution, erro
 	if search.jobList != "" {
 		return Resolution{ATS: "jsonld", Slug: search.jobList, Name: search.found.Name}, nil
 	}
+	search.found.CareersPage = search.careersPage()
 	return search.found, nil
 }
 
@@ -136,6 +141,20 @@ func shownAddress(address *url.URL) string {
 	return util.Truncate(address.Redacted(), 300)
 }
 
+// careersPage returns the first careers page of the website that can be stored,
+// which may be the website itself; "" = none.
+func (s *websiteSearch) careersPage() string {
+	for i, page := range s.toRead {
+		if i == 0 && !isAboutJobs(page.Path) {
+			continue
+		}
+		if address := storableAddress(page); address != "" {
+			return address
+		}
+	}
+	return ""
+}
+
 // searchPage looks for a board on page, else it saves its careers links, the
 // job system it points to, and whether it is a job list.
 func (s *websiteSearch) searchPage(page source.Page, isFirst bool) {
@@ -190,12 +209,14 @@ func (s *websiteSearch) foundBoard(address *url.URL) bool {
 	return isBoard
 }
 
-// isKnown reports whether link is the page it stands on or in toRead already,
-// also when it is written with or without "www." or a slash at the end.
+// pageKey is the same text for every way to write the address of one page: with
+// or without "www." or a slash at the end.
+func pageKey(address *url.URL) string {
+	return siteOf(address) + strings.TrimSuffix(address.EscapedPath(), "/") + "?" + address.RawQuery
+}
+
+// isKnown reports whether link is the page it stands on or in toRead already.
 func (s *websiteSearch) isKnown(link, page *url.URL) bool {
-	pageKey := func(address *url.URL) string {
-		return siteOf(address) + strings.TrimSuffix(address.EscapedPath(), "/") + "?" + address.RawQuery
-	}
 	isLink := func(other *url.URL) bool { return pageKey(other) == pageKey(link) }
 	return isLink(page) || slices.ContainsFunc(s.toRead, isLink)
 }
@@ -209,17 +230,18 @@ func isJobSite(address *url.URL) bool {
 	return slices.ContainsFunc(jobSites, func(site string) bool { return isSameSite(siteOf(address), site) })
 }
 
-// noteJobSystem saves the host of link when it is the first one of another
-// site that is about jobs. "Join" alone does not count there: it is more often
-// a newsletter or a chat.
+// noteJobSystem saves the host and the address of link when it is the first one
+// of another site that is about jobs. "Join" alone does not count there: it is
+// more often a newsletter or a chat. A host without a dot is none: "https://lever/"
+// would give the system the name of a client.
 func (s *websiteSearch) noteJobSystem(link source.PageLink) {
 	host := siteOf(link.URL)
-	isWebAddress := host != "" && (link.URL.Scheme == "https" || link.URL.Scheme == "http")
+	isWebAddress := strings.Contains(host, ".") && (link.URL.Scheme == "https" || link.URL.Scheme == "http")
 	if s.found.JobSystem != "" || !isWebAddress || s.isOnSite(link.URL) || isJobSite(link.URL) {
 		return
 	}
 	if words := strings.ToLower(link.Text + " " + host + " " + link.URL.Path); jobWords.MatchString(splitAddressWords.Replace(words)) {
-		s.found.JobSystem = link.URL.Hostname()
+		s.found.JobSystem, s.found.JobSystemPage = link.URL.Hostname(), companyPage(link.URL)
 	}
 }
 

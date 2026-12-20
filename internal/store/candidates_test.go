@@ -11,6 +11,8 @@ package store
 //     owner approved.
 //   - The owner moves ask to approved or skipped, and between the two until
 //     the board is added. Only an approved board can be marked as added.
+//   - An unsupported row gets the ats and slug of its board, once there is a
+//     client, unless another row or a company has them.
 //   - A refused change leaves the row as it is.
 //
 // All boards here are made up.
@@ -461,6 +463,51 @@ func TestCandidate_UnknownIDIsAnError(t *testing.T) {
 		if !errors.Is(err, ErrUnknownCandidate) {
 			t.Errorf("%s: err = %v, want ErrUnknownCandidate", name, err)
 		}
+	}
+}
+
+func TestUpdateUnsupportedCandidate(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		candidateID int64
+		ats, slug   string
+		status      CandidateStatus
+		wantUpdated bool
+	}{
+		{"its board has a client now", 1, "lever", "free", CandidateNew, true},
+		{"another job system", 1, "other-ats.test", "https://jobs.other-ats.test/acme", CandidateUnsupported, true},
+		{"the board is another candidate", 1, "lever", "taken", CandidateNew, false},
+		{"the board is a company", 1, "ashby", "beta", CandidateNew, false},
+		{"a row that is not unsupported", 2, "lever", "free", CandidateNew, false},
+		{"no such row", 9, "lever", "free", CandidateNew, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := openTestDB(t)
+			mustAddCandidate(t, db, NewCandidate{ATS: "example-ats.test", Slug: "https://jobs.example-ats.test/acme", Name: "Acme", Website: "https://acme.example.com", Source: "manual", IsUnsupported: true})
+			mustAddCandidate(t, db, NewCandidate{ATS: "lever", Slug: "taken", Source: "manual"})
+			mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (1, 'Beta', 'ashby', 'beta')`)
+			want, before := mustLoadCandidate(t, db, 1), dumpTables(t, db)
+
+			isUpdated, err := UpdateUnsupportedCandidate(t.Context(), db, tt.candidateID, tt.ats, tt.slug, tt.status)
+
+			if err != nil || isUpdated != tt.wantUpdated {
+				t.Fatalf("updated = %t, %v; want %t", isUpdated, err, tt.wantUpdated)
+			}
+			if !tt.wantUpdated {
+				if after := dumpTables(t, db); !reflect.DeepEqual(after, before) {
+					t.Errorf("the database changed:\n before %v\n after  %v", before, after)
+				}
+				return
+			}
+			want.ATS, want.Slug, want.Status = tt.ats, tt.slug, tt.status // the name, the website and found_at stay
+			if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
+				t.Errorf("candidate = %+v\n want      %+v", got, want)
+			}
+		})
+	}
+
+	if _, err := UpdateUnsupportedCandidate(t.Context(), openTestDB(t), 1, "example-ats.test", "acme", CandidateNew); !errors.Is(err, ErrUnknownATS) {
+		t.Errorf("new with an unknown ats: err = %v, want ErrUnknownATS", err)
 	}
 }
 

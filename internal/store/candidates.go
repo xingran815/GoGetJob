@@ -214,6 +214,28 @@ func LoadCandidatesToAsk(ctx context.Context, db *sql.DB, limit int) ([]Candidat
 	return toAsk, nil
 }
 
+// LoadUnsupportedCandidates returns the boards the tool has no client for, by
+// name. Of such a row ATS is the job system, Slug the address of the jobs.
+func LoadUnsupportedCandidates(ctx context.Context, db *sql.DB) ([]Candidate, error) {
+	unsupported, err := loadCandidates(ctx, db, `
+		WHERE status = ?
+		ORDER BY name COLLATE NOCASE, id`, CandidateUnsupported)
+	if err != nil {
+		return nil, fmt.Errorf("load unsupported candidates: %w", err)
+	}
+	return unsupported, nil
+}
+
+// LoadCandidatesWithWebsite returns the candidates that were found through a
+// website, oldest first.
+func LoadCandidatesWithWebsite(ctx context.Context, db *sql.DB) ([]Candidate, error) {
+	candidates, err := loadCandidates(ctx, db, `WHERE website IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("load candidates with a website: %w", err)
+	}
+	return candidates, nil
+}
+
 // loadCandidates returns the candidates that whereAndOrder, the end of a
 // SELECT, names.
 func loadCandidates(ctx context.Context, db *sql.DB, whereAndOrder string, args ...any) ([]Candidate, error) {
@@ -232,6 +254,28 @@ func loadCandidates(ctx context.Context, db *sql.DB, whereAndOrder string, args 
 		candidates = append(candidates, candidate)
 	}
 	return candidates, rows.Err()
+}
+
+// UpdateUnsupportedCandidate gives an unsupported row another ats and slug:
+// those of its board, with the status new, or those of another job system, with
+// the status unsupported. Nothing changes, and isUpdated is false, when the row
+// is not unsupported, or when companies or another candidate has (ats, slug).
+// For the status new, an ats not in KnownATS is ErrUnknownATS.
+func UpdateUnsupportedCandidate(ctx context.Context, db *sql.DB, candidateID int64, ats, slug string, status CandidateStatus) (isUpdated bool, err error) {
+	if status != CandidateUnsupported && !slices.Contains(knownATS, ats) {
+		return false, fmt.Errorf("update unsupported candidate %d: %w %q", candidateID, ErrUnknownATS, ats)
+	}
+	updated, err := changedRows(db.ExecContext(ctx, `
+		UPDATE candidates
+		SET ats = ?1, slug = ?2, status = ?3
+		WHERE id = ?4 AND status = ?5
+		  AND NOT EXISTS (SELECT 1 FROM companies WHERE ats = ?1 AND ats_slug = ?2)
+		  AND NOT EXISTS (SELECT 1 FROM candidates AS other WHERE other.ats = ?1 AND other.slug = ?2 AND other.id <> ?4)`,
+		ats, slug, status, candidateID, CandidateUnsupported))
+	if err != nil {
+		return false, fmt.Errorf("update unsupported candidate %d: %w", candidateID, err)
+	}
+	return updated > 0, nil
 }
 
 // VetResult is what one vet of a board found.
