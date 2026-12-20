@@ -550,7 +550,7 @@ Once, after the deploy of the binary and of `profile/discover.yaml`, make
 #!/bin/sh
 # One discovery run; never two at once. Cron calls it.
 cd "$HOME/gogetjob" || exit 1
-[ -f .env ] && { set -a; . ./.env; set +a; }
+[ -f .env ] && { set -a; . ./.env; set +a; unset ANTHROPIC_API_KEY; }
 exec flock -n data/discover.lock bin/gogetjob discover >> logs/discover.log 2>&1
 ```
 
@@ -561,15 +561,17 @@ and a cron line (`crontab -e`), here every 6 hours:
 ```
 
 - **A `discover.sh` from before #102 lacks the `.env` line**: add it, or no
-  message is sent.
+  message is sent. It drops the API key again: a discovery run scores nothing, so
+  the Python worker for Workday need not see it.
 - **Telegram** (the bot of "Telegram alerts" above), all silent: one message when
   boards were added, and at most `max_asks_per_run` (10) questions about boards
   with fewer than `strong_passes` passes.
   - "Add": a later discovery run adds the board, after those with more passes.
     "Skip": never. The message shows the choice and a button to change it, until
     the board is added.
-  - `gogetjob serve` receives the taps: deploy it first, `migrate` before its
-    restart. An older `serve` answers "this button does not work".
+  - `gogetjob serve` receives the taps. After the deploy, `migrate` and restart it
+    before the first discovery run: the old one answers "this button does not
+    work".
   - Neither variable set: the log says `no messages are sent: Telegram is not set
     up`. Only one set: `discover` does not start.
   - `… was not sent: telegram: …`: the exit code stays 0. A question is asked again
@@ -579,7 +581,7 @@ and a cron line (`crontab -e`), here every 6 hours:
   with one request each take about 50 minutes; one Workday board can need 200
   requests, about 25 minutes.
 - **The poll goes first.** While `poll.sh` holds `data/poll.lock`, `discover`
-  sends nothing and looks again every 30 s. The log says `discover: a poll is
+  asks no board and looks again every 30 s. The log says `discover: a poll is
   running`. A poll started by hand without `flock` is not seen.
 - **Change `flock -n` to `flock -w 5` in `poll.sh`** (wait up to 5 s), if it is
   older than #100. A look at the lock takes some microseconds; with `-n`, a poll

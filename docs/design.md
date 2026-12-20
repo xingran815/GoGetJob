@@ -333,6 +333,8 @@ once the board is in the company list, also by hand: "Already added", nothing ch
 
 - When the vet stopped at `max_jds_per_board`, the first line of a question ends
   with `2 pass, 200 of 640 JDs read`.
+- A question about a `jsonld` board has a second line, `Site: jobs.example.com`: it
+  can be any website, and its name is only what the imported list claims.
 - `asked_at` is set after the send that worked. A failed question is asked again
   in the next run; the message about added boards is not repeated. After a
   failure that the next message would hit too (Telegram is down, a 429), the run

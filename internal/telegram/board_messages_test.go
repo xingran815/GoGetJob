@@ -6,7 +6,8 @@ package telegram
 //   - The report names each added board: name (or slug), ATS, passes of jobs. A
 //     line per reason says how many boards wait.
 //   - The question names the board and its examples. When the vet stopped at the
-//     JD limit, it says how many job descriptions were read instead.
+//     JD limit, it says how many job descriptions were read instead. Of a
+//     JSON-LD board, which can be any website, it also names the site.
 //   - Both are silent and plain text: what a board writes stays on its line, is
 //     never markup, and is cut. Neither is ever too long for Telegram.
 //   - A failure is an error like that of an alert (sortAnswer), without the
@@ -86,6 +87,8 @@ func TestBuildQuestion(t *testing.T) {
 		{"no name, an example without a place", func(c *store.Candidate) {
 			c.Name, c.Examples = "", []store.VetExample{{Title: "Platform Engineer"}}
 		}, boardMessage{"New board? examplesoft · lever · 2 of 85 jobs pass\n· Platform Engineer", []messageButton{add, skip}}},
+		{"a JSON-LD board", func(c *store.Candidate) { c.ATS, c.Slug = "jsonld", "https://jobs.example.com/sitemap.xml" },
+			boardMessage{"New board? ExampleSoft · jsonld · 2 of 85 jobs pass\nSite: jobs.example.com" + examples, []messageButton{add, skip}}},
 		{"after Add", func(c *store.Candidate) { c.Status = store.CandidateApproved },
 			boardMessage{"New board? ExampleSoft · lever · 2 of 85 jobs pass" + examples + "\nAdded to the queue",
 				[]messageButton{{Text: "Skip instead", TapData: "skip_board:17"}}}},

@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/url"
 
 	"gogetjob/internal/discover"
 	"gogetjob/internal/match"
@@ -111,13 +112,18 @@ func buildAddedReport(report discover.AddedReport) boardMessage {
 //	skipped   … Skipped              [ Add instead ]
 //
 // When the vet stopped at the JD limit, the first line ends with
-// "2 pass, 200 of 640 JDs read".
+// "2 pass, 200 of 640 JDs read". A JSON-LD board gets a second line,
+// "Site: jobs.example.com": it can be any website, and its name is only what the
+// imported list claims.
 func buildQuestion(candidate store.Candidate) boardMessage {
 	passes := fmt.Sprintf("%d of %d jobs pass", candidate.Passes, candidate.JobsSeen)
 	if candidate.IsStoppedAtJDLimit {
 		passes = fmt.Sprintf("%d pass, %d of %d JDs read", candidate.Passes, candidate.JDsRead, candidate.JobsSeen)
 	}
 	lines := []string{"New board? " + joinParts(boardName(candidate), candidate.ATS, passes)}
+	if site, err := url.Parse(candidate.Slug); err == nil && candidate.ATS == "jsonld" {
+		lines = append(lines, labelLine("Site", toShortLine(site.Host, maxBoardNameLength)))
+	}
 	for _, example := range candidate.Examples {
 		line := "· " + toShortLine(example.Title, maxTitleLength)
 		if location := toShortLine(example.Location, maxLocationLength); location != "" {
