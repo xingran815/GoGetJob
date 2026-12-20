@@ -10,6 +10,8 @@
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
 //	                   (the page /companies of serve does it too)
+//	gogetjob discover  discover import <file>: load a list of job boards as
+//	                   candidates for the company list; sends no request
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
 //	                   only); never migrates the database. Its page
@@ -37,7 +39,7 @@ func main() {
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|discover|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N[,N...]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
@@ -143,6 +145,12 @@ func main() {
 		// sends requests: it reads the board's list once (describeList).
 		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
 		if err := runCompany(context.Background(), db, sources, flag.Args()[1:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+	case "discover":
+		// The clients only check the slugs here.
+		sources := initSources(nil, 0, nil, source.JSONLDConfig{})
+		if err := runDiscover(context.Background(), db, sources, flag.Args()[1:], os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "serve":
