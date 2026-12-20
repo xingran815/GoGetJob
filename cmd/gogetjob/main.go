@@ -16,7 +16,9 @@
 //	                   discover import <file>: load a list of job boards as
 //	                   candidates; sends no request;
 //	                   discover add <url>: find the job board of a company
-//	                   from its website and add it as a candidate
+//	                   from its website and add it as a candidate;
+//	                   discover unsupported: count the companies per job
+//	                   system without a client
 //	gogetjob serve     web UI on serve.addr, and the taps on the buttons of
 //	                   the Telegram alerts (systemd, always on, Tailscale
 //	                   only); never migrates the database. Its page
