@@ -271,8 +271,10 @@ unsupported ── `slug` is a board address now (`board.ReadAddress`), or ─�
   that another company has already, names no company: then it is the careers page.
 - A new client needs its hosts in `board.ReadAddress`; then its companies move.
 - The same website is saved once, with or without `www.` or a slash at the end. A
-  second `discover add` can name the job system of the row, or turn it into the
-  board that was found. It never goes back to `custom`.
+  second `discover add` can name the job system or the careers page of the row, or
+  turn it into the board that was found. It never goes back to `custom`. Two pages
+  of one site (`/` and `/en`) are two websites, because one host can have many
+  companies; they become one row only when they name the same address of the jobs.
 - A row whose board is a candidate or a company already stays `unsupported` and
   in the count. The log of each run says how many.
 - A website whose first page cannot be read is not saved.

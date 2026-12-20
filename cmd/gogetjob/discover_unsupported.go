@@ -80,7 +80,7 @@ func printCompaniesOfSystem(out io.Writer, unsupported []store.Candidate, system
 
 // saveUnsupportedWebsite saves a website without a board as an unsupported
 // candidate and prints what happened. A website is saved once: a second call
-// only changes a row that is still unsupported, and only to a job system, so a
+// only changes a row that is still unsupported, and only when it found more: a
 // page that cannot be read today takes nothing away.
 func saveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, found board.Resolution, out io.Writer) error {
 	candidates, err := store.LoadCandidatesWithWebsite(ctx, db)
@@ -91,7 +91,8 @@ func saveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, fou
 
 	saved, isSaved := findWebsite(candidates, website)
 	if isSaved {
-		if saved.Status == store.CandidateUnsupported && system != board.CustomSystem && (saved.ATS != system || saved.Slug != address) {
+		foundMore := system != board.CustomSystem || saved.ATS == board.CustomSystem && found.CareersPage != ""
+		if foundMore && (saved.ATS != system || saved.Slug != address) {
 			isUpdated, err := store.UpdateUnsupportedCandidate(ctx, db, saved.ID, system, address, store.CandidateUnsupported)
 			if err != nil {
 				return err
@@ -146,25 +147,19 @@ func moveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, fou
 		return false, err
 	}
 	saved, isSaved := findWebsite(candidates, website)
-	if !isSaved || saved.Status != store.CandidateUnsupported {
+	if !isSaved {
 		return false, nil
 	}
 	return store.UpdateUnsupportedCandidate(ctx, db, saved.ID, found.ATS, found.Slug, store.CandidateNew)
 }
 
 // findWebsite returns the candidate that was found through website, however its
-// address was typed; the unsupported one when there are more.
+// address was typed.
 func findWebsite(candidates []store.Candidate, website string) (saved store.Candidate, isSaved bool) {
 	for _, candidate := range candidates {
-		if !board.IsSamePage(candidate.Website, website) {
-			continue
-		}
-		if candidate.Status == store.CandidateUnsupported {
+		if board.IsSamePage(candidate.Website, website) {
 			return candidate, true
 		}
-		if !isSaved {
-			saved, isSaved = candidate, true
-		}
 	}
-	return saved, isSaved
+	return store.Candidate{}, false
 }

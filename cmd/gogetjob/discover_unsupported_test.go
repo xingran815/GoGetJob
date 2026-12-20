@@ -15,8 +15,8 @@ import (
 // Rules for the companies whose job system has no client (#104):
 //   - `discover add` saves a website without a board as unsupported: the job
 //     system, or "custom", and the address of the jobs;
-//   - the same website is saved once. A second add can only name the job system
-//     of a row, or turn it into the board that was found;
+//   - the same website is saved once. A second add can only say more about
+//     where the jobs are, or turn the row into the board that was found;
 //   - `discover unsupported` counts them per system, most companies first;
 //     with a system it lists its companies by name.
 
@@ -113,6 +113,11 @@ func TestDiscoverAdd_AWebsiteWithoutABoardIsSavedOnce(t *testing.T) {
 		{"nothing changed", jobsLink, "", jobsLink, "already a candidate: example-ats.test " + exampleJobs + " (example.com)\n", withSystem},
 		{"typed in another way", "", "https://example.com", "", "already a candidate: custom " + exampleWebsite + " (example.com)\n", custom},
 		{"now it names a job system", "", "", jobsLink, "unsupported candidate changed: example-ats.test " + exampleJobs + " (example.com)\n", withSystem},
+		{"now it names another page of the job system", jobsLink, "", `<a href="` + exampleJobs + `-group">Jobs</a>`, "unsupported candidate changed: example-ats.test " + exampleJobs + "-group (example.com)\n",
+			"unsupported example-ats.test " + exampleJobs + "-group|example.com|" + exampleWebsite + "|manual\n"},
+		{"now it has a careers page", "", "", `<a href="/careers">Careers</a>`, "unsupported candidate changed: custom " + exampleWebsite + "careers (example.com)\n",
+			"unsupported custom " + exampleWebsite + "careers|example.com|" + exampleWebsite + "|manual\n"},
+		{"now it has only a careers page", jobsLink, "", `<a href="/careers">Careers</a>`, "already a candidate: example-ats.test " + exampleJobs + " (example.com)\n", withSystem},
 		{"now it names none", jobsLink, "", "", "already a candidate: example-ats.test " + exampleJobs + " (example.com)\n", withSystem},
 	}
 	for _, tt := range tests {
@@ -149,21 +154,22 @@ func TestDiscoverAdd_AWebsiteWithoutABoardIsSavedOnce(t *testing.T) {
 	t.Run("two companies with one link to the job system are two candidates", func(t *testing.T) {
 		db := newTestDB(t)
 		for _, website := range []string{exampleWebsite, "https://www.example.org/"} {
-			addWithoutBoard(t, db, website, websiteTransport{website: `<a href="https://example-ats.test/jobs">Jobs</a>`})
+			addWithoutBoard(t, db, website, websiteTransport{website: `<a href="https://example-ats.test/jobs">Jobs</a><a href="/careers">Careers</a>`})
 		}
 		want := "unsupported example-ats.test https://example-ats.test/jobs|example.com|" + exampleWebsite + "|manual\n" +
-			"unsupported example-ats.test https://www.example.org/|example.org|https://www.example.org/|manual\n"
+			"unsupported example-ats.test https://www.example.org/careers|example.org|https://www.example.org/|manual\n"
 		if got := listCandidates(t, db); got != want {
 			t.Errorf("candidates = %q\n want %q", got, want)
 		}
 	})
 	t.Run("two pages of one website with one job system page are one candidate", func(t *testing.T) {
 		db := newTestDB(t)
+		var printed string
 		for _, website := range []string{exampleWebsite, exampleWebsite + "about"} {
-			addWithoutBoard(t, db, website, websiteTransport{website: jobsLink})
+			printed = addWithoutBoard(t, db, website, websiteTransport{website: jobsLink})
 		}
-		if got := listCandidates(t, db); got != withSystem {
-			t.Errorf("candidates = %q\n want %q", got, withSystem)
+		if got := listCandidates(t, db); got != withSystem || !strings.Contains(printed, "\nalready a candidate: ") {
+			t.Errorf("printed %q; candidates = %q\n want %q", printed, got, withSystem)
 		}
 	})
 }

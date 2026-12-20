@@ -7,6 +7,7 @@ package board
 //	later    an address that a new client knows becomes a board
 
 import (
+	"strings"
 	"testing"
 
 	"gogetjob/internal/source"
@@ -34,7 +35,7 @@ func TestSystemName(t *testing.T) {
 
 func TestResolve_SaysWhereTheJobsAreWhenThereIsNoBoard(t *testing.T) {
 	const jobSystemPage = "https://jobs.example-ats.test/example-co"
-	careersLink := `<a href="/careers#open">Careers</a>`
+	const careersLink = `<a href="/careers#open">Careers</a>`
 	tests := []struct {
 		name              string
 		website           string
@@ -50,6 +51,8 @@ func TestResolve_SaysWhereTheJobsAreWhenThereIsNoBoard(t *testing.T) {
 		{"a careers page that leads to a job system", homeURL, map[string]string{homeURL: careersLink, careersURL + "#open": "→ " + jobSystemPage}, jobSystemPage, careersURL},
 		{"a company with its own host on the job system", homeURL, map[string]string{homeURL: `<a href="https://example-co.example-ats.test">Jobs</a>`}, "https://example-co.example-ats.test", ""},
 		{"the home page of a job system names no company", homeURL, map[string]string{homeURL: `<a href="https://www.example-ats.test/">Jobs</a>`}, "", ""},
+		{"a home page with the company in the query", homeURL, map[string]string{homeURL: `<a href="https://example-ats.test/?jobs=example-co">Jobs</a>`}, "https://example-ats.test/?jobs=example-co", ""},
+		{"an endless address is not kept", homeURL, map[string]string{homeURL: `<a href="` + jobSystemPage + strings.Repeat("a", 500) + `">Jobs</a>`}, "", ""},
 		{"an address with a password is not kept", homeURL, map[string]string{homeURL: `<a href="https://me:secret@jobs.example-ats.test/example-co">Jobs</a>`}, "", ""},
 	}
 	for _, tt := range tests {
@@ -75,6 +78,7 @@ func TestReadUnsupported(t *testing.T) {
 		{"an address that is no board", "example-ats.test", "https://jobs.example-ats.test/example-co", "", ""},
 		{"a system that is a known ATS now", "lever", "example-co", "lever", "example-co"},
 		{"a known ATS, but the address names no slug", "lever", "https://www.example.com/careers", "", ""},
+		{"a system whose slug is an address", "jsonld", "https://www.example.com/careers", "jsonld", "https://www.example.com/careers"},
 		{"a known ATS whose client refuses the slug", "workday", "example-co", "", ""},
 		{"an unknown ATS with a slug", "example-ats.test", "example-co", "", ""},
 		{"a broken address", "custom", "https://exa mple/%zz", "", ""},
@@ -95,7 +99,7 @@ func TestIsSamePage(t *testing.T) {
 			t.Errorf("%s is another page than www.example.com, want the same", other)
 		}
 	}
-	for _, other := range []string{"https://example.com/about", "https://example.org", "https://jobs.example.com", "https://%zz", ""} {
+	for _, other := range []string{"https://example.com/about", "https://example.org", "https://jobs.example.com", "https://example.com/?company=2", "https://%zz", ""} {
 		if IsSamePage("https://www.example.com/", other) {
 			t.Errorf("%q is the same page as www.example.com, want another", other)
 		}
