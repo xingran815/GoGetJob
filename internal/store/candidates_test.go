@@ -1,0 +1,425 @@
+package store
+
+// Rules of the candidates (issue #97), checked here:
+//
+//   - A board is added once: not when it is a company or a candidate already.
+//   - Only an unsupported candidate may name an ATS the tool has no client for.
+//   - Due for a vet, oldest found first: new; or no_match and incomplete once
+//     next_vet_at has come.
+//   - The result of a vet decides the status and the date of the next vet. It
+//     never changes a skipped, an added or an unsupported row, nor one the
+//     owner approved.
+//   - The owner moves ask to approved or skipped, and between the two until
+//     the board is added. Only an approved board can be marked as added.
+//   - A refused change leaves the row as it is.
+//
+// All boards here are made up.
+
+import (
+	"database/sql"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+)
+
+var (
+	// foundAt and vettedAt are on a clock one hour ahead: stored is UTC.
+	foundAt  = time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("an hour ahead of UTC", 3600))
+	vettedAt = time.Date(2026, 12, 20, 11, 0, 0, 0, time.FixedZone("an hour ahead of UTC", 3600))
+
+	foundAtSaved  = "2026-12-01T08:00:00Z"
+	vettedAtSaved = "2026-12-20T10:00:00Z"
+
+	testVetRules = VetRules{StrongPasses: 5, RevetAfter: 90 * 24 * time.Hour, RetryAfter: 24 * time.Hour}
+)
+
+var acmeBoard = NewCandidate{ATS: "lever", Slug: "acme", Name: "Acme", Website: "https://acme.example.com", Source: "file:boards.txt"}
+
+func mustAddCandidate(t *testing.T, db *sql.DB, board NewCandidate) {
+	t.Helper()
+	answer, err := AddCandidate(t.Context(), db, board, foundAt)
+	if err != nil || answer != CandidateInserted {
+		t.Fatalf("AddCandidate(%+v) = %q, %v; want %q", board, answer, err, CandidateInserted)
+	}
+}
+
+func mustSaveVetResult(t *testing.T, db *sql.DB, candidateID int64, result VetResult) {
+	t.Helper()
+	if _, err := SaveVetResult(t.Context(), db, candidateID, result, testVetRules, vettedAt); err != nil {
+		t.Fatalf("SaveVetResult(candidate %d, %+v): %v", candidateID, result, err)
+	}
+}
+
+func mustLoadCandidate(t *testing.T, db *sql.DB, candidateID int64) Candidate {
+	t.Helper()
+	candidate, err := LoadCandidate(t.Context(), db, candidateID)
+	if err != nil {
+		t.Fatalf("LoadCandidate(%d): %v", candidateID, err)
+	}
+	return candidate
+}
+
+// ---------------------------------------------------------------------------
+// 1. Adding a candidate
+// ---------------------------------------------------------------------------
+
+func TestAddCandidate_ThreeAnswers(t *testing.T) {
+	db := openTestDB(t)
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug, active) VALUES (1, 'Beta', 'ashby', 'beta', 0)`)
+	mustAddCandidate(t, db, acmeBoard)
+	before := dumpTables(t, db)
+
+	tests := []struct {
+		name  string
+		board NewCandidate
+		want  AddCandidateAnswer
+	}{
+		{"same ats and slug as a candidate", NewCandidate{ATS: "lever", Slug: "acme", Name: "Other name", Source: "manual"}, AlreadyCandidate},
+		{"same ats and slug as a company, also one that is off", NewCandidate{ATS: "ashby", Slug: "beta", Source: "manual"}, AlreadyCompany},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			answer, err := AddCandidate(t.Context(), db, tt.board, vettedAt)
+			if err != nil || answer != tt.want {
+				t.Errorf("AddCandidate = %q, %v; want %q", answer, err, tt.want)
+			}
+			if after := dumpTables(t, db); !reflect.DeepEqual(after, before) {
+				t.Errorf("the database changed:\n before %v\n after  %v", before, after)
+			}
+		})
+	}
+
+	t.Run("same slug on another ats is another board", func(t *testing.T) {
+		mustAddCandidate(t, db, NewCandidate{ATS: "ashby", Slug: "acme", Source: "manual"})
+	})
+	t.Run("the inserted row", func(t *testing.T) {
+		want := Candidate{ID: 1, ATS: "lever", Slug: "acme", Name: "Acme", Website: "https://acme.example.com",
+			Source: "file:boards.txt", Status: CandidateNew, Examples: []VetExample{}, FoundAt: foundAtSaved}
+		if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
+			t.Errorf("candidate = %+v\n want      %+v", got, want)
+		}
+	})
+}
+
+// An added board is in both tables: the company counts.
+func TestAddCandidate_AnAddedBoardIsACompany(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (1, 'Acme', 'lever', 'acme')`)
+
+	answer, err := AddCandidate(t.Context(), db, acmeBoard, vettedAt)
+	if err != nil || answer != AlreadyCompany {
+		t.Errorf("AddCandidate = %q, %v; want %q", answer, err, AlreadyCompany)
+	}
+}
+
+func TestAddCandidate_OnlyAnUnsupportedOneNamesAnyATS(t *testing.T) {
+	db := openTestDB(t)
+	board := NewCandidate{ATS: "example-ats.test", Slug: "https://acme.example.com/careers", Source: "manual"}
+
+	if _, err := AddCandidate(t.Context(), db, board, foundAt); !errors.Is(err, ErrUnknownATS) {
+		t.Errorf("unknown ats: err = %v, want ErrUnknownATS", err)
+	}
+	if rows := dumpTables(t, db)["candidates"]; len(rows) != 0 {
+		t.Errorf("candidates = %v, want no row", rows)
+	}
+
+	board.IsUnsupported = true
+	mustAddCandidate(t, db, board)
+	if got := mustLoadCandidate(t, db, 1); got.Status != CandidateUnsupported || got.ATS != board.ATS {
+		t.Errorf("candidate = %+v, want ats %q and status unsupported", got, board.ATS)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2. Due for a vet
+// ---------------------------------------------------------------------------
+
+func TestLoadDueCandidates(t *testing.T) {
+	const (
+		past   = "2026-12-20T09:59:59Z"
+		future = "2026-12-20T10:00:01Z"
+	)
+	db := openTestDB(t)
+	// The names say what is expected; the ids are not in the order of found_at.
+	mustExec(t, db, `INSERT INTO candidates (id, ats, slug, source, status, found_at, next_vet_at) VALUES
+		(1, 'lever', 'fifth: found last',           'manual', 'new',         '2026-12-09T00:00:00Z', NULL),
+		(2, 'lever', 'third: date has come',        'manual', 'no_match',    '2026-12-03T00:00:00Z', ?1),
+		(3, 'lever', 'first: found first',          'manual', 'incomplete',  '2026-12-01T00:00:00Z', ?1),
+		(4, 'lever', 'second: date is now',         'manual', 'incomplete',  '2026-12-02T00:00:00Z', ?2),
+		(5, 'lever', 'fourth: same time, later id', 'manual', 'new',         '2026-12-03T00:00:00Z', NULL),
+		(6, 'lever', 'not yet (no_match)',          'manual', 'no_match',    '2026-11-01T00:00:00Z', ?3),
+		(7, 'lever', 'not yet (incomplete)',        'manual', 'incomplete',  '2026-11-01T00:00:00Z', ?3),
+		(8, 'lever', 'never: ask',                  'manual', 'ask',         '2026-11-01T00:00:00Z', ?1),
+		(9, 'lever', 'never: approved',             'manual', 'approved',    '2026-11-01T00:00:00Z', ?1),
+		(10, 'lever', 'never: skipped',             'manual', 'skipped',     '2026-11-01T00:00:00Z', ?1),
+		(11, 'lever', 'never: added',               'manual', 'added',       '2026-11-01T00:00:00Z', ?1),
+		(12, 'x.test', 'never: unsupported',        'manual', 'unsupported', '2026-11-01T00:00:00Z', ?1)`,
+		past, vettedAtSaved, future)
+
+	due, err := LoadDueCandidates(t.Context(), db, vettedAt)
+	if err != nil {
+		t.Fatalf("LoadDueCandidates: %v", err)
+	}
+	var slugs []string
+	for _, candidate := range due {
+		slugs = append(slugs, candidate.Slug)
+	}
+	want := []string{"first: found first", "second: date is now", "third: date has come", "fourth: same time, later id", "fifth: found last"}
+	if !slices.Equal(slugs, want) {
+		t.Errorf("due = %q\n want %q", slugs, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. The result of a vet
+// ---------------------------------------------------------------------------
+
+func TestSaveVetResult_StatusAndNextDate(t *testing.T) {
+	const (
+		inADay    = "2026-12-21T10:00:00Z" // testVetRules.RetryAfter
+		in90Days  = "2027-03-20T10:00:00Z" // testVetRules.RevetAfter
+		noNextVet = ""
+	)
+	examples := []VetExample{{Title: "R&D Engineer", Location: "Oslo"}, {Title: "Site Reliability Engineer"}}
+	tests := []struct {
+		name          string
+		result        VetResult
+		wantStatus    CandidateStatus
+		wantNextVetAt string
+	}{
+		// --- finished ---
+		{"as many passes as strong_passes", VetResult{IsFinished: true, Passes: 5, JobsSeen: 640, JDsRead: 12, Examples: examples}, CandidateApproved, noNextVet},
+		{"one pass less than strong_passes", VetResult{IsFinished: true, Passes: 4, JobsSeen: 85, Examples: examples}, CandidateAsk, noNextVet},
+		{"one pass", VetResult{IsFinished: true, Passes: 1, JobsSeen: 85, Examples: examples[:1]}, CandidateAsk, noNextVet},
+		{"no pass", VetResult{IsFinished: true, JobsSeen: 85, JDsRead: 80}, CandidateNoMatch, in90Days},
+		{"no board is a finished vet with an error text", VetResult{IsFinished: true, Error: "board not found"}, CandidateNoMatch, in90Days},
+		// --- not finished ---
+		{"stopped before the first pass", VetResult{JobsSeen: 85, JDsRead: 3, Error: "status 429"}, CandidateIncomplete, inADay},
+		{"stopped after many passes", VetResult{Passes: 9, JobsSeen: 85, JDsRead: 30, Examples: examples, Error: "status 429"}, CandidateIncomplete, inADay},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := openTestDB(t)
+			mustAddCandidate(t, db, acmeBoard)
+			// What an earlier vet left must be gone.
+			mustExec(t, db, `UPDATE candidates SET status = 'incomplete', passes = 77, jobs_seen = 77, jds_read = 77,
+				examples = '[{"title":"old","location":"old"}]', vet_error = 'old', next_vet_at = '2026-12-19T00:00:00Z'`)
+
+			status, err := SaveVetResult(t.Context(), db, 1, tt.result, testVetRules, vettedAt)
+			if err != nil || status != tt.wantStatus {
+				t.Errorf("SaveVetResult = %q, %v; want %q", status, err, tt.wantStatus)
+			}
+
+			want := Candidate{ID: 1, ATS: "lever", Slug: "acme", Name: "Acme", Website: "https://acme.example.com", Source: "file:boards.txt",
+				Status: tt.wantStatus, Passes: tt.result.Passes, JobsSeen: tt.result.JobsSeen, JDsRead: tt.result.JDsRead,
+				Examples: append([]VetExample{}, tt.result.Examples...), VetError: tt.result.Error,
+				FoundAt: foundAtSaved, VettedAt: vettedAtSaved, NextVetAt: tt.wantNextVetAt}
+			if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
+				t.Errorf("candidate = %+v\n want      %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSaveVetResult_KeepsTheFirstThreeExamples(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 4,
+		Examples: []VetExample{{"a", "Oslo"}, {"b", "Oslo"}, {"c", "Oslo"}, {"d", "Oslo"}}})
+
+	// The stored text: the messages of a later phase and SQL queries read it.
+	const want = `[{"title":"a","location":"Oslo"},{"title":"b","location":"Oslo"},{"title":"c","location":"Oslo"}]`
+	if saved := dump(t, db, `SELECT examples FROM candidates`); saved != want+"\n" {
+		t.Errorf("examples = %s want %s", saved, want)
+	}
+}
+
+func TestSaveVetResult_NeverChangesAClosedRow(t *testing.T) {
+	tests := []struct {
+		name  string
+		close func(t *testing.T, db *sql.DB) // brings candidate 1, at ask, to its end
+	}{
+		{"skipped", func(t *testing.T, db *sql.DB) {
+			if err := SkipCandidate(t.Context(), db, 1, vettedAt); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"approved by the owner", func(t *testing.T, db *sql.DB) {
+			if err := ApproveCandidate(t.Context(), db, 1, vettedAt); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"added", func(t *testing.T, db *sql.DB) {
+			mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 5})
+			mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (7, 'Acme', 'lever', 'acme')`)
+			if err := MarkCandidateAdded(t.Context(), db, 1, 7, vettedAt); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unsupported", func(t *testing.T, db *sql.DB) {
+			mustExec(t, db, `UPDATE candidates SET status = 'unsupported'`)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := openTestDB(t)
+			mustAddCandidate(t, db, acmeBoard)
+			mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 2})
+			tt.close(t, db)
+			before := mustLoadCandidate(t, db, 1)
+
+			for _, result := range []VetResult{{IsFinished: true, Passes: 9}, {IsFinished: true}, {Error: "status 429"}} {
+				_, err := SaveVetResult(t.Context(), db, 1, result, testVetRules, vettedAt.Add(time.Hour))
+				if !errors.Is(err, ErrCandidateRefused) {
+					t.Errorf("SaveVetResult(%+v): err = %v, want ErrCandidateRefused", result, err)
+				}
+			}
+			if after := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(after, before) {
+				t.Errorf("candidate = %+v\n want      %+v", after, before)
+			}
+		})
+	}
+}
+
+// Nobody but the vet approved this board: a newer vet counts.
+func TestSaveVetResult_ChangesWhatOnlyAVetApproved(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 5})
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 1})
+	if got := mustLoadCandidate(t, db, 1); got.Status != CandidateAsk || got.Passes != 1 {
+		t.Errorf("status %q with %d passes, want ask with 1", got.Status, got.Passes)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. The owner's decision, and the add
+// ---------------------------------------------------------------------------
+
+func TestCandidate_TheOwnerDecidesUntilItIsAdded(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (7, 'Acme', 'lever', 'acme')`)
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 2})
+	want := mustLoadCandidate(t, db, 1) // each step changes only the fields it names
+
+	approve := func(hour int) error {
+		return ApproveCandidate(t.Context(), db, 1, vettedAt.Add(time.Duration(hour)*time.Hour))
+	}
+	skip := func(hour int) error {
+		return SkipCandidate(t.Context(), db, 1, vettedAt.Add(time.Duration(hour)*time.Hour))
+	}
+	markAdded := func(hour int) error {
+		return MarkCandidateAdded(t.Context(), db, 1, 7, vettedAt.Add(time.Duration(hour)*time.Hour))
+	}
+	steps := []struct {
+		name          string
+		change        func(hour int) error
+		wantErr       error
+		wantStatus    CandidateStatus
+		wantDecidedAt string
+		wantCompanyID int64
+	}{
+		{"ask is not added yet", markAdded, ErrCandidateRefused, CandidateAsk, "", 0},
+		{"ask to approved", approve, nil, CandidateApproved, "2026-12-20T11:00:00Z", 0},
+		{"approved to skipped", skip, nil, CandidateSkipped, "2026-12-20T12:00:00Z", 0},
+		{"skipped is never added", markAdded, ErrCandidateRefused, CandidateSkipped, "2026-12-20T12:00:00Z", 0},
+		{"skipped to approved", approve, nil, CandidateApproved, "2026-12-20T14:00:00Z", 0},
+		{"approved to added keeps the time of the decision", markAdded, nil, CandidateAdded, "2026-12-20T14:00:00Z", 7},
+		{"added is not skipped", skip, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
+		{"added is not approved", approve, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
+		{"added is not added again", markAdded, ErrCandidateRefused, CandidateAdded, "2026-12-20T14:00:00Z", 7},
+	}
+	for hour, step := range steps {
+		if err := step.change(hour); !errors.Is(err, step.wantErr) {
+			t.Errorf("%s: err = %v, want %v", step.name, err, step.wantErr)
+		}
+		want.Status, want.DecidedAt, want.CompanyID = step.wantStatus, step.wantDecidedAt, step.wantCompanyID
+		if got := mustLoadCandidate(t, db, 1); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: candidate = %+v\n want %+v", step.name, got, want)
+		}
+	}
+}
+
+func TestMarkCandidateAdded_ApprovedByAVetGetsTheTimeOfTheAdd(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	mustExec(t, db, `INSERT INTO companies (id, name, ats, ats_slug) VALUES (7, 'Acme', 'lever', 'acme')`)
+	mustSaveVetResult(t, db, 1, VetResult{IsFinished: true, Passes: 5})
+
+	if err := MarkCandidateAdded(t.Context(), db, 1, 7, vettedAt); err != nil {
+		t.Fatalf("MarkCandidateAdded: %v", err)
+	}
+	if got := mustLoadCandidate(t, db, 1); got.Status != CandidateAdded || got.DecidedAt != vettedAtSaved || got.CompanyID != 7 {
+		t.Errorf("candidate = %+v, want added at %s as company 7", got, vettedAtSaved)
+	}
+}
+
+// The owner decides only what was asked; the rest waits for its vet.
+func TestCandidate_NoDecisionBeforeTheVet(t *testing.T) {
+	db := openTestDB(t)
+	mustAddCandidate(t, db, acmeBoard)
+	for _, status := range []CandidateStatus{CandidateNew, CandidateNoMatch, CandidateIncomplete, CandidateUnsupported} {
+		mustExec(t, db, `UPDATE candidates SET status = ?`, status)
+		for name, decide := range map[string]func() error{
+			"ApproveCandidate": func() error { return ApproveCandidate(t.Context(), db, 1, vettedAt) },
+			"SkipCandidate":    func() error { return SkipCandidate(t.Context(), db, 1, vettedAt) },
+		} {
+			if err := decide(); !errors.Is(err, ErrCandidateRefused) {
+				t.Errorf("%s at %q: err = %v, want ErrCandidateRefused", name, status, err)
+			}
+			if got := mustLoadCandidate(t, db, 1); got.Status != status || got.DecidedAt != "" {
+				t.Errorf("%s at %q: the row is %+v, want it unchanged", name, status, got)
+			}
+		}
+	}
+}
+
+func TestCandidate_UnknownIDIsAnError(t *testing.T) {
+	db := openTestDB(t)
+	_, vetErr := SaveVetResult(t.Context(), db, 99, VetResult{IsFinished: true}, testVetRules, vettedAt)
+	for name, err := range map[string]error{
+		"SaveVetResult":      vetErr,
+		"ApproveCandidate":   ApproveCandidate(t.Context(), db, 99, vettedAt),
+		"SkipCandidate":      SkipCandidate(t.Context(), db, 99, vettedAt),
+		"MarkCandidateAdded": MarkCandidateAdded(t.Context(), db, 99, 1, vettedAt),
+	} {
+		if !errors.Is(err, ErrUnknownCandidate) {
+			t.Errorf("%s: err = %v, want ErrUnknownCandidate", name, err)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. The migration
+// ---------------------------------------------------------------------------
+
+// 015 on a database with data (like the VM): every old row stays as it is,
+// and the new table takes a candidate.
+func TestMigrate015_KeepsEveryRow(t *testing.T) {
+	db := openDBBefore(t, "migrations/015")
+	addScoredJob(t, db)
+	mustSetProgress(t, db, 1, ProgressApplied, "by mail")
+	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictLike})
+	before := dumpTables(t, db)
+
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate (015): %v", err)
+	}
+
+	after := dumpTables(t, db)
+	delete(before, "schema_migrations") // gets one more row
+	for table, rows := range before {
+		if !reflect.DeepEqual(after[table], rows) {
+			t.Errorf("%s = %v, want %v", table, after[table], rows)
+		}
+	}
+	mustAddCandidate(t, db, acmeBoard)
+	// A misspelt status would never be due, never asked and never added.
+	if _, err := db.Exec(`UPDATE candidates SET status = 'nomatch'`); err == nil {
+		t.Error("status = 'nomatch' was stored, want the CHECK to refuse it")
+	}
+}
