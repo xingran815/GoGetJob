@@ -57,7 +57,7 @@ func (r Resolver) Resolve(ctx context.Context, website string) (Resolution, erro
 	search := websiteSearch{Resolver: r, sites: []string{siteOf(address)}, toRead: []*url.URL{address}}
 	search.found.Name = siteOf(address)
 	ctx = source.WithRequestPacer(ctx, r.Pacer)
-	for i := 0; i < len(search.toRead) && i <= maxCareersPages; i++ {
+	for i := 0; i < len(search.toRead); i++ { // readPage makes toRead longer
 		// 2. and 3. The page names a board.
 		err := search.readPage(ctx, search.toRead[i], i == 0)
 		if search.found.ATS != "" {
@@ -88,7 +88,7 @@ var errNoRequestLeft = errors.New("not read, the limit of requests is reached")
 type websiteSearch struct {
 	Resolver
 	sites            []string   // hosts that are the website, without "www."
-	toRead           []*url.URL // the website, then careers pages in the order they were found
+	toRead           []*url.URL // the website, then at most maxCareersPages careers pages, in the order they were found
 	requestsSent     int
 	found            Resolution
 	jobList          string // address of a page that is a job list; "" = none yet
@@ -141,7 +141,7 @@ func (s *websiteSearch) searchPage(page source.Page, isFirst bool) {
 		}
 		s.noteJobSystem(link)
 		link.URL.Fragment, link.URL.RawFragment = "", ""
-		if s.isOnSite(link.URL) && link.URL.Scheme == "https" && isAboutJobs(link.Text, link.URL.Path) && !s.isKnown(link.URL, page.URL) {
+		if len(s.toRead) <= maxCareersPages && s.isOnSite(link.URL) && link.URL.Scheme == "https" && isAboutJobs(link.Text, link.URL.Path) && !s.isKnown(link.URL, page.URL) {
 			s.toRead = append(s.toRead, link.URL)
 		}
 	}
