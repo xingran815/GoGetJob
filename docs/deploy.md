@@ -485,15 +485,8 @@ scp boards.txt <vm>:gogetjob/data/boards.txt
 ssh <vm> 'cd gogetjob && bin/gogetjob discover import data/boards.txt'
 ```
 
-One board per line, with the words of `company add`; the name may be missing.
-Example: `docs/boards.example.txt`.
-
-```
-# comment
-<ats> <slug> [name ...]      # a comment
-```
-
-It prints one summary line, then one line per invalid line:
+One board per line, `<ats> <slug> [name ...]`, the words of `company add`.
+Example: `docs/boards.example.txt`. It prints one summary line, then one line per invalid line:
 
 ```
 discover import: added=412 company=9 candidate=30 invalid=2
