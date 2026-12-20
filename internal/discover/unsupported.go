@@ -20,7 +20,7 @@ func moveSupportedCandidates(ctx context.Context, db *sql.DB, sources map[string
 	if err != nil {
 		return err
 	}
-	moved, known := 0, 0
+	moved, stayed := 0, 0
 	for _, candidate := range unsupported {
 		ats, slug, isBoard := board.ReadUnsupported(sources, candidate.ATS, candidate.Slug)
 		if !isBoard {
@@ -33,11 +33,11 @@ func moveSupportedCandidates(ctx context.Context, db *sql.DB, sources map[string
 		if isMoved {
 			moved++
 		} else {
-			known++
+			stayed++
 		}
 	}
-	if moved > 0 || known > 0 {
-		log.Printf("discover: %d unsupported boards have a client now and are new; %d stay, because their board is a candidate or a company already", moved, known)
+	if moved > 0 || stayed > 0 {
+		log.Printf("discover: %d unsupported boards have a client now and are new; %d stay, because their board is a candidate or a company already", moved, stayed)
 	}
 	return nil
 }

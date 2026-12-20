@@ -141,14 +141,16 @@ func shownAddress(address *url.URL) string {
 	return util.Truncate(address.Redacted(), 300)
 }
 
-// careersPage returns the first careers page of the website, which may be the
-// website itself; "" = none.
+// careersPage returns the first careers page of the website that can be stored,
+// which may be the website itself; "" = none.
 func (s *websiteSearch) careersPage() string {
-	if isAboutJobs(s.toRead[0].Path) {
-		return withoutFragment(s.toRead[0])
-	}
-	if len(s.toRead) > 1 {
-		return withoutFragment(s.toRead[1])
+	for i, page := range s.toRead {
+		if i == 0 && !isAboutJobs(page.Path) {
+			continue
+		}
+		if address := storableAddress(page); address != "" {
+			return address
+		}
 	}
 	return ""
 }
@@ -230,10 +232,11 @@ func isJobSite(address *url.URL) bool {
 
 // noteJobSystem saves the host and the address of link when it is the first one
 // of another site that is about jobs. "Join" alone does not count there: it is
-// more often a newsletter or a chat.
+// more often a newsletter or a chat. A host without a dot is none: "https://lever/"
+// would give the system the name of a client.
 func (s *websiteSearch) noteJobSystem(link source.PageLink) {
 	host := siteOf(link.URL)
-	isWebAddress := host != "" && (link.URL.Scheme == "https" || link.URL.Scheme == "http")
+	isWebAddress := strings.Contains(host, ".") && (link.URL.Scheme == "https" || link.URL.Scheme == "http")
 	if s.found.JobSystem != "" || !isWebAddress || s.isOnSite(link.URL) || isJobSite(link.URL) {
 		return
 	}

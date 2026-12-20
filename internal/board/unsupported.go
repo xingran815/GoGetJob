@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"gogetjob/internal/source"
-	"gogetjob/internal/util"
 )
 
 // CustomSystem is the system of a company whose jobs are on its own site, or
@@ -23,11 +22,13 @@ var countrySecondLevels = []string{"ac", "co", "com", "gov", "net", "org"}
 //
 //	jobs.example-ats.test       → example-ats.test
 //	example-co.example.co.uk    → example.co.uk
+//
+// A host with a hidden character is no name that can be typed: CustomSystem.
 func (found Resolution) SystemName() string {
-	if found.JobSystem == "" {
+	if !isUsableSlug(found.JobSystem) {
 		return CustomSystem
 	}
-	return util.OneLine(registeredName(strings.TrimSuffix(strings.ToLower(found.JobSystem), ".")), maxSlugLength)
+	return registeredName(strings.TrimSuffix(strings.ToLower(found.JobSystem), "."))
 }
 
 // registeredName cuts the subdomains off host. It knows the common endings of
@@ -48,16 +49,20 @@ func registeredName(host string) string {
 // that it names no company (the home page of the system) or cannot be stored.
 func companyPage(address *url.URL) string {
 	isSystemHome := strings.Trim(address.Path, "/") == "" && address.RawQuery == "" && siteOf(address) == registeredName(siteOf(address))
-	shown := withoutFragment(address)
-	if isSystemHome || address.User != nil || !isUsableSlug(shown) {
+	if isSystemHome {
 		return ""
 	}
-	return shown
+	return storableAddress(address)
 }
 
-// withoutFragment returns address as text, without its "#part".
-func withoutFragment(address *url.URL) string {
+// storableAddress returns address, which a website wrote, without its "#part".
+// "" means that it must not be stored or printed: it has a password or a hidden
+// character, or it is endless.
+func storableAddress(address *url.URL) string {
 	text, _, _ := strings.Cut(address.String(), "#")
+	if address.User != nil || !isUsableSlug(text) {
+		return ""
+	}
 	return text
 }
 

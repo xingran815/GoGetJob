@@ -269,7 +269,10 @@ unsupported ── `slug` is a board address now (`board.ReadAddress`), or ─�
 - Why `slug` is the page on the job system: an address on the company's own site
   can never become a board address. The home page of a job system, or a page
   that another company has already, names no company: then it is the careers page.
-- A new client needs its hosts in `board.ReadAddress`; then its companies move.
+- An address with a password or a hidden character, or of more than 500
+  characters, is not saved; the next one in the order of the table counts.
+- A new client needs its hosts in `board.ReadAddress`; then the companies with a
+  page on its hosts move. The others need `discover add <website>` again.
 - The same website is saved once, with or without `www.` or a slash at the end. A
   second `discover add` can name the job system or the careers page of the row, or
   turn it into the board that was found. It never goes back to `custom`. Two pages

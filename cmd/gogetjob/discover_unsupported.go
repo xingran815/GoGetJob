@@ -79,31 +79,15 @@ func printCompaniesOfSystem(out io.Writer, unsupported []store.Candidate, system
 }
 
 // saveUnsupportedWebsite saves a website without a board as an unsupported
-// candidate and prints what happened. A website is saved once: a second call
-// only changes a row that is still unsupported, and only when it found more: a
-// page that cannot be read today takes nothing away.
+// candidate, once, and prints what happened.
 func saveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, found board.Resolution, out io.Writer) error {
 	candidates, err := store.LoadCandidatesWithWebsite(ctx, db)
 	if err != nil {
 		return err
 	}
 	system, address := found.SystemName(), addressOfJobs(candidates, website, found)
-
-	saved, isSaved := findWebsite(candidates, website)
-	if isSaved {
-		foundMore := system != board.CustomSystem || saved.ATS == board.CustomSystem && found.CareersPage != ""
-		if foundMore && (saved.ATS != system || saved.Slug != address) {
-			isUpdated, err := store.UpdateUnsupportedCandidate(ctx, db, saved.ID, system, address, store.CandidateUnsupported)
-			if err != nil {
-				return err
-			}
-			if isUpdated {
-				printCandidate(out, "unsupported candidate changed", system, address, saved.Name)
-				return nil
-			}
-		}
-		printCandidate(out, string(store.AlreadyCandidate), saved.ATS, saved.Slug, saved.Name)
-		return nil
+	if saved, isSaved := findWebsite(candidates, website); isSaved {
+		return updateSavedWebsite(ctx, db, saved, found, address, out)
 	}
 
 	answer, err := store.AddCandidate(ctx, db, store.NewCandidate{
@@ -125,32 +109,65 @@ func saveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, fou
 	return nil
 }
 
+// updateSavedWebsite gives the candidate of a website that was added before the
+// job system and the address of its jobs, when they say more than the saved
+// ones: a page that cannot be read today takes nothing away. Only a row that is
+// still unsupported changes.
+func updateSavedWebsite(ctx context.Context, db *sql.DB, saved store.Candidate, found board.Resolution, address string, out io.Writer) error {
+	system := found.SystemName()
+	isOnJobSystem := board.IsSamePage(address, found.JobSystemPage)
+	saysMore := isOnJobSystem || saved.ATS == board.CustomSystem && (system != board.CustomSystem || found.CareersPage != "")
+	isSame := saved.ATS == system && saved.Slug == address
+
+	if saysMore && !isSame {
+		isUpdated, err := store.UpdateUnsupportedCandidate(ctx, db, saved.ID, system, address, store.CandidateUnsupported)
+		if err != nil {
+			return err
+		}
+		if isUpdated {
+			printCandidate(out, "unsupported candidate changed", system, address, saved.Name)
+			return nil
+		}
+	}
+	printCandidate(out, string(store.AlreadyCandidate), saved.ATS, saved.Slug, saved.Name)
+	return nil
+}
+
 // addressOfJobs returns the slug of an unsupported candidate: the page on the
 // job system, else the careers page, else the website. A page on the job system
 // that another company has already is a general one, and names none of the two.
+// An address that is saved already comes back as it was written there.
 func addressOfJobs(candidates []store.Candidate, website string, found board.Resolution) string {
 	isOfAnotherCompany := slices.ContainsFunc(candidates, func(candidate store.Candidate) bool {
-		return candidate.Slug == found.JobSystemPage && !board.IsSameHost(candidate.Website, website)
+		return board.IsSamePage(candidate.Slug, found.JobSystemPage) && !board.IsSameHost(candidate.Website, website)
 	})
+	address := cmp.Or(found.JobSystemPage, found.CareersPage, website)
 	if isOfAnotherCompany {
-		return cmp.Or(found.CareersPage, website)
+		address = cmp.Or(found.CareersPage, website)
 	}
-	return cmp.Or(found.JobSystemPage, found.CareersPage, website)
+
+	for _, candidate := range candidates {
+		if board.IsSamePage(candidate.Slug, address) {
+			return candidate.Slug
+		}
+	}
+	return address
 }
 
 // moveUnsupportedWebsite gives the unsupported candidate of website the board
 // that was found by now, and the status new. isMoved is false when there is no
 // such candidate, or when the board is a candidate or a company already.
-func moveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, found board.Resolution) (isMoved bool, err error) {
+func moveUnsupportedWebsite(ctx context.Context, db *sql.DB, website string, found board.Resolution) (saved store.Candidate, isMoved bool, err error) {
 	candidates, err := store.LoadCandidatesWithWebsite(ctx, db)
 	if err != nil {
-		return false, err
+		return store.Candidate{}, false, err
 	}
 	saved, isSaved := findWebsite(candidates, website)
 	if !isSaved {
-		return false, nil
+		return store.Candidate{}, false, nil
 	}
-	return store.UpdateUnsupportedCandidate(ctx, db, saved.ID, found.ATS, found.Slug, store.CandidateNew)
+	isMoved, err = store.UpdateUnsupportedCandidate(ctx, db, saved.ID, found.ATS, found.Slug, store.CandidateNew)
+	return saved, isMoved, err
 }
 
 // findWebsite returns the candidate that was found through website, however its

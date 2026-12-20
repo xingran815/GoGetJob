@@ -23,9 +23,8 @@ func TestSystemName(t *testing.T) {
 		"example-ats.co.uk":         "example-ats.co.uk",
 		"jobs.co.test":              "co.test", // "co" is part of the ending only before a country
 		"jobs.example.de":           "example.de",
-		"localhost":                 "localhost",
 		"192.0.2.17":                "192.0.2.17",
-		"jobs.example\u009b2J.test": "example 2j.test",
+		"jobs.example\u009b2J.test": "custom",
 	} {
 		if got := (Resolution{JobSystem: host}).SystemName(); got != want {
 			t.Errorf("system of %q = %q, want %q", host, got, want)
@@ -53,6 +52,10 @@ func TestResolve_SaysWhereTheJobsAreWhenThereIsNoBoard(t *testing.T) {
 		{"the home page of a job system names no company", homeURL, map[string]string{homeURL: `<a href="https://www.example-ats.test/">Jobs</a>`}, "", ""},
 		{"a home page with the company in the query", homeURL, map[string]string{homeURL: `<a href="https://example-ats.test/?jobs=example-co">Jobs</a>`}, "https://example-ats.test/?jobs=example-co", ""},
 		{"an endless address is not kept", homeURL, map[string]string{homeURL: `<a href="` + jobSystemPage + strings.Repeat("a", 500) + `">Jobs</a>`}, "", ""},
+		{"a host without a dot is no job system", homeURL, map[string]string{homeURL: `<a href="https://jsonld/careers">Jobs</a>`}, "", ""},
+		{"a careers page with a password is not kept", homeURL, map[string]string{homeURL: `<a href="https://me:secret@www.example.com/careers">Careers</a>`}, "", ""},
+		{"nor one with a hidden character", homeURL, map[string]string{homeURL: "<a href='/careers?x=\u009b2J'>Careers</a><a href='/careers?x=\u202e'>Careers</a>"}, "", ""},
+		{"nor an endless one: the next one counts", homeURL, map[string]string{homeURL: `<a href="/careers?` + strings.Repeat("a", 3000) + `">Careers</a><a href="/jobs">Jobs</a>`}, "", homeURL + "jobs"},
 		{"an address with a password is not kept", homeURL, map[string]string{homeURL: `<a href="https://me:secret@jobs.example-ats.test/example-co">Jobs</a>`}, "", ""},
 	}
 	for _, tt := range tests {

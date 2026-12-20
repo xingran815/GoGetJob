@@ -67,12 +67,12 @@ func addBoardOfWebsite(db *sql.DB, resolver board.Resolver, website string, out 
 		return errNoBoardFound
 	}
 
-	isMoved, err := moveUnsupportedWebsite(ctx, db, website, found)
+	saved, isMoved, err := moveUnsupportedWebsite(ctx, db, website, found)
 	if err != nil {
 		return fmt.Errorf("discover add: %w", err)
 	}
 	if isMoved {
-		printCandidate(out, "candidate added", found.ATS, found.Slug, found.Name)
+		printCandidate(out, "candidate added", found.ATS, found.Slug, saved.Name)
 		return nil
 	}
 	answer, err := store.AddCandidate(ctx, db, store.NewCandidate{

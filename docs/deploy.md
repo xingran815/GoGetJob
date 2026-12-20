@@ -550,9 +550,12 @@ other-ats.test       3
 
 - `custom`: the jobs are on the company's own site, or the website points to no
   job system.
-- After the deploy of a new client, the next `gogetjob discover` moves its
-  companies to the boards to vet. The log says `discover: 14 unsupported boards
-  have a client now and are new; 0 stay, because …`.
+- After the deploy of a new client, the next `gogetjob discover` moves the
+  companies whose saved address is a board of that client to the boards to vet.
+  The log says `discover: 14 unsupported boards have a client now and are new;
+  0 stay, because …`.
+- Companies that are still listed then have only their careers page or website as
+  address: run `discover add <website>` again for them.
 
 ## Word lists for new job boards (#99)
 
