@@ -20,6 +20,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,6 +124,11 @@ func TestAddCandidate_OnlyAnUnsupportedOneNamesAnyATS(t *testing.T) {
 
 	if _, err := AddCandidate(t.Context(), db, board, foundAt); !errors.Is(err, ErrUnknownATS) {
 		t.Errorf("unknown ats: err = %v, want ErrUnknownATS", err)
+	}
+	// The text can come from a public file: no line break gets into a log line.
+	_, err := AddCandidate(t.Context(), db, NewCandidate{ATS: "a\nb", Slug: "c\x1b[31m\nd", Source: "manual"}, foundAt)
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("err = %q, want an error without control characters", err)
 	}
 	if rows := dumpTables(t, db)["candidates"]; len(rows) != 0 {
 		t.Errorf("candidates = %v, want no row", rows)
