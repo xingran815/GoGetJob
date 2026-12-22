@@ -30,8 +30,13 @@
   {{else}}no answer yet{{end}}
 </p>
 <form class="feedback" method="post" action="/jobs/{{.Job.ID}}/feedback">
-  <label for="reason">Reason (optional)</label>
-  <textarea id="reason" name="reason" rows="2" maxlength="500"></textarea>
+  <fieldset>
+    <legend>Reason (optional)</legend>
+    {{range .DislikeReasons}}<label><input type="radio" name="reason" value="{{.}}" autocomplete="off"> {{.}}</label>
+    {{end}}
+  </fieldset>
+  <label for="details">Details (optional)</label>
+  <textarea id="details" name="details" rows="2" maxlength="500"></textarea>
   <button name="verdict" value="like">👍 Like</button>
   <button name="verdict" value="dislike">👎 Not for me</button>
 </form>

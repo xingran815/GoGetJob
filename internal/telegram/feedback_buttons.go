@@ -27,10 +27,10 @@ var (
 	likeAction    = tapAction{word: "like", label: "👍 Like", verdict: store.VerdictLike}
 	dislikeAction = tapAction{word: "dislike", label: "👎 Not for me", verdict: store.VerdictDislike}
 
-	wrongWorkAction   = tapAction{word: "wrong_work", label: "Wrong work", verdict: store.VerdictDislike, reason: "wrong work"}
-	wrongLevelAction  = tapAction{word: "wrong_level", label: "Wrong level", verdict: store.VerdictDislike, reason: "wrong level"}
-	wrongPlaceAction  = tapAction{word: "wrong_place", label: "Wrong place", verdict: store.VerdictDislike, reason: "wrong place"}
-	otherReasonAction = tapAction{word: "other", label: "Other", verdict: store.VerdictDislike, reason: "other"}
+	wrongWorkAction   = tapAction{word: "wrong_work", label: "Wrong work", verdict: store.VerdictDislike, reason: store.ReasonWrongWork}
+	wrongLevelAction  = tapAction{word: "wrong_level", label: "Wrong level", verdict: store.VerdictDislike, reason: store.ReasonWrongLevel}
+	wrongPlaceAction  = tapAction{word: "wrong_place", label: "Wrong place", verdict: store.VerdictDislike, reason: store.ReasonWrongPlace}
+	otherReasonAction = tapAction{word: "other", label: "Other", verdict: store.VerdictDislike, reason: store.ReasonOther}
 )
 
 // tapActions are all of them, for parseTapData.

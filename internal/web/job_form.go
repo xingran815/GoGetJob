@@ -36,7 +36,7 @@ func readJobForm(w http.ResponseWriter, r *http.Request, ownWordsField string) (
 	}
 	ownWords = strings.Join(strings.Fields(r.PostForm.Get(ownWordsField)), " ")
 	if utf8.RuneCountInString(ownWords) > maxOwnWordsLength {
-		http.Error(w, fmt.Sprintf("the %s is longer than %d characters", ownWordsField, maxOwnWordsLength), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("%s: longer than %d characters", ownWordsField, maxOwnWordsLength), http.StatusBadRequest)
 		return 0, "", false
 	}
 	return jobID, ownWords, true

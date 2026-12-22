@@ -6,7 +6,7 @@ package store
 //   - A Telegram tap is saved once, however often Telegram delivers it.
 //   - An unknown job and an unknown verdict save nothing.
 //   - docs/queries/feedback.sql counts alerts, each with the newest answer
-//     of its job.
+//     of its job, and knows the reasons of DislikeReasons (issue #116).
 //
 // All data here is made up.
 
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,20 @@ func TestSaveFeedback_WhatCannotBeRightSavesNothing(t *testing.T) {
 	}
 	if count := countFeedback(t, db); count != 0 {
 		t.Errorf("feedback has %d rows, want none", count)
+	}
+}
+
+func TestJoinReason(t *testing.T) {
+	tests := []struct{ reason, details, want string }{
+		{"wrong place", "only on site", "wrong place: only on site"},
+		{"wrong place", "", "wrong place"},
+		{"", "only on site", "only on site"},
+		{"", "", ""},
+	}
+	for _, test := range tests {
+		if got := JoinReason(test.reason, test.details); got != test.want {
+			t.Errorf("JoinReason(%q, %q) = %q, want %q", test.reason, test.details, got, test.want)
+		}
 	}
 }
 
@@ -232,12 +247,64 @@ func TestFeedbackQuery_CountsTheNewestAnswerPerAlert(t *testing.T) {
 		{"9.0|3|3|0|0", "8.5|2|2|1|50", "7.0|1|0|0|", "6.0|3|3|1|33"},
 		// reason|disliked
 		{"no reason given|1", "other|1", "own words|1", "wrong level|1", "wrong place|1", "wrong work|1"},
-		// job_id|reason
-		{"4|too much travel"},
+		// job_id|why|details
+		{"4|own words|too much travel"},
 		// liked|disliked, jobs without an alert
 		{"2|0"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("rows:\n got  %q\n want %q", got, want)
+	}
+}
+
+func TestFeedbackQuery_CountsAReasonWithDetailsUnderThatReason(t *testing.T) {
+	db := openTestDB(t)
+	answers := []struct{ reason, wantWhy, wantDetails string }{
+		// --- a reason, alone and with details ---
+		{"wrong place", "wrong place", ""},
+		{"wrong place: only on site", "wrong place", "only on site"},
+		{"other: pay: too low", "other", "pay: too low"},
+		// --- own words that only look like a reason ---
+		{"otherwise fine", "own words", "otherwise fine"},
+		{"the wrong place: too far", "own words", "the wrong place: too far"},
+	}
+	addJobs(t, db, len(answers))
+	var wantDetails []string
+	for i, answer := range answers {
+		jobID := int64(i + 1)
+		mustExec(t, db, `INSERT INTO scores (id, job_id, overall, categories, reasoning, model, prompt_version) VALUES (?, ?, 8, '{}', 'r', 'm', 'p')`, jobID, jobID)
+		mustExec(t, db, `INSERT INTO alert_sends (job_id, sent_at, scores_id, message_text, duration_ms) VALUES (?, '2026-12-05T08:00:00Z', ?, 'text', 1)`, jobID, jobID)
+		mustSaveFeedback(t, db, Feedback{JobID: jobID, Verdict: VerdictDislike, Reason: answer.reason})
+		if answer.wantDetails != "" {
+			wantDetails = append(wantDetails, fmt.Sprintf("%d|%s|%s", jobID, answer.wantWhy, answer.wantDetails))
+		}
+	}
+
+	results := runQueryFile(t, db, "feedback.sql")
+
+	if want := []string{"own words|2", "wrong place|2", "other|1"}; !reflect.DeepEqual(results[2], want) {
+		t.Errorf("per reason = %q, want %q", results[2], want)
+	}
+	if !reflect.DeepEqual(results[3], wantDetails) {
+		t.Errorf("details = %q, want %q", results[3], wantDetails)
+	}
+}
+
+// The query file cannot use the Go list, so it repeats it. A reason that is
+// only in one of them fails here.
+func TestFeedbackQuery_KnowsTheReasonsOfDislikeReasons(t *testing.T) {
+	data, err := os.ReadFile("../../docs/queries/feedback.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := regexp.MustCompile(`reasons\(name\) AS \(\n  VALUES (.*)`).FindAllStringSubmatch(string(data), -1)
+	if len(lists) != 2 {
+		t.Fatalf("%d lists of reasons, want 2: one per query that needs it", len(lists))
+	}
+	want := "('" + strings.Join(DislikeReasons(), "'), ('") + "')"
+	for _, list := range lists {
+		if list[1] != want {
+			t.Errorf("reasons in the query = %s, want %s", list[1], want)
+		}
 	}
 }

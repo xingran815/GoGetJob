@@ -1,26 +1,29 @@
 package web
 
-// Like and dislike on the job page, POST /jobs/{id}/feedback (issue #73).
+// Like and dislike on the job page, POST /jobs/{id}/feedback (issue #73),
+// with the same reasons as in Telegram (issue #116).
 // The rules and their tests are in feedback_test.go.
 
 import (
 	"database/sql"
 	"net/http"
+	"slices"
 	"time"
 
 	"gogetjob/internal/store"
 )
 
 // feedbackHandler answers POST /jobs/{id}/feedback: the form with the
-// fields verdict ("like" or "dislike") and reason (own words, may be empty).
+// fields verdict ("like" or "dislike"), reason (one of store.DislikeReasons)
+// and details (own words). The last two may be empty.
 type feedbackHandler struct {
 	db *sql.DB
 }
 
 // ServeHTTP saves the answer. readJobForm and answerJobForm say what the
-// browser gets; a verdict that is neither of the two is a 400.
+// browser gets; an unknown verdict or reason is a 400.
 func (handler feedbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	jobID, reason, ok := readJobForm(w, r, "reason")
+	jobID, details, ok := readJobForm(w, r, "details")
 	if !ok {
 		return
 	}
@@ -29,6 +32,18 @@ func (handler feedbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "verdict must be like or dislike", http.StatusBadRequest)
 		return
 	}
-	err := store.SaveFeedback(r.Context(), handler.db, store.Feedback{JobID: jobID, Verdict: verdict, Reason: reason}, time.Now())
+	reason := r.PostForm.Get("reason")
+	if reason != "" && !slices.Contains(store.DislikeReasons(), reason) {
+		http.Error(w, "unknown reason: reload the job page and answer again", http.StatusBadRequest)
+		return
+	}
+	if verdict == store.VerdictLike {
+		reason = "" // a like takes none, and he cannot clear a radio button he chose
+	}
+	feedback := store.Feedback{JobID: jobID, Verdict: verdict, Reason: store.JoinReason(reason, details)}
+	err := store.SaveFeedback(r.Context(), handler.db, feedback, time.Now())
 	answerJobForm(w, r, jobID, err)
 }
+
+// DislikeReasons lists the reasons of the form.
+func (jobPage) DislikeReasons() []string { return store.DislikeReasons() }
