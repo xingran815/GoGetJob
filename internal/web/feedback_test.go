@@ -137,6 +137,42 @@ func TestFeedback_PageOffersTheReasonsOfDislikeReasons(t *testing.T) {
 	}
 }
 
+func TestFeedback_PageShowsTheSavedReasonAsChosen(t *testing.T) {
+	tests := []struct {
+		name            string
+		verdict, reason string
+		wantChosen      []string
+	}{
+		{"a tap in Telegram", store.VerdictDislike, "wrong level", []string{"wrong level"}},
+		{"a reason with details", store.VerdictDislike, "wrong place: only on site", []string{"wrong place"}},
+		{"own words", store.VerdictDislike, "too much travel", nil},
+		{"no reason", store.VerdictDislike, "", nil},
+		{"a like", store.VerdictLike, "nice team", nil},
+		{"no answer yet", "", "", nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, _ := newTestDB(t)
+			jobID := addJob(t, db, goodJob())
+			if test.verdict != "" {
+				answer := store.Feedback{JobID: jobID, Verdict: test.verdict, Reason: test.reason}
+				if err := store.SaveFeedback(t.Context(), db, answer, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var chosen []string
+			for _, radio := range regexp.MustCompile(`name="reason" value="([^"]*)"[^>]* checked>`).FindAllStringSubmatch(getJobPage(t, db, jobID), -1) {
+				chosen = append(chosen, radio[1])
+			}
+
+			if !slices.Equal(chosen, test.wantChosen) {
+				t.Errorf("chosen = %q, want %q", chosen, test.wantChosen)
+			}
+		})
+	}
+}
+
 func TestFeedback_PageShowsATelegramTap(t *testing.T) {
 	db, _ := newTestDB(t)
 	jobID := addJob(t, db, goodJob())

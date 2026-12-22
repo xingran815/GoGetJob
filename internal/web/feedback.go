@@ -38,7 +38,7 @@ func (handler feedbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if verdict == store.VerdictLike {
-		reason = "" // a like takes none, and he cannot clear a radio button he chose
+		reason = "" // a like takes none, and he cannot clear a chosen radio button
 	}
 	feedback := store.Feedback{JobID: jobID, Verdict: verdict, Reason: store.JoinReason(reason, details)}
 	err := store.SaveFeedback(r.Context(), handler.db, feedback, time.Now())
@@ -47,3 +47,13 @@ func (handler feedbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 // DislikeReasons lists the reasons of the form.
 func (jobPage) DislikeReasons() []string { return store.DislikeReasons() }
+
+// SavedDislikeReason is the reason the form shows as chosen, "" = none: the
+// one of the answer that counts. Without it, details added later would
+// replace the reason, and feedback.sql would no longer count it.
+func (page jobPage) SavedDislikeReason() string {
+	if page.Feedback == nil {
+		return ""
+	}
+	return page.Feedback.DislikeReason()
+}

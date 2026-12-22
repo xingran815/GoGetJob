@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -58,6 +59,22 @@ type Feedback struct {
 
 // IsLike reports whether the answer is a like; else it is a dislike.
 func (feedback Feedback) IsLike() bool { return feedback.Verdict == VerdictLike }
+
+// DislikeReason returns the one of DislikeReasons that JoinReason put into
+// Reason: "wrong place: only on site" → "wrong place". It is "" for a like,
+// for other own words and when none was given. feedback.sql uses the same
+// rule.
+func (feedback Feedback) DislikeReason() string {
+	if feedback.IsLike() {
+		return ""
+	}
+	for _, reason := range DislikeReasons() {
+		if feedback.Reason == reason || strings.HasPrefix(feedback.Reason, reason+": ") {
+			return reason
+		}
+	}
+	return ""
+}
 
 // SaveFeedback adds one row with the answer, given at now. A tap whose
 // TelegramCallbackID is already stored adds nothing and is no error:

@@ -32,7 +32,7 @@
 <form class="feedback" method="post" action="/jobs/{{.Job.ID}}/feedback">
   <fieldset>
     <legend>Reason (optional)</legend>
-    {{range .DislikeReasons}}<label><input type="radio" name="reason" value="{{.}}" autocomplete="off"> {{.}}</label>
+    {{range .DislikeReasons}}<label><input type="radio" name="reason" value="{{.}}" autocomplete="off"{{if eq . $.SavedDislikeReason}} checked{{end}}> {{.}}</label>
     {{end}}
   </fieldset>
   <label for="details">Details (optional)</label>

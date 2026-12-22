@@ -121,6 +121,25 @@ func TestJoinReason(t *testing.T) {
 	}
 }
 
+func TestDislikeReason(t *testing.T) {
+	tests := []struct{ verdict, reason, want string }{
+		{VerdictDislike, "wrong place", "wrong place"},
+		{VerdictDislike, "wrong place: only on site", "wrong place"},
+		{VerdictDislike, "other: pay: too low", "other"},
+		{VerdictDislike, "", ""},
+		// --- own words that only look like a reason ---
+		{VerdictDislike, "otherwise fine", ""},
+		{VerdictDislike, "the wrong place: too far", ""},
+		// --- a like has none, whatever its details say ---
+		{VerdictLike, "wrong place: but remote", ""},
+	}
+	for _, test := range tests {
+		if got := (Feedback{Verdict: test.verdict, Reason: test.reason}).DislikeReason(); got != test.want {
+			t.Errorf("%s %q: reason = %q, want %q", test.verdict, test.reason, got, test.want)
+		}
+	}
+}
+
 // 013 on a database that already holds an answer, written by hand.
 func TestMigrate013_FeedbackOnADatabaseWithRows(t *testing.T) {
 	db := openDBBefore(t, "migrations/013")

@@ -108,7 +108,8 @@ Job page  the same buttons, reasons, details ── form ─▶ serve ─┘
   messages keep it for months, so a word never changes its meaning.
 - The four reasons of a dislike are `store.DislikeReasons`. The job page can
   save details behind one, `wrong place: only on site`, or details alone. A
-  like takes only details.
+  like takes only details. The page shows the saved reason as chosen, so
+  details added later keep it.
 - Feedback changes no score, no state, no profile and no word list.
 
 ## Core interface
