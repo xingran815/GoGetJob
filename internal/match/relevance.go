@@ -22,8 +22,8 @@ import (
 // (score.relevance.model).
 const (
 	defaultRelevanceModel = anthropic.ModelClaudeHaiku5_5
-	relevanceEffort       = anthropic.OutputConfigEffortLow
-	relevanceMaxTokens    = 2000 // the answer has about 60 tokens; the rest is room for thinking
+	relevanceEffort       = anthropic.OutputConfigEffortMedium // at low the model often skips thinking, and then scores good jobs too low
+	relevanceMaxTokens    = 2000                               // the answer has about 60 tokens; the rest is room for thinking
 )
 
 // maxCheckTextLength is how many characters of a job text the checker reads.

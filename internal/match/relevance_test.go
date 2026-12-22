@@ -1176,8 +1176,8 @@ func TestRealChecker_Request(t *testing.T) {
 		t.Errorf("answer = %+v, want the text, the model and the prompt version", answer)
 	}
 	request := api.lastSentRequest(t)
-	if request.Model != "claude-haiku-5-5" || request.OutputConfig.Effort != "low" {
-		t.Errorf("model %q, effort %q, want the defaults claude-haiku-5-5 and low", request.Model, request.OutputConfig.Effort)
+	if request.Model != "claude-haiku-5-5" || request.OutputConfig.Effort != "medium" {
+		t.Errorf("model %q, effort %q, want the defaults claude-haiku-5-5 and medium", request.Model, request.OutputConfig.Effort)
 	}
 	if len(request.System) != 1 || request.System[0].CacheControl.Type != "ephemeral" ||
 		request.systemText() != relevancePrompt+"\n<profile>\nWants to polish zorbs.\n</profile>\n" {

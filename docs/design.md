@@ -234,6 +234,11 @@ Rules:
     `relevance_score`); a changed posting is checked again. A job that has
     a score is not checked again, unless its posting changes.
   - The checks have their own caps, per run and per day.
+  - The effort is `medium`, not `low`. Tried on the API on 2026-12-22: at `low`
+    Haiku answered 49 of 100 jobs without thinking, scored those 1.2 points
+    lower on average, and dropped 4 of 30 jobs that have 6.5 or more. At
+    `medium` it thought about all 14 jobs of a second try. The table above
+    was measured with headless Claude, where it thinks about every job.
   - The instructions are in `internal/match/relevance_v5.md`.
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a
