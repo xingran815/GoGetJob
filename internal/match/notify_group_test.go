@@ -3,14 +3,18 @@ package match
 // Tests for issue #68: one alert per job posted in several cities.
 //
 // The words of these tests: a posting is one row of jobs; a job is all
-// postings of one company with the same title; a group is the postings of
-// one job that are ready for an alert in this run. Rules they check:
+// postings of one company with the same title and nearly the same text; a
+// group is the postings of one job that are ready for an alert in this run.
+// Rules they check:
 //
 //   - One group is one send, built from the posting with the highest
 //     overall, with the places of all. It counts once for notify.max_per_run.
 //   - Titles that differ only in case, punctuation or spaces are the same.
 //     Punctuation separates words like a space, else "I/II" would be "III".
 //     "+" and "#" are no punctuation: C++, C# and C are three languages.
+//   - The same title with another text is another job: a CPU expert and a
+//     GPU expert can both be "Solutions Architect". 80 % of the text must be
+//     the same (minSameText); a paragraph about the city may differ.
 //   - The send worked → every posting of the group is 'notified'. All but the
 //     sent one get the reason "same job as <id of the sent one>".
 //   - The send failed → every posting stays 'scored', attempts + 1 for the
@@ -28,6 +32,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -45,13 +50,15 @@ type testPosting struct {
 	location string // "" = NULL
 	overall  float64
 	attempts int
+	text     string // jobs.description; "" = the one of addScoredJob, the same for all
 }
 
 // addPosting inserts posting number n and returns its jobs.id, which is n.
 func addPosting(t *testing.T, db *sql.DB, companyID int64, n int, posting testPosting) int64 {
 	t.Helper()
 	id := addScoredJob(t, db, companyID, n, notifyJob{overall: posting.overall, attempts: posting.attempts})
-	if _, err := db.Exec(`UPDATE jobs SET title = ?, location = NULLIF(?, '') WHERE id = ?`, posting.title, posting.location, id); err != nil {
+	if _, err := db.Exec(`UPDATE jobs SET title = ?, location = NULLIF(?, ''), description = COALESCE(NULLIF(?, ''), description) WHERE id = ?`,
+		posting.title, posting.location, posting.text, id); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -245,6 +252,121 @@ func TestNotifyGroup_TitlesOfOneJob(t *testing.T) {
 				want = []int64{1}
 			}
 			wantSendsInOrder(t, sender, want...)
+		})
+	}
+}
+
+// Two texts of one company, both for a "Solutions Architect". The first and
+// the last sentence are the same: every job of the company has them.
+const (
+	cpuJobText = "Examplo builds computers for everyone. You know how a processor works inside. You tune compilers, caches and memory for our largest customers. We welcome every applicant."
+	gpuJobText = "Examplo builds computers for everyone. You run training on thousands of graphics cards. You find slow network links and fix them with the customer. We welcome every applicant."
+)
+
+func TestNotifyGroup_SameTitleWithAnotherTextIsTwoJobs(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	gpuOslo := addPosting(t, db, company, 1, testPosting{title: "Solutions Architect", location: "Oslo", overall: 8, text: gpuJobText})
+	cpuOslo := addPosting(t, db, company, 2, testPosting{title: "Solutions Architect", location: "Oslo", overall: 7, text: cpuJobText})
+	gpuSampleton := addPosting(t, db, company, 3, testPosting{title: "Solutions Architect", location: "Sampleton", overall: 6.5, text: gpuJobText + " Our office is near the river."})
+	cpuSampleton := addPosting(t, db, company, 4, testPosting{title: "Solutions Architect", location: "Sampleton", overall: 6.4, text: cpuJobText})
+	sender := newFakeSender()
+	logOutput := captureLog(t)
+
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+	wantSendsInOrder(t, sender, cpuOslo, gpuOslo) // the best one last
+	wantStateAndReason(t, db, gpuOslo, "notified", "")
+	wantStateAndReason(t, db, cpuOslo, "notified", "")
+	wantStateAndReason(t, db, gpuSampleton, "notified", "same job as 1")
+	wantStateAndReason(t, db, cpuSampleton, "notified", "same job as 2")
+	wantNotifySummary(t, logOutput, notifySummary{sent: 2, joined: 2})
+}
+
+// Three texts of 15 words. One changed word is in 3 of the 15 phrases, so A
+// and B have 0.8 in common, and so have B and C; A and C have only 0.6.
+const (
+	chainTextA = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15"
+	chainTextB = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 new w12 w13 w14 w15"
+	chainTextC = "w1 w2 w3 w4 new w6 w7 w8 w9 w10 new w12 w13 w14 w15"
+)
+
+// C is like B, and B is like A. But C is not like A, the posting that the
+// message is about: so C gets its own, in the same run and in a later one.
+func TestNotifyGroup_EachPostingIsComparedWithTheAlertedOne(t *testing.T) {
+	for _, isLaterRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("later run %v", isLaterRun), func(t *testing.T) {
+			db := newTestDB(t)
+			company := addScoreCompany(t, db)
+			sender := newFakeSender()
+			captureLog(t)
+			postingA := addPosting(t, db, company, 1, testPosting{title: "GPU Engineer", overall: 9, text: chainTextA})
+			if isLaterRun {
+				runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow.Add(-10*testDay))
+			}
+			postingB := addPosting(t, db, company, 2, testPosting{title: "GPU Engineer", overall: 8, text: chainTextB})
+			postingC := addPosting(t, db, company, 3, testPosting{title: "GPU Engineer", overall: 7, text: chainTextC})
+
+			runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+
+			wantStateAndReason(t, db, postingA, "notified", "")
+			wantStateAndReason(t, db, postingB, "notified", "same job as 1")
+			wantStateAndReason(t, db, postingC, "notified", "")
+		})
+	}
+}
+
+func TestHasSameText_FromFourFifthsOn(t *testing.T) {
+	const words14A = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14"
+	const words14B = "w1 w2 w3 w4 w5 w6 new w8 w9 w10 w11 w12 w13 w14"
+	if !hasSameText(chainTextA, chainTextB) {
+		t.Errorf("12 of 15 phrases (%v) = another text, want the same", sameTextShare(chainTextA, chainTextB))
+	}
+	if hasSameText(words14A, words14B) {
+		t.Errorf("11 of 14 phrases (%v) = the same text, want another", sameTextShare(words14A, words14B))
+	}
+}
+
+// The CPU job was alerted before the GPU job. A new posting is compared with
+// both, and the reason names the one with its text.
+func TestNotifyGroup_AlertSilencesOnlyItsOwnText(t *testing.T) {
+	db := newTestDB(t)
+	company := addScoreCompany(t, db)
+	cpuJob := addPosting(t, db, company, 1, testPosting{title: "Solutions Architect", overall: 8, text: cpuJobText})
+	sender := newFakeSender()
+	captureLog(t)
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow.Add(-10*testDay))
+
+	gpuJob := addPosting(t, db, company, 2, testPosting{title: "Solutions Architect", overall: 7, text: gpuJobText})
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow.Add(-5*testDay))
+	wantSendsInOrder(t, sender, cpuJob, gpuJob)
+
+	cpuNewCity := addPosting(t, db, company, 3, testPosting{title: "Solutions Architect", overall: 8, text: cpuJobText})
+	runNotifyStage(t, db, sender, defaultNotifyConfig(), notifyNow)
+	wantSendsInOrder(t, sender, cpuJob, gpuJob) // no third one
+	wantStateAndReason(t, db, cpuNewCity, "notified", "same job as 1")
+}
+
+func TestSameTextShare(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		want float64
+	}{
+		{"the same text", "one two three four", "one two three four", 1},
+		{"case, punctuation and spaces do not count", "One, two!\nThree  four.", "one two three four", 1},
+		{"nothing in common", "one two three", "four five six", 0},
+		{"the same words in another order", "one two three", "three two one", 0},
+		{"both without a text: only the title is left to compare", "", " ", 1},
+		{"one without a text", "one two three", "", 0},
+		{"a phrase counts as often as both have it", "one one one one", "one one one", 6.0 / 7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, swapped := sameTextShare(tt.a, tt.b), sameTextShare(tt.b, tt.a)
+			if math.Abs(got-tt.want) > 1e-9 || got != swapped {
+				t.Errorf("share = %v, the other way round %v; want %v", got, swapped, tt.want)
+			}
 		})
 	}
 }

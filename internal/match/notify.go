@@ -121,10 +121,11 @@ const overallTolerance = 1e-9
 // scoredJob is one good job ready for a send, with its failed sends so far:
 // one posting, so a job posted in four cities is four of them (jobGroup).
 type scoredJob struct {
-	CompanyID int64 // jobs.company_id
-	Attempts  int   // failed sends so far; always < maxNotifyAttempts
-	ScoresID  int64 // the scores row the alert is built from: the job's newest
-	Alert     Alert // what the sender is given
+	CompanyID int64  // jobs.company_id
+	Text      string // jobs.description; "" = none
+	Attempts  int    // failed sends so far; always < maxNotifyAttempts
+	ScoresID  int64  // the scores row the alert is built from: the job's newest
+	Alert     Alert  // what the sender is given
 }
 
 // scoredJobCounts are the listed jobs in state 'scored' without progress, in
@@ -184,7 +185,7 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 // loaded like any other.
 func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.company_id, a.attempts, s.id, `+alertColumns+`
+		SELECT j.company_id, COALESCE(j.description, ''), a.attempts, s.id, `+alertColumns+`
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
 		JOIN companies c ON c.id = j.company_id`+newestScoreJoin+`
@@ -204,7 +205,7 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 	for rows.Next() {
 		var job scoredJob
 		var categoriesJSON string
-		fields := append([]any{&job.CompanyID, &job.Attempts, &job.ScoresID}, alertFields(&job.Alert, &categoriesJSON)...)
+		fields := append([]any{&job.CompanyID, &job.Text, &job.Attempts, &job.ScoresID}, alertFields(&job.Alert, &categoriesJSON)...)
 		if err := rows.Scan(fields...); err != nil {
 			return nil, fmt.Errorf("notify: load scored jobs: scan: %w", err)
 		}

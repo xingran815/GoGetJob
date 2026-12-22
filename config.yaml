@@ -111,7 +111,7 @@ score:
 notify:
   # A job whose overall score reaches min_overall gets one alert (Telegram),
   # also when the company posts it in several cities. A new city within 30
-  # days after the alert gets none.
+  # days after the alert gets none, unless its job text is another one.
   # Until a sender is set up, the stage logs one line and sends nothing.
 
   # Lowest overall (0 to 10) that gets an alert. A placeholder: set it

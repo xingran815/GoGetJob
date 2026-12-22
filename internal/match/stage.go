@@ -278,10 +278,11 @@ func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time)
 	if err != nil {
 		return err
 	}
-	groups, joined, err := joinAlertedJobs(ctx, db, groupSameJobs(jobs), now)
+	jobs, joined, err := joinAlertedJobs(ctx, db, jobs, now)
 	if err != nil {
 		return err
 	}
+	groups := groupSameJobs(jobs)
 
 	// The cap keeps the best groups; the best one goes out last.
 	sendsAllowed := min(len(groups), max(0, cfg.MaxPerRun))

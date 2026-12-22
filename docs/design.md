@@ -102,10 +102,13 @@ later phases)
 4814  GPU engineer   Testville   7.1 ─┘   4812 notified · 4813, 4814 notified, reason "same job as 4812"
 ```
 
-- Same job = same company and same title. Titles are compared in lowercase, and
-  punctuation counts as a space: "Full-Stack" = "Full Stack", but "I/II" is not
-  "III". `+` and `#` stay, so C++, C# and C are three jobs. Each posting keeps
-  its own row and its own score.
+- Same job = same company, same title and at least 80 % of the text the same.
+  One title can be two jobs: a CPU expert and a GPU expert, both "Solutions
+  Architect". The text is compared in phrases of three words, because one
+  changed word (the city) would change a hash.
+- Titles are compared in lowercase, and punctuation counts as a space:
+  "Full-Stack" = "Full Stack", but "I/II" is not "III". `+` and `#` stay, so
+  C++, C# and C are three jobs. Each posting keeps its own row and score.
 - The group = the postings ready for an alert in this run. It counts once for
   `notify.max_per_run`. The message names each place once, at most 5, then
   "and N more".

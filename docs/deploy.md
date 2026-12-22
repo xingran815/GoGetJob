@@ -252,7 +252,8 @@ the token.
   there: an older one stops every poll on a key it does not know. Before a
   rollback, delete the key.
 - One job posted in several cities gives one message that names the cities
-  (#68). A new city within 30 days after it gets none. The log says so:
+  (#68). A new city within 30 days after it gets none, unless its job text is
+  another one (less than 80 % the same). The log says so:
   `match: notify joined job=4813: same job as 4812`, and `joined=` in the
   summary line counts them. All postings without a message of their own:
 
