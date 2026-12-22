@@ -3,7 +3,7 @@ package match
 // The real relevance checker (issue #69): what it sends about a job, and
 // how its answer is read. The model predicts the four scores that the scorer
 // would give, and Go computes the overall score from them. The step of the
-// scoring stage that decides with it is in relevance_stage.go. The rules and
+// scoring stage that decides with it is in relevance_step.go. The rules and
 // their tests are in relevance_test.go.
 
 import (

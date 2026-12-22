@@ -8,7 +8,7 @@
 //
 // This file holds the states and the stage functions. The work of each
 // stage is in its own file: prefilter.go, detail.go, score_stage.go and
-// notify.go. relevance_stage.go is the first step of the scoring stage
+// notify.go. relevance_step.go is the first step of the scoring stage
 // (#69). score.go is the real scorer (#39), relevance.go the real checker.
 package match
 
