@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 )
 
@@ -27,7 +28,7 @@ const (
 	stateDetailed    = "detailed"     // description is there: ready for scoring
 	stateFilteredOut = "filtered_out" // dropped, with a reason
 	stateScored      = "scored"       // has a scores row: ready for an alert
-	stateNotified    = "notified"     // its alert went out
+	stateNotified    = "notified"     // its alert went out; with a reason: the alert of another posting of the job (#68)
 )
 
 // RunPrefilter is the pre-filter stage: it runs decide on every job whose
@@ -220,7 +221,11 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 // RunNotify is the notify stage: it hands each listed job in state
 // 'scored' whose newest scores row has overall >= cfg.MinOverall to
 // cfg.Sender: the cfg.MaxPerRun jobs with the highest overall, the best one
-// last. When a run stops in the middle, the best one waits for the next run.
+// last, because the last message in the chat is the first one he sees (#71).
+// When a run stops in the middle, the best one waits for the next run.
+// A job posted in several cities is one alert and counts once for the cap;
+// a new city of a job alerted in the last 30 days gets none (#68, see
+// notify_group.go).
 // A job with progress (#72) gets no alert and waits in 'scored'.
 // A job with maxNotifyAttempts failed sends gets none: it is stuck. See
 // sendAlerts for what each send does.
@@ -239,17 +244,21 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 // else, no error. now is the run's clock, written to state_changed_at
 // (UTC RFC 3339). No transaction is open during a send.
 //
-// It logs one summary line, also after a stop:
+// It logs one summary line, also after a stop during the sends:
 //
-//	match: notify checked=N sent=N failed=N below=N waiting=N stuck=N
+//	match: notify checked=N sent=N failed=N below=N waiting=N stuck=N joined=N
 //
-//	checked  listed jobs in state 'scored' without progress
+//	checked  listed jobs in state 'scored' without progress; each posting is
+//	         one, here and in the numbers below
 //	sent     sends that worked; the job is now 'notified' (unless its state
 //	         changed during the send: then a log line says so)
 //	failed   sends that failed for this job; attempts + 1
 //	below    overall below cfg.MinOverall: no send, the job waits in 'scored'
-//	waiting  good jobs the cap kept out of this run
+//	waiting  good jobs left for the next run: the cap kept them out, or the send
+//	         of their group failed
 //	stuck    good jobs with maxNotifyAttempts failed sends: no send
+//	joined   good jobs without a message of their own, now 'notified': another
+//	         posting of the same job has it, in this run or in the last 30 days
 //
 // Jobs left over after a stop are in no counter: the returned error says why.
 // A job that got progress during the run is only in checked, and a log line
@@ -269,12 +278,20 @@ func RunNotify(ctx context.Context, db *sql.DB, cfg NotifyConfig, now time.Time)
 	if err != nil {
 		return err
 	}
+	jobs, joined, err := joinAlertedJobs(ctx, db, jobs, now)
+	if err != nil {
+		return err
+	}
+	groups := groupSameJobs(jobs)
 
-	sendCounts, err := sendAlerts(ctx, db, jobs, cfg.Sender, now.UTC().Format(time.RFC3339))
-	// max: a job can turn 'scored' between the count and the load.
-	waiting := max(0, scoredCounts.ready-len(jobs))
-	log.Printf("match: notify checked=%d sent=%d failed=%d below=%d waiting=%d stuck=%d",
+	// The cap keeps the best groups; the best one goes out last.
+	sendsAllowed := min(len(groups), max(0, cfg.MaxPerRun))
+	groupsToSend, groupsWaiting := groups[:sendsAllowed], groups[sendsAllowed:]
+	slices.Reverse(groupsToSend)
+
+	sendCounts, err := sendAlerts(ctx, db, groupsToSend, cfg.Sender, now.UTC().Format(time.RFC3339))
+	log.Printf("match: notify checked=%d sent=%d failed=%d below=%d waiting=%d stuck=%d joined=%d",
 		scoredCounts.below+scoredCounts.ready+scoredCounts.stuck, sendCounts.sent, sendCounts.failed,
-		scoredCounts.below, waiting, scoredCounts.stuck)
+		scoredCounts.below, countPostings(groupsWaiting)+sendCounts.waiting, scoredCounts.stuck, joined+sendCounts.joined)
 	return err
 }

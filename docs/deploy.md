@@ -234,7 +234,8 @@ the token.
   - rate limit (429): nothing to do; the error says how long to wait, when Telegram says
   - network or Telegram down (timeout, 5xx): nothing to do
 - Telegram rejects one alert's text (400 "message is too long" or an empty
-  text): only that job fails; the next polls try it again, 3 tries in all.
+  text): only that job fails; the next polls try it again, 3 tries in all. A
+  job in several cities then goes out with its next best posting (#68).
 - Telegram refuses one alert with another 400, also without buttons, and
   a send of the same run reached the chat (before it, or right after it):
   that job's text is the likely cause, so it counts as a failed try for
@@ -250,6 +251,16 @@ the token.
 - Set `notify.top_overall` in `config.yaml` only after the new binary is
   there: an older one stops every poll on a key it does not know. Before a
   rollback, delete the key.
+- One job posted in several cities gives one message that names the cities
+  (#68). A new city within 30 days after it gets none, unless its job text is
+  another one (less than 80 % the same). The log says so:
+  `match: notify joined job=4813: same job as 4812`, and `joined=` in the
+  summary line counts them. All postings without a message of their own:
+
+  ```bash
+  ssh <vm> "cd gogetjob && sqlite3 -readonly data/gogetjob.db \"SELECT job_id, reason FROM applications WHERE state = 'notified' AND reason IS NOT NULL\""
+  ```
+
 - A job with progress, e.g. applied, gets no alert (#72). A binary from before
   #72 does not know the progress: after a rollback it can alert such a job.
 
@@ -273,7 +284,8 @@ get an alert, so the table stays small.
 - See the alert one job would get, whatever its state, from its newest
   `scores` row: it prints the message text, the buttons, whether it rings,
   and the `scores` row id. It sends nothing and writes nothing, so it needs
-  no `.env`. A job without a `scores` row is an error.
+  no `.env`. A job without a `scores` row is an error. It shows this posting
+  alone, without the other cities of the job (#68).
 
   ```bash
   ssh <vm> 'cd gogetjob && bin/gogetjob notify -job 123'

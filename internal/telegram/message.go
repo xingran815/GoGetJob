@@ -27,7 +27,7 @@ const cutMark = "…"
 const (
 	maxCompanyLength        = 200
 	maxTitleLength          = 300
-	maxLocationLength       = 200
+	maxLocationLength       = 200 // one posting: its location; several postings: each place, see maxPlaces
 	maxEmploymentTypeLength = 100
 	maxReasonLength         = 300  // Fits and Gap: the scorer writes a few words, at most about 60 characters
 	maxSummaryLength        = 1000 // the scorer writes 1–2 lines, about 200
@@ -35,6 +35,9 @@ const (
 
 // partSeparator joins the parts of one line, e.g. "Acme · Oslo, Norway".
 const partSeparator = " · "
+
+// maxPlaces is how many places of a job in several cities the message names.
+const maxPlaces = 5
 
 // hiddenTag marks a job the company took off its public board
 // (jobs.is_listed = 0). It is still open; see docs/design.md.
@@ -96,7 +99,7 @@ type messageButton struct {
 func buildMessage(alert match.Alert) alertMessage {
 	title := toShortLine(alert.Title, maxTitleLength)
 	company := toShortLine(alert.Company, maxCompanyLength)
-	location := toShortLine(alert.Location, maxLocationLength)
+	location := joinPlaces(alert)
 	hidden := ""
 	if alert.Hidden {
 		hidden = hiddenTag
@@ -138,6 +141,29 @@ func buildMessage(alert match.Alert) alertMessage {
 		topFit.entities = []messageEntity{{Type: "bold", Offset: utf16Length(heading + "\n"), Length: utf16Length(title)}}
 	}
 	return topFit
+}
+
+// joinPlaces names the places of the job, the best posting's first. One
+// posting: its location as it is. Several postings (#68): at most maxPlaces
+// places, and one location text can hold several ("Oslo; Hybrid"). A work
+// mode like "Hybrid" counts as a place.
+//
+//	"Oslo, Norway"
+//	"Oslo, Norway; Sampleton; Testville, Sweden"
+//	"Oslo, Norway; Sampleton; Testville, Sweden; Exampleby; Mockburg and 2 more"
+func joinPlaces(alert match.Alert) string {
+	if len(alert.OtherLocations) == 0 {
+		return toShortLine(alert.Location, maxLocationLength)
+	}
+	var places []string
+	for _, place := range append(strings.Split(alert.Location, ";"), alert.OtherLocations...) {
+		places = append(places, toShortLine(place, maxLocationLength))
+	}
+	places = dropEmpty(places)
+	if len(places) <= maxPlaces {
+		return strings.Join(places, "; ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(places[:maxPlaces], "; "), len(places)-maxPlaces)
 }
 
 // fullReason is the reason of a top fit: the lines "Fits: …" and "Gap: …",

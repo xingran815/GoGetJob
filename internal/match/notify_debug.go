@@ -16,6 +16,7 @@ import (
 // row, whatever the job's state, and prints to out the scores row's id and
 // what describeAlert writes about it (telegram.DescribeAlert in gogetjob).
 // It sends nothing and writes nothing. Of cfg it uses TopOverall and BaseURL.
+// It shows this posting alone, not the other cities of the job (#68).
 //
 // An unknown job id is an error, and so is a job without a scores row.
 func RunNotifyDebug(ctx context.Context, db *sql.DB, jobID int64, cfg NotifyConfig, describeAlert func(Alert) string, out io.Writer) error {

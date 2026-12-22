@@ -109,12 +109,15 @@ score:
   #   location_fit: 0.15
 
 notify:
-  # A job whose overall score reaches min_overall gets one alert (Telegram).
+  # A job whose overall score reaches min_overall gets one alert (Telegram),
+  # also when the company posts it in several cities. A new city within 30
+  # days after the alert gets none, unless its job text is another one.
   # Until a sender is set up, the stage logs one line and sends nothing.
 
   # Lowest overall (0 to 10) that gets an alert. A placeholder: set it
   # after a week of real scores. Lowering it later also alerts the jobs
-  # scored before, once each. Default: 6.0.
+  # scored before, once each, unless the same job had an alert in the last 30
+  # days. Default: 6.0.
   # min_overall: 6.0
 
   # Lowest overall (0 to 10) of a top fit. Its alert has a green marker, a
@@ -125,7 +128,7 @@ notify:
 
   # Most alerts in one poll run: the jobs with the highest overall, the
   # best one sent last. The others wait for the next run. Failed sends count
-  # too (a job gets at most 3). 0 = no alerts.
+  # too (a job gets at most 3, in several cities 3 per posting). 0 = no alerts.
   # max_per_run: 10
 
   # The web UI as your phone reaches it (Tailscale): each alert gets a
