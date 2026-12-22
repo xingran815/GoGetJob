@@ -93,7 +93,7 @@ type apiError struct {
 }
 
 // Error gives the status and Telegram's words.
-func (e apiError) Error() string {
+func (e *apiError) Error() string {
 	return fmt.Sprintf("status %d: %s", e.status, e.description)
 }
 
@@ -138,7 +138,7 @@ func (r *TapReceiver) Run(ctx context.Context) {
 		}
 
 		wait := pause
-		var refusal apiError
+		var refusal *apiError
 		if errors.As(err, &refusal) {
 			wait = max(pause, refusal.retryAfter)
 		}
@@ -282,10 +282,10 @@ func (r *TapReceiver) postAndReadResult(ctx context.Context, timeout time.Durati
 
 	var answer apiAnswer
 	if err := json.Unmarshal(data, &answer); err != nil {
-		return nil, fmt.Errorf("%s: %w", method, apiError{status: resp.StatusCode, description: "the answer is not JSON"})
+		return nil, fmt.Errorf("%s: %w", method, &apiError{status: resp.StatusCode, description: "the answer is not JSON"})
 	}
 	if !answer.OK {
-		return nil, fmt.Errorf("%s: %w", method, apiError{
+		return nil, fmt.Errorf("%s: %w", method, &apiError{
 			status:      resp.StatusCode,
 			description: answer.Description,
 			retryAfter:  time.Duration(answer.Parameters.RetryAfter) * time.Second,
