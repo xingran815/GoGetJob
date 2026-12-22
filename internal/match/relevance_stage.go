@@ -29,9 +29,12 @@ const relevanceWorkers = 4
 // A check takes 1 to 3 seconds.
 const relevanceTimeout = 30 * time.Second
 
-// maxRelevanceFailuresInARow calls in a row that brought no answer stop the
-// check for this run: then the API is in trouble, not the jobs.
-const maxRelevanceFailuresInARow = 10
+// Failures in a row that stop the check for this run: then the jobs are
+// not the problem.
+const (
+	maxUnansweredInARow = 10 // calls without an answer: the API is in trouble
+	maxFailedInARow     = 30 // failed checks of any kind: the prompt or the model is, e.g. every answer is cut off
+)
 
 // maxRelevanceAttempts is how many failed checks a job gets. After that it
 // goes to the scorer unchecked: the check must not lose a job.
@@ -77,7 +80,8 @@ type RelevanceConfig struct {
 type relevanceCounts struct {
 	dropped, kept, failed int
 	dropCountByReason     map[string]int // applications.reason → number of jobs dropped by it
-	failuresInARow        int            // calls without an answer since the last answer
+	unansweredInARow      int            // calls without an answer since the last answer, usable or not
+	failedInARow          int            // failed checks of any kind since the last usable answer
 }
 
 // runRelevanceCheck checks the jobs without a verdict, within the caps
@@ -95,6 +99,8 @@ type relevanceCounts struct {
 //	kept     every other predicted score; ready for the scorer
 //	failed   failed calls and broken answers; the job waits for the next run
 //	waiting  jobs the caps kept out of this run
+//
+// A second line names the cap per day when that cap keeps jobs waiting.
 func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) error {
 	unchecked, _, err := countDetailedJobs(ctx, db, queueUnchecked)
 	if err != nil {
@@ -122,13 +128,19 @@ func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, now tim
 	log.Printf("match: relevance checked=%d dropped=%d kept=%d failed=%d waiting=%d%s",
 		counts.dropped+counts.kept+counts.failed, counts.dropped, counts.kept, counts.failed, waiting,
 		formatTopReasons(counts.dropCountByReason, topReasonCount))
+	if waiting > 0 && allowed < cfg.Relevance.MaxPerRun {
+		log.Printf("match: relevance cap per day reached: score.relevance.max_per_day=%d left %d checks for this run, waiting=%d",
+			cfg.Relevance.MaxPerDay, allowed, waiting)
+	}
 	return err
 }
 
 // allowedChecks is how many checks this run may make, like allowedCalls for
 // the scoring calls. The cap per day stops the bill of a board whose texts
-// change on every fetch: its jobs are checked again in every run. Every
-// check that was sent has a score_calls row; the debug run's do not count.
+// change on every fetch: its jobs are checked again in every run.
+//
+// It counts score_calls rows, without those of the debug run. After a
+// database error the few checks under way are paid for, but have no row.
 func allowedChecks(ctx context.Context, db *sql.DB, cfg RelevanceConfig, now time.Time) (int, error) {
 	since := now.Add(-scoreDay).UTC().Format(time.RFC3339)
 	var checksToday int
@@ -184,18 +196,15 @@ func checkOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 // A job that is no longer 'detailed' keeps its row and is not counted as
 // dropped or kept. In every line the call also gets its score_calls row
 // (saveScoreCall). It returns an error only when the check must stop: a
-// systemic error, a database error, or maxRelevanceFailuresInARow calls
-// without an answer in a row.
+// systemic error, a database error, or too many failures in a row
+// (countFailuresInARow).
 func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minScore float64, counts *relevanceCounts, changedAt string) error {
 	if outcome.isNotTheJobsFault() {
 		return saveCallOnly(ctx, db, outcome, changedAt)
 	}
 
 	jobID, answer := outcome.job.ID, outcome.relevance
-	counts.failuresInARow++
-	if outcome.call.answer.hasArrived() {
-		counts.failuresInARow = 0 // also a refusal or a broken answer: the API works
-	}
+	stopErr := counts.countFailuresInARow(outcome) // returned last: this check is saved first
 	isSaved := true
 	var err error
 	switch {
@@ -224,11 +233,32 @@ func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minSco
 	if err := saveScoreCall(ctx, db, outcome, noScoresRow, changedAt); err != nil {
 		return err
 	}
-	if counts.failuresInARow >= maxRelevanceFailuresInARow {
-		return fmt.Errorf("score: %d relevance checks failed in a row, the last at job %d: %w: %w",
-			counts.failuresInARow, jobID, ErrScoreSystemic, outcome.err)
+	return stopErr
+}
+
+// countFailuresInARow adds one check to the two rows of failures. It returns
+// an error that wraps ErrScoreSystemic when one of them is too long.
+func (counts *relevanceCounts) countFailuresInARow(outcome scoreOutcome) error {
+	if outcome.err == nil {
+		counts.unansweredInARow, counts.failedInARow = 0, 0
+		return nil
 	}
-	return nil
+	counts.failedInARow++
+	counts.unansweredInARow++
+	if outcome.call.answer.hasArrived() {
+		counts.unansweredInARow = 0 // a refusal or a broken answer: the API works
+	}
+
+	switch {
+	case counts.unansweredInARow >= maxUnansweredInARow:
+		return fmt.Errorf("score: %d relevance checks got no answer in a row, the last at job %d: %w: %w",
+			counts.unansweredInARow, outcome.job.ID, ErrScoreSystemic, outcome.err)
+	case counts.failedInARow >= maxFailedInARow:
+		return fmt.Errorf("score: %d relevance checks failed in a row, the last at job %d: %w: %w",
+			counts.failedInARow, outcome.job.ID, ErrScoreSystemic, outcome.err)
+	default:
+		return nil
+	}
 }
 
 // dropReason is applications.reason of a dropped job, e.g. "check: place".

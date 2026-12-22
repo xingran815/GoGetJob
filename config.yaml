@@ -115,9 +115,10 @@ score:
     # docs/queries/relevance-drops.sql. Default: 5.
     # min_score: 5
 
-    # Most checks in one poll run, best rank (boost words) first; the others
-    # wait for the next run. They do not count for max_per_run and max_per_day
-    # above. 0 = no checks, so no new job is scored.
+    # Most checks in one poll run: jobs with fewer failed checks first, then
+    # best rank (boost words); the others wait for the next run. Checks do not
+    # count for max_per_run and max_per_day above. 0 = no checks, so no new
+    # job is scored.
     # max_per_run: 500
 
     # Most checks in any 24 hours, failed ones included: a guard for your

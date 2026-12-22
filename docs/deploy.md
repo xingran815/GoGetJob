@@ -132,15 +132,17 @@ scorer's `profile/score-profile.md`. Its keys, under `score.relevance` in
   again only when its posting changes.
 - The log line of each run (made-up numbers):
   `match: relevance checked=500 dropped=350 kept=150 failed=0 waiting=1200 top: "check: poor fit"=240, ...`
+  A second line, `relevance cap per day reached`, comes only when
+  `max_per_day` keeps jobs waiting.
 - The checks do not count for `score.max_per_run` or `score.max_per_day`.
   With `score.max_per_run: 0` a run only checks. Their tokens per day:
   `docs/queries/score-calls.sql`.
 - A failed check, also a refusal by the model, drops nothing: the job waits
   for the next run, behind the jobs with fewer failed checks. After 3 failed
   checks it is scored unchecked (`relevance_verdict` 'unknown'). A wrong API
-  key, a rate limit, a wrong model name, or 10 calls in a row without an
-  answer stop the check for that run: the kept jobs are still scored, and
-  `poll` ends with the error.
+  key, a rate limit, a wrong model name, 10 calls in a row without an answer,
+  or 30 failed checks in a row stop the check for that run: the kept jobs are
+  still scored, and `poll` ends with the error.
 - See what was dropped, the jobs closest to the cut line first. Good jobs
   among them? Lower `min_score`, and bring a job back by its id: with the
   predicted score 10 it is scored first in the next run, without a new check.

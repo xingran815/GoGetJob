@@ -44,10 +44,12 @@ package match
 //     by hand gets the score 10 (docs/deploy.md), so it goes first.
 //   - Checks run also when no scoring call is allowed (score.max_per_run 0).
 //   - A systemic error stops the check and blames no job. Then the kept
-//     jobs are still scored, and the run ends with the error. The same after
-//     maxRelevanceFailuresInARow calls in a row that brought no answer: the
-//     API is in trouble, not the jobs. Any answer ends that row, also a
-//     refusal or a broken one.
+//     jobs are still scored, and the run ends with the error.
+//   - Two rows of failures stop the check in the same way. After
+//     maxUnansweredInARow calls without an answer the API is in trouble, not
+//     the jobs; any answer ends that row, also a refusal or a broken one.
+//     After maxFailedInARow failed checks of any kind the prompt or the model
+//     is; only a usable answer ends that row.
 //   - A database error or a cancel during the check stops the stage: no
 //     scoring call.
 //   - A check has its own short deadline (relevanceTimeout).
@@ -58,6 +60,8 @@ package match
 //     is_relevance_check = 1, and its prompt in score_prompts.
 //   - One summary line:
 //     match: relevance checked=N dropped=N kept=N failed=N waiting=N
+//     A second line names the cap per day, only when that cap (not the one
+//     per run) keeps jobs waiting.
 //   - The debug run prints the check too, and goes on to the scoring call
 //     whatever the predicted score is.
 //   - What the model reads: title, company, location, employment type,
@@ -547,18 +551,23 @@ func TestRelevance_AFailedCheckWaitsAndTheThirdOneIsScoredUnchecked(t *testing.T
 
 func TestRelevance_ACheckThatWorksClearsTheErrorBefore(t *testing.T) {
 	db := newTestDB(t)
-	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
 	checker := newFakeChecker()
 	checker.failWith(1, errors.New("made-up timeout"))
+	checker.failWith(2, errors.New("made-up timeout"))
 	captureLog(t)
 	cfg := relevanceConfig(checker, newFakeScorer())
 	cfg.MaxPerRun = 0
 	runRelevanceStage(t, db, cfg, scoreNow)
 
-	delete(checker.errs, scoreTitleOf(1))
+	clear(checker.errs)
+	checker.answerWith(2, answerDropped)
 	runRelevanceStage(t, db, cfg, scoreLaterRun)
 
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "detailed", Verdict: "kept", Score: predicted(7.9), Failures: 1})
+	wantRelevanceRow(t, "kept job", getRelevanceRow(t, db, ids[0]),
+		relevanceRow{State: "detailed", Verdict: "kept", Score: predicted(7.9), Failures: 1})
+	wantRelevanceRow(t, "dropped job", getRelevanceRow(t, db, ids[1]),
+		relevanceRow{State: "filtered_out", Verdict: "dropped", Score: predicted(4.05), Reason: "check: place", Failures: 1})
 }
 
 func TestRelevance_ASystemicErrorBlamesNoJobAndKeptJobsAreScored(t *testing.T) {
@@ -629,62 +638,88 @@ func TestRelevance_ADatabaseErrorOrACancelInTheCheckStopsTheStage(t *testing.T) 
 	}
 }
 
-// No check gets an answer, e.g. the API is down: the check gives up early.
-// So few jobs lose an attempt, and the backlog does not go to the scorer
-// unchecked three runs later.
-func TestRelevance_NoAnswerManyTimesInARowStopsTheCheck(t *testing.T) {
+// The API is down, or no answer can be used, e.g. each one is cut off: the
+// check gives up early. So few jobs lose an attempt, and the backlog does
+// not go to the scorer unchecked three runs later.
+func TestRelevance_ManyFailuresInARowStopTheCheck(t *testing.T) {
 	const jobCount = 60
-	db := newTestDB(t)
-	addScoreJobs(t, db, addScoreCompany(t, db), 1, jobCount, scoreJob{})
-	checker := newFakeChecker()
-	for n := 1; n <= jobCount; n++ {
-		checker.failWith(n, errors.New("made-up 500"))
+	const cutOffAnswer = `{"work":"polishes zo`
+	tests := []struct {
+		name    string
+		script  func(checker *fakeChecker, n int) // for job n
+		limit   int
+		wantErr string
+	}{
+		{"no answer", func(checker *fakeChecker, n int) { checker.failWith(n, errors.New("made-up 500")) },
+			maxUnansweredInARow, "got no answer in a row"},
+		{"broken answers, and now and then none", func(checker *fakeChecker, n int) {
+			checker.answerWith(n, cutOffAnswer)
+			if n%10 == 0 {
+				checker.failWith(n, errors.New("made-up 500"))
+			}
+		}, maxFailedInARow, "failed in a row"},
 	}
-	captureLog(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			addScoreJobs(t, db, addScoreCompany(t, db), 1, jobCount, scoreJob{})
+			checker, scorer := newFakeChecker(), newFakeScorer()
+			for n := 1; n <= jobCount; n++ {
+				tt.script(checker, n)
+			}
+			captureLog(t)
 
-	err := RunScore(context.Background(), db, relevanceConfig(checker, newFakeScorer()), scoreNow)
+			err := RunScore(context.Background(), db, relevanceConfig(checker, scorer), scoreNow)
 
-	if err == nil || !strings.Contains(err.Error(), "failed in a row") || !strings.Contains(err.Error(), "made-up 500") {
-		t.Errorf("err = %v, want one that says the checks failed in a row, and why", err)
-	}
-	// Each worker may have a check under way, and one more to send, when the
-	// writer stops the run.
-	if n, most := len(checker.titlesChecked()), maxRelevanceFailuresInARow+2*relevanceWorkers; n < maxRelevanceFailuresInARow || n > most {
-		t.Errorf("%d checks, want %d to %d of %d", n, maxRelevanceFailuresInARow, most, jobCount)
+			if !errors.Is(err, ErrScoreSystemic) || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want one that wraps ErrScoreSystemic and says %q", err, tt.wantErr)
+			}
+			// Each worker may have a check under way, and one more to send,
+			// when the writer stops the run.
+			if n, most := len(checker.titlesChecked()), tt.limit+2*relevanceWorkers; n < tt.limit || n > most {
+				t.Errorf("%d checks, want %d to %d of %d", n, tt.limit, most, jobCount)
+			}
+			if n := scorer.callCount(); n != 0 {
+				t.Errorf("%d scoring calls, want 0", n)
+			}
+		})
 	}
 }
 
-// Only calls that brought no answer count: a refusal or a broken answer says
-// that the API works, and that this job is the problem.
-func TestSaveRelevance_AnyAnswerEndsTheFailuresInARow(t *testing.T) {
+func TestSaveRelevance_WhatEndsARowOfFailures(t *testing.T) {
 	answered := callRecord{isSent: true, isRelevanceCheck: true, answer: ScoreAnswer{Model: "fake-cheap-model"}}
+	usable := scoreOutcome{call: answered, relevance: relevanceAnswer{PredictedScore: 7.9}}
+	broken := scoreOutcome{call: answered, err: errors.New("made-up refusal")}
+	unanswered := scoreOutcome{err: errors.New("made-up 500")}
 	tests := []struct {
 		name    string
-		outcome scoreOutcome
+		failure scoreOutcome
+		times   int // one less than the limit
+		end     scoreOutcome
 	}{
-		{"a predicted score", scoreOutcome{call: answered, relevance: relevanceAnswer{PredictedScore: 7.9}}},
-		{"a refusal, or a broken answer", scoreOutcome{call: answered, err: errors.New("made-up refusal")}},
+		{"a usable answer ends the calls without an answer", unanswered, maxUnansweredInARow - 1, usable},
+		{"a refusal or a broken answer does too: the API works", unanswered, maxUnansweredInARow - 1, broken},
+		{"a usable answer ends the failed checks", broken, maxFailedInARow - 1, usable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
 			ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+			tt.failure.job.ID, tt.end.job.ID = ids[0], ids[1]
 			counts := relevanceCounts{dropCountByReason: map[string]int{}}
 			captureLog(t)
 			save := func(outcome scoreOutcome) {
 				t.Helper()
 				if err := saveRelevance(context.Background(), db, outcome, testMinScore, &counts, scoreNowText); err != nil {
-					t.Fatalf("stopped after %d failures in a row: %v", counts.failuresInARow, err)
+					t.Fatalf("the check stopped: %v", err)
 				}
 			}
-			noAnswer := scoreOutcome{job: detailedJob{ID: ids[0]}, err: errors.New("made-up 500")}
-			tt.outcome.job.ID = ids[1]
 
 			for range 2 {
-				for range maxRelevanceFailuresInARow - 1 {
-					save(noAnswer)
+				for range tt.times {
+					save(tt.failure)
 				}
-				save(tt.outcome)
+				save(tt.end)
 			}
 		})
 	}
@@ -825,6 +860,33 @@ func TestRelevance_JobsWithFailedChecksGoLast(t *testing.T) {
 	}
 	if want := titlesOf(3, 2, 1, 3); !slices.Equal(titles, want) {
 		t.Errorf("checked %q, want %q", titles, want)
+	}
+}
+
+func TestRelevance_TheLogNamesTheCapPerDayOnlyWhenItKeepsJobsWaiting(t *testing.T) {
+	tests := []struct {
+		name                 string
+		maxPerRun, maxPerDay int
+		wantLine             bool
+	}{
+		{"the cap per day keeps 1 of 3 jobs waiting", 500, 2, true},
+		{"the cap per run does", 2, 500, false},
+		{"the cap per day is used up, and no job waits", 500, 3, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+			logOutput := captureLog(t)
+			cfg := relevanceConfig(newFakeChecker(), newFakeScorer())
+			cfg.Relevance.MaxPerRun, cfg.Relevance.MaxPerDay = tt.maxPerRun, tt.maxPerDay
+
+			runRelevanceStage(t, db, cfg, scoreNow)
+
+			if got := strings.Contains(logOutput.String(), "score.relevance.max_per_day="); got != tt.wantLine {
+				t.Errorf("the log names the cap per day: %v, want %v:\n%s", got, tt.wantLine, logOutput)
+			}
+		})
 	}
 }
 

@@ -209,7 +209,17 @@ Rules:
     stated deal-breaker) loses 1 point. Not the scorer's cap at 3: the mark
     is sometimes wrong, and a promising job must still reach the scorer.
   - One number decides, the cut line `score.relevance.min_score`. Lower:
-    fewer good jobs lost, more scoring calls.
+    fewer good jobs lost, more scoring calls. Dropped in the test of
+    2026-12-22 (test half of 1,435 jobs, by the scorer's own score on the full
+    text):
+
+    | Cut line | 6.5 or more | 6 to 6.5 | below 6 |
+    |---|---|---|---|
+    | 5 (default) | 0 of 84 | 2 of 71 | 83 % |
+    | 5.5 | 4 of 84 | 11 of 71 | 93 % |
+
+    The jobs from 6 to 6.5 matter when `notify.min_overall` is 6 (the
+    default): they are alerted too.
   - The reason of a drop names the first mark: `check: place`, `check: level`
     or `check: deal-breaker`; else `check: poor fit`.
   - A broken answer or a refusal is a failed check: it drops nothing.
@@ -218,8 +228,8 @@ Rules:
   - Scoring order: predicted score, then boost rank, then newest. A job
     without a predicted score counts as on the cut line.
   - Order of the checks: fewest failed checks first, then as above.
-  - 10 calls in a row without an answer stop the check for this run; the kept
-    jobs are still scored.
+  - 10 calls in a row without an answer, or 30 failed checks in a row, stop
+    the check for this run; the kept jobs are still scored.
   - One check per job (`applications.relevance_verdict` and
     `relevance_score`); a changed posting is checked again. A job that has
     a score is not checked again, unless its posting changes.
