@@ -6,8 +6,9 @@ package match
 //
 // The stage looks at every job in state 'detailed' that is still listed
 // (delisted_at IS NULL) and has attempts < 3, best rank first, then newest
-// first (#40, rank_test.go). Rules these tests check, from #28 unless a line
-// names another source:
+// first (#40, rank_test.go); with the relevance check on, the highest
+// predicted score goes before both (#69, relevance_test.go). Rules these tests check, from #28
+// unless a line names another source:
 //
 //   - allowed calls = the smaller of the cap per run and (the cap per day −
 //     the calls made today), never below 0. Every call that reached the
@@ -1583,7 +1584,11 @@ func TestWriteOutcomes_SavesAnswersThatCameBackAfterASystemicError(t *testing.T)
 	close(outcomes)
 	isStopped := false
 
-	counts, err := writeOutcomes(context.Background(), db, outcomes, func() { isStopped = true }, scoreNowText)
+	var counts scoreCounts
+	err := writeOutcomes(context.Background(), outcomes, func() { isStopped = true },
+		func(outcome scoreOutcome) error {
+			return saveOutcome(context.Background(), db, outcome, &counts, scoreNowText)
+		})
 
 	if !errors.Is(err, ErrScoreSystemic) {
 		t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
@@ -1614,7 +1619,10 @@ func TestWriteOutcomes_SavesNothingAfterADatabaseError(t *testing.T) {
 	outcomes <- scoreOutcome{job: detailedJob{ID: ids[0]}, checked: checkedGoodAnswer(t)}
 	close(outcomes)
 
-	_, err := writeOutcomes(context.Background(), db, outcomes, func() {}, scoreNowText)
+	err := writeOutcomes(context.Background(), outcomes, func() {},
+		func(outcome scoreOutcome) error {
+			return saveOutcome(context.Background(), db, outcome, &scoreCounts{}, scoreNowText)
+		})
 
 	if err == nil {
 		t.Error("err = nil, want the database error")

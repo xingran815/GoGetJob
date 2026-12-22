@@ -59,6 +59,12 @@ const defaultServeAddr = "127.0.0.1:8080"
 //	  request_timeout: 120s
 //	  workers: 2
 //	  keep_calls_days: 30
+//	  relevance:
+//	    enabled: true
+//	    model: claude-haiku-5-5
+//	    min_score: 5
+//	    max_per_run: 500
+//	    max_per_day: 5000
 //	  weights:
 //	    tech_fit: 0.40
 //	    role_fit: 0.25
@@ -105,6 +111,13 @@ type fileConfig struct {
 		Workers        int                 `yaml:"workers"`         // 0 = the default (2)
 		KeepCallsDays  *int                `yaml:"keep_calls_days"` // a pointer: nil = key not set, 0 = keep forever
 		Weights        *match.ScoreWeights `yaml:"weights"`         // nil = the default weights
+		Relevance      struct {
+			Enabled   *bool    `yaml:"enabled"`     // a pointer: nil = key not set: switched on
+			Model     string   `yaml:"model"`       // e.g. "claude-haiku-5-5"; "" = the checker's default
+			MinScore  *float64 `yaml:"min_score"`   // a pointer: nil = key not set, 0 = no job is dropped
+			MaxPerRun *int     `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no checks
+			MaxPerDay *int     `yaml:"max_per_day"` // a pointer: nil = key not set, 0 = no checks
+		} `yaml:"relevance"`
 	} `yaml:"score"`
 	Notify struct {
 		MinOverall *float64 `yaml:"min_overall"` // a pointer: nil = key not set, 0 = every scored job
@@ -344,6 +357,26 @@ func buildScorer(configPath, profilePath string) (match.Scorer, error) {
 	return scorer, nil
 }
 
+// buildRelevanceChecker builds the real relevance checker for poll and for
+// the debug run, from score.relevance.model in the config file at configPath
+// and the profile at profilePath, the scorer's own (rules:
+// cmd/gogetjob/relevance_test.go):
+//
+//	no API key                     → no checker (nil), no error: nothing is scored either
+//	score.relevance.enabled: false → no checker (nil), no error: every job is scored
+//	else                           → the checker; an error when the profile is missing
+func buildRelevanceChecker(configPath, profilePath string) (match.RelevanceChecker, error) {
+	fc, err := readFileConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+	isEnabled := fc.Score.Relevance.Enabled == nil || *fc.Score.Relevance.Enabled
+	if !isEnabled || os.Getenv(apiKeyVariable) == "" {
+		return nil, nil
+	}
+	return match.NewAnthropicRelevanceChecker(strings.TrimSpace(fc.Score.Relevance.Model), profilePath)
+}
+
 // scoreWeightsTolerance is how far the sum of the weights may be from 1:
 // 0.40 + 0.25 + 0.20 + 0.15 is 1.0000000000000002 in float64, not 1.
 const scoreWeightsTolerance = 0.001
@@ -357,11 +390,14 @@ const scoreWeightsTolerance = 0.001
 //	score.workers          match.DefaultScoreWorkers (also for 0)
 //	score.keep_calls_days  match.DefaultScoreKeepCallsDays
 //	score.weights          match.DefaultScoreWeights
+//	score.relevance.min_score    match.DefaultRelevanceMinScore
+//	score.relevance.max_per_run  match.DefaultRelevanceMaxPerRun
+//	score.relevance.max_per_day  match.DefaultRelevanceMaxPerDay
 //
 // A mistake is an error here, before any call: a negative number, a
-// timeout of 0, or weights that are negative or do not add up to 1 (then
-// overall is no longer on the scale of 0 to 10). The caller fills in
-// cfg.Scorer.
+// timeout of 0, a cut line outside 0 to 10, or weights that are negative or
+// do not add up to 1 (then overall is no longer on the scale of 0 to 10).
+// The caller fills in cfg.Scorer and cfg.Relevance.Checker.
 func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 	fc, err := readFileConfig(path)
 	if err != nil {
@@ -416,7 +452,33 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 		return cfg, fmt.Errorf("config %s: score.keep_calls_days: must not be negative (0 = keep forever), got %d", path, cfg.KeepCallsDays)
 	}
 
-	// 5. Weights: none negative, adding up to 1.
+	// 5. The relevance check: its cut line, and its caps. nil = key not set.
+	// Cut line 0 = no job is dropped; a cap of 0 = no checks, so no new job
+	// reaches the scorer.
+	cfg.Relevance.MinScore = match.DefaultRelevanceMinScore
+	if fc.Score.Relevance.MinScore != nil {
+		cfg.Relevance.MinScore = *fc.Score.Relevance.MinScore
+	}
+	if !isOnOverallScale(cfg.Relevance.MinScore) {
+		return cfg, fmt.Errorf("config %s: score.relevance.min_score: must be in %d to %d, the range of the predicted score, got %g",
+			path, lowestOverall, highestOverall, cfg.Relevance.MinScore)
+	}
+	cfg.Relevance.MaxPerRun = match.DefaultRelevanceMaxPerRun
+	if fc.Score.Relevance.MaxPerRun != nil {
+		cfg.Relevance.MaxPerRun = *fc.Score.Relevance.MaxPerRun
+	}
+	if cfg.Relevance.MaxPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: score.relevance.max_per_run: must not be negative, got %d", path, cfg.Relevance.MaxPerRun)
+	}
+	cfg.Relevance.MaxPerDay = match.DefaultRelevanceMaxPerDay
+	if fc.Score.Relevance.MaxPerDay != nil {
+		cfg.Relevance.MaxPerDay = *fc.Score.Relevance.MaxPerDay
+	}
+	if cfg.Relevance.MaxPerDay < 0 {
+		return cfg, fmt.Errorf("config %s: score.relevance.max_per_day: must not be negative, got %d", path, cfg.Relevance.MaxPerDay)
+	}
+
+	// 6. Weights: none negative, adding up to 1.
 	cfg.Weights = match.DefaultScoreWeights
 	if fc.Score.Weights != nil {
 		w := *fc.Score.Weights
@@ -435,12 +497,18 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 	return cfg, nil
 }
 
-// Range of overall (computeOverall): notify.min_overall and
-// notify.top_overall must be in it.
+// Range of overall (computeOverall): notify.min_overall,
+// notify.top_overall and score.relevance.min_score must be in it.
 const (
 	lowestOverall  = 0
 	highestOverall = 10
 )
+
+// isOnOverallScale reports whether threshold is in the range of overall.
+// ".nan" in YAML is a float64 that every comparison calls false: not in it.
+func isOnOverallScale(threshold float64) bool {
+	return threshold >= lowestOverall && threshold <= highestOverall
+}
 
 // loadNotifyConfig reads the notify stage settings from the YAML file at
 // path. A missing file or a missing key gives the default:
@@ -476,8 +544,7 @@ func loadNotifyConfig(path string) (cfg match.NotifyConfig, err error) {
 		{"min_overall", cfg.MinOverall},
 		{"top_overall", cfg.TopOverall},
 	} {
-		// IsNaN: ".nan" in YAML passes every comparison.
-		if math.IsNaN(threshold.value) || threshold.value < lowestOverall || threshold.value > highestOverall {
+		if !isOnOverallScale(threshold.value) {
 			return cfg, fmt.Errorf("config %s: notify.%s: must be in %d to %d, the range of overall, got %g",
 				path, threshold.key, lowestOverall, highestOverall, threshold.value)
 		}

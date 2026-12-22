@@ -9,6 +9,8 @@ package poller
 //     content_hash changed; otherwise it keeps its old value.
 //   - Changed content while new, kept, detailed, filtered_out or scored → back to
 //     'new': state_changed_at = now, attempts = 0, error and reason NULL.
+//     The relevance check runs again: relevance_verdict and
+//     relevance_score NULL, relevance_attempts 0 (#69).
 //   - Changed content while notified or later → applications row untouched.
 //   - Unchanged content → applications row untouched.
 //   - A seen job with no applications row gets one (state new).
@@ -37,16 +39,19 @@ type appRow struct {
 	State, StateChangedAt string
 	Error, Reason         sql.NullString
 	Attempts              int
+	RelevanceVerdict      sql.NullString
+	RelevanceScore        sql.NullFloat64
+	RelevanceAttempts     int
 }
 
 // getApp returns the applications row of a job; ok is false when there is none.
 func getApp(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (r appRow, ok bool) {
 	t.Helper()
 	err := db.QueryRow(`
-		SELECT a.state, a.state_changed_at, a.error, a.reason, a.attempts
+		SELECT a.state, a.state_changed_at, a.error, a.reason, a.attempts, a.relevance_verdict, a.relevance_score, a.relevance_attempts
 		FROM applications a JOIN jobs j ON j.id = a.job_id
 		WHERE j.company_id = ? AND j.source_job_id = ?`, companyID, sourceJobID).
-		Scan(&r.State, &r.StateChangedAt, &r.Error, &r.Reason, &r.Attempts)
+		Scan(&r.State, &r.StateChangedAt, &r.Error, &r.Reason, &r.Attempts, &r.RelevanceVerdict, &r.RelevanceScore, &r.RelevanceAttempts)
 	if err == sql.ErrNoRows {
 		return r, false
 	}
@@ -61,7 +66,8 @@ func getApp(t *testing.T, db *sql.DB, companyID int64, sourceJobID string) (r ap
 func setApp(t *testing.T, db *sql.DB, companyID int64, sourceJobID, state string) {
 	t.Helper()
 	res, err := db.Exec(`
-		UPDATE applications SET state = ?, attempts = 2, error = 'old error', reason = 'old reason'
+		UPDATE applications SET state = ?, attempts = 2, error = 'old error', reason = 'old reason',
+		                        relevance_verdict = 'dropped', relevance_score = 2, relevance_attempts = 1
 		WHERE job_id = (SELECT id FROM jobs WHERE company_id = ? AND source_job_id = ?)`,
 		state, companyID, sourceJobID)
 	if err != nil {
@@ -175,7 +181,7 @@ func TestQueue_ChangedContent(t *testing.T) {
 			}
 			want := appRow{State: "new", StateChangedAt: ts(t2)}
 			if after != want {
-				t.Errorf("after change from %s: %+v, want %+v (attempts 0, error and reason NULL)", tt.state, after, want)
+				t.Errorf("after change from %s: %+v, want %+v (attempts 0, error and reason NULL, not checked)", tt.state, after, want)
 			}
 		})
 	}

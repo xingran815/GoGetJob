@@ -4,8 +4,8 @@
 //	gogetjob poll      one fetch-score-alert run (cron, every 30 min);
 //	                   poll -stages score,notify runs only those stages
 //	gogetjob score     score -job N[,N...]: send these jobs to the model
-//	                   now, one call each, and print everything about the
-//	                   calls (debugging)
+//	                   now, one relevance check and one scoring call each,
+//	                   and print everything about the calls (debugging)
 //	gogetjob notify    notify -job N: print the alert of one posting alone;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
@@ -99,6 +99,11 @@ func main() {
 			// logs one line and does nothing. A missing profile stops
 			// here, before any fetch.
 			scoreCfg.Scorer, err = buildScorer(*configPath, *scoreProfilePath)
+			if err != nil {
+				log.Fatal(err)
+			}
+			// The same for the relevance check; nil: every job is scored.
+			scoreCfg.Relevance.Checker, err = buildRelevanceChecker(*configPath, *scoreProfilePath)
 			if err != nil {
 				log.Fatal(err)
 			}

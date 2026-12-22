@@ -134,6 +134,12 @@ type ScoreCallFacts struct {
 	ThinkingSummary  string // the model's thinking, summarized: printed by the debug run, not stored
 }
 
+// hasArrived reports whether the model answered at all, also with a refusal
+// or a broken answer. False: a network error, a timeout or an API error.
+func (answer ScoreAnswer) hasArrived() bool {
+	return answer.Model != ""
+}
+
 // uncachedInputTokens are the input tokens neither written to the cache
 // nor read from it: score_calls.input_tokens, as the API counts them.
 func (answer ScoreAnswer) uncachedInputTokens() int64 {
@@ -153,6 +159,8 @@ type ScoreConfig struct {
 	Weights        ScoreWeights  // how much each category counts in overall
 	BoostWords     []string      // words that move a job up the queue (#40); none = newest first
 	KeepCallsDays  int           // score_calls rows older than this many days are deleted at the start; 0 = keep forever
+
+	Relevance RelevanceConfig // the relevance check before the scoring calls (#69)
 }
 
 // ScoreWeights says how much each category counts in overall
@@ -168,11 +176,24 @@ type ScoreWeights struct {
 // detailedJob is one job waiting in state 'detailed', with what the
 // scorer reads about it.
 type detailedJob struct {
-	ID       int64      // jobs.id
-	Attempts int        // failed calls so far; always < maxScoreAttempts
-	Rank     int        // rankJob: a higher rank is scored first
-	Input    JobToScore // what the scorer is given
+	ID                int64      // jobs.id
+	Attempts          int        // failed calls so far; always < maxScoreAttempts
+	RelevanceAttempts int        // failed relevance checks so far
+	PredictedScore    float64    // of the relevance check: a higher one is scored first; without one: the cut line
+	Rank              int        // rankJob: a higher rank is scored first
+	Departments       []string   // jobs.departments: for the rank and the relevance check
+	Input             JobToScore // what the scorer is given
 }
+
+// jobQueue says which of the listed jobs in state 'detailed' a step reads:
+// a condition in SQL on the applications row a.
+type jobQueue string
+
+const (
+	queueAll       jobQueue = "TRUE"                            // no relevance check: every job is scored
+	queueUnchecked jobQueue = "a.relevance_verdict IS NULL"     // waits for the relevance check
+	queueChecked   jobQueue = "a.relevance_verdict IS NOT NULL" // ready for the scorer: kept, or the check failed 3 times
+)
 
 // checkedAnswer is a scorer's answer that passed every check, ready to save.
 type checkedAnswer struct {
@@ -193,32 +214,46 @@ type scoreCounts struct {
 	tokensOut     int64
 }
 
-// scoreOutcome is what a worker sends the writer about one job.
+// scoreOutcome is what a worker sends the writer about one job: after a
+// scoring call, or after a relevance check.
 type scoreOutcome struct {
-	job     detailedJob
-	call    callRecord    // the call as it went, for its score_calls row
-	checked checkedAnswer // the answer; only when err is nil
-	err     error         // the call failed, or the answer failed a check
-	cutOff  bool          // err came from the stop, not from the job
+	job       detailedJob
+	call      callRecord      // the call as it went, for its score_calls row
+	checked   checkedAnswer   // a scoring call's answer; only when err is nil
+	relevance relevanceAnswer // a relevance check's answer; only when err is nil
+	err       error           // the call failed, or the answer failed a check
+	cutOff    bool            // err came from the stop, not from the job
 }
 
 // callRecord is one call as the stage saw it (#58).
 type callRecord struct {
-	isSent   bool          // false: no call went out (job text over the limit), so no row
-	isDebug  bool          // made by the debug run (RunScoreDebug), not the stage
-	answer   ScoreAnswer   // what the scorer returned, also with an error
-	duration time.Duration // from the call's start to its return
+	isSent           bool          // false: no call went out (job text over the limit), so no row
+	isDebug          bool          // made by the debug run (RunScoreDebug), not the stage
+	isRelevanceCheck bool          // a relevance check, not a scoring call
+	answer           ScoreAnswer   // what the scorer returned, also with an error
+	duration         time.Duration // from the call's start to its return
 }
 
 // noScoresRow is the scoresID of a call that made no scores row.
 const noScoresRow = 0
 
-// scoreJobs scores the jobs with cfg.Workers workers. A worker only calls
-// the scorer and checks the answer (scoreOneJob). One goroutine, the
-// writer, saves every outcome and counts it, so no variable is shared:
+// scoreJobs scores the jobs with cfg.Workers workers (callForJobs): each
+// call is one scoreOneJob, saveOutcome saves and counts each outcome. The
+// counts are returned in every case: the summary line shows what was done.
+func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+	var counts scoreCounts
+	err := callForJobs(ctx, jobs, cfg.Workers,
+		func(callCtx context.Context, job detailedJob) scoreOutcome { return scoreOneJob(callCtx, job, cfg) },
+		func(outcome scoreOutcome) error { return saveOutcome(ctx, db, outcome, &counts, changedAt) })
+	return counts, err
+}
+
+// callForJobs makes one call per job with this many workers. A worker only
+// runs call. One goroutine, the writer, runs save for every outcome, so
+// what save counts is not shared:
 //
 //	work: all jobs ──▶ worker 1 ──┐
-//	              ──▶ worker 2 ──┴──▶ outcomes ──▶ writer (saveOutcome, counts)
+//	              ──▶ worker 2 ──┴──▶ outcomes ──▶ writer (save)
 //
 // With one worker the calls go in the order given.
 //
@@ -227,15 +262,14 @@ const noScoresRow = 0
 // stopCtx. Then no call starts: the workers take the jobs left without
 // calling. A call still running is cut off, because its deadline is made
 // from stopCtx; that costs its job no attempt. What the writer still saves
-// is in writeOutcomes. The counts are returned in every case: the summary
-// line shows what was done.
+// is in writeOutcomes. It returns the first error that stopped the run.
 //
 // "No call starts after a systemic error" means: after the worker that got
-// it calls stop(). Between the scorer returning that error and stop(),
+// it calls stop(). Between the model returning that error and stop(),
 // another worker may pass its check and start a call. No lock can close
-// that gap, as the stage learns of the error only when Score returns; it
+// that gap, as the stage learns of the error only when the call returns; it
 // is far shorter than a call.
-func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreConfig, changedAt string) (scoreCounts, error) {
+func callForJobs(ctx context.Context, jobs []detailedJob, workers int, call func(context.Context, detailedJob) scoreOutcome, save func(scoreOutcome) error) error {
 	stopCtx, stop := context.WithCancel(ctx)
 	defer stop()
 
@@ -248,13 +282,13 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 
 	outcomes := make(chan scoreOutcome)
 	var wg sync.WaitGroup
-	for range max(1, cfg.Workers) {
+	for range max(1, workers) {
 		wg.Go(func() {
 			for job := range work {
 				if stopCtx.Err() != nil {
 					continue // stopped: take the job, call nothing (return would leave jobs in work)
 				}
-				outcome := scoreOneJob(stopCtx, job, cfg)
+				outcome := call(stopCtx, job)
 				outcome.cutOff = outcome.err != nil && stopCtx.Err() != nil // asked before this worker's own stop below
 				if errors.Is(outcome.err, ErrScoreSystemic) {
 					stop() // at once: before any worker starts another call
@@ -269,28 +303,26 @@ func scoreJobs(ctx context.Context, db *sql.DB, jobs []detailedJob, cfg ScoreCon
 		close(outcomes)
 	}()
 
-	return writeOutcomes(ctx, db, outcomes, stop, changedAt)
+	return writeOutcomes(ctx, outcomes, stop, save)
 }
 
-// writeOutcomes is the writer: the only goroutine that writes to the
-// database and counts. It reads every outcome until the channel closes, so
-// no worker waits forever to send. After an error that stops the run it
-// calls stop, and then:
+// writeOutcomes is the writer: the only goroutine that saves and counts. It
+// reads every outcome until the channel closes, so no worker waits forever
+// to send. After an error that stops the run it calls stop, and then:
 //
 //	a systemic error → goes on saving: an answer that already came back is
 //	                   paid for, and the next run would pay for it again
 //	a database error → saves nothing more
 //
 // It returns the first error that stopped the run.
-func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome, stop context.CancelFunc, changedAt string) (scoreCounts, error) {
-	var counts scoreCounts
+func writeOutcomes(ctx context.Context, outcomes <-chan scoreOutcome, stop context.CancelFunc, save func(scoreOutcome) error) error {
 	var stopErr error
 	hasWriteFailed := false
 	for outcome := range outcomes {
 		if hasWriteFailed {
 			continue // read on, so every worker can finish
 		}
-		err := saveOutcome(ctx, db, outcome, &counts, changedAt)
+		err := save(outcome)
 		if err == nil {
 			continue
 		}
@@ -306,7 +338,7 @@ func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome
 		// The run was cancelled (cron kill, Ctrl-C); its cut-off calls blamed no job.
 		stopErr = fmt.Errorf("score: stopped: %w", ctx.Err())
 	}
-	return counts, stopErr
+	return stopErr
 }
 
 // saveOutcome saves what a worker sent about one job, and counts it. The
@@ -332,22 +364,9 @@ func writeOutcomes(ctx context.Context, db *sql.DB, outcomes <-chan scoreOutcome
 func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *scoreCounts, changedAt string) error {
 	job, err := outcome.job, outcome.err
 
-	// The special error first: errors.Is also sees it inside a wrapped error.
 	switch {
-	case errors.Is(err, ErrScoreSystemic):
-		// Every job would fail the same way: nothing is this job's fault.
-		// Join: a failed record must not hide why the run stops.
-		stopErr := fmt.Errorf("score: stopped at job %d: %w", job.ID, err)
-		if recordErr := saveScoreCall(ctx, db, outcome, noScoresRow, changedAt); recordErr != nil {
-			return errors.Join(stopErr, recordErr)
-		}
-		return stopErr
-	case outcome.cutOff:
-		// The run stopped during the call (another job's systemic error, or
-		// the run was cancelled), not just the call's own deadline: not this
-		// job's fault, so no attempt is counted. The call went out and is
-		// paid for: WithoutCancel records it even in a cancelled run.
-		return saveScoreCall(context.WithoutCancel(ctx), db, outcome, noScoresRow, changedAt)
+	case outcome.isNotTheJobsFault():
+		return saveCallOnly(ctx, db, outcome, changedAt)
 	case err != nil:
 		if err := saveScoreFailure(ctx, db, job.ID, err, changedAt); err != nil {
 			return err
@@ -376,12 +395,39 @@ func saveOutcome(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *
 	}
 }
 
-// countDetailedJobs counts the listed jobs in state 'detailed', in two
-// groups: ready for a call (attempts < maxScoreAttempts) and stuck. The
-// stuck ones are never loaded, so they need a count of their own.
-func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err error) {
+// isNotTheJobsFault reports whether the call failed for a reason that says
+// nothing about its job: a systemic error, or the run stopped during the
+// call (another job's systemic error, or the run was cancelled). It is not
+// true for the call's own deadline. Such a job loses no attempt.
+func (outcome scoreOutcome) isNotTheJobsFault() bool {
+	return errors.Is(outcome.err, ErrScoreSystemic) || outcome.cutOff
+}
+
+// saveCallOnly records the call of an outcome that isNotTheJobsFault and
+// leaves the job's row unchanged. A systemic error is returned: it stops
+// the run.
+func saveCallOnly(ctx context.Context, db *sql.DB, outcome scoreOutcome, changedAt string) error {
+	// The special error first: errors.Is also sees it inside a wrapped error.
+	if errors.Is(outcome.err, ErrScoreSystemic) {
+		// Join: a failed record must not hide why the run stops.
+		stopErr := fmt.Errorf("score: stopped at job %d: %w", outcome.job.ID, outcome.err)
+		if recordErr := saveScoreCall(ctx, db, outcome, noScoresRow, changedAt); recordErr != nil {
+			return errors.Join(stopErr, recordErr)
+		}
+		return stopErr
+	}
+	// The call went out and is paid for: WithoutCancel records it even in a
+	// cancelled run.
+	return saveScoreCall(context.WithoutCancel(ctx), db, outcome, noScoresRow, changedAt)
+}
+
+// countDetailedJobs counts the listed jobs in state 'detailed': those of
+// queue that are ready for a call (attempts < maxScoreAttempts), and the
+// stuck ones of every queue. The stuck ones are never loaded, so they need
+// a count of their own.
+func countDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue) (ready, stuck int, err error) {
 	err = db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FILTER (WHERE a.attempts < ?),
+		SELECT COUNT(*) FILTER (WHERE a.attempts < ? AND `+string(queue)+`),
 		       COUNT(*) FILTER (WHERE a.attempts >= ?)
 		FROM applications a
 		JOIN jobs j ON j.id = a.job_id
@@ -404,7 +450,8 @@ func countDetailedJobs(ctx context.Context, db *sql.DB) (ready, stuck int, err e
 // one for each counted call:
 //
 //	a saved answer → scores (created_at)
-//	any other call → unscored_calls (called_at, see saveUnscoredCall)
+//	any other scoring call → unscored_calls (called_at, see saveUnscoredCall)
+//	a relevance check      → neither: it has its own caps (allowedChecks)
 //
 // Not from applications.attempts: a success or a content change sets it
 // back to 0. A call with a systemic error, or cut off by the stop, leaves
@@ -427,21 +474,24 @@ func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Tim
 	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-callsToday)), nil
 }
 
-// loadDetailedJobs returns at most limit listed jobs in state 'detailed'
-// that are not stuck: highest rank first (rankJob), then newest first. A
-// delisted job is left alone: nobody can apply to it. A hidden job
+// loadDetailedJobs returns at most limit listed jobs of queue, in state
+// 'detailed' and not stuck, in the order they are scored (compareScoreOrder);
+// in queueUnchecked the jobs with fewer failed checks go before that.
+// A delisted job is left alone: nobody can apply to it. A hidden job
 // (is_listed = 0) is loaded like any other.
 //
 // Every waiting job is read and ranked before the cut to limit: a LIMIT in
 // SQL would rank only the newest ones.
-func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []string) ([]detailedJob, error) {
+func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int, cfg ScoreConfig) ([]detailedJob, error) {
 	if limit == 0 {
 		return nil, nil // no call is allowed (a cap is used up): read nothing
 	}
 	// COALESCE: a NULL location, employment type or description is
-	// missing data, read as "".
+	// missing data, read as "". A job without a predicted score (its checks
+	// failed, or it was scored before) goes in as if it were on the cut line.
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, a.attempts, c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
+		SELECT j.id, a.attempts, a.relevance_attempts, COALESCE(a.relevance_score, ?),
+		       c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
 		       j.is_listed = 0, COALESCE(j.description, ''), COALESCE(j.departments, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
@@ -449,7 +499,8 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []s
 		WHERE a.state = ?
 		  AND j.delisted_at IS NULL
 		  AND a.attempts < ?
-		ORDER BY j.first_seen_at DESC, j.id DESC`, stateDetailed, maxScoreAttempts)
+		  AND `+string(queue)+`
+		ORDER BY j.first_seen_at DESC, j.id DESC`, cfg.Relevance.MinScore, stateDetailed, maxScoreAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
 	}
@@ -457,25 +508,59 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, limit int, boostWords []s
 
 	var jobs []detailedJob
 	for rows.Next() {
-		var job detailedJob
-		var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
-		if err := rows.Scan(&job.ID, &job.Attempts, &job.Input.Company, &job.Input.Title, &job.Input.Location,
-			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
-			return nil, fmt.Errorf("score: load detailed jobs: scan: %w", err)
+		job, err := scanDetailedJob(rows, cfg.BoostWords)
+		if err != nil {
+			return nil, err
 		}
-		// Unreadable departments are missing data: nil. No log line here, it
-		// would come on every poll; loadNewJobs has logged it once.
-		departments, _ := util.DecodeList(departmentsJSON)
-		job.Rank = rankJob(job.Input.Title, departments, boostWords)
+		if queue == queueAll {
+			// The check is switched off: scores left from earlier runs must
+			// not change the order, the stage works as before #69.
+			job.PredictedScore = 0
+		}
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
 	}
 
-	// Stable: equal ranks keep the order of the query, newest first.
-	slices.SortStableFunc(jobs, func(a, b detailedJob) int { return cmp.Compare(b.Rank, a.Rank) })
+	// Stable: equal jobs keep the order of the query, newest first.
+	slices.SortStableFunc(jobs, compareScoreOrder)
+	if queue == queueUnchecked {
+		// Jobs whose checks fail again and again must not block the others.
+		slices.SortStableFunc(jobs, func(a, b detailedJob) int { return cmp.Compare(a.RelevanceAttempts, b.RelevanceAttempts) })
+	}
 	return jobs[:min(limit, len(jobs))], nil
+}
+
+// scanDetailedJob reads the current row of loadDetailedJobs' query and ranks
+// the job (rankJob).
+func scanDetailedJob(rows *sql.Rows, boostWords []string) (detailedJob, error) {
+	var job detailedJob
+	var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
+	if err := rows.Scan(&job.ID, &job.Attempts, &job.RelevanceAttempts, &job.PredictedScore,
+		&job.Input.Company, &job.Input.Title, &job.Input.Location, &job.Input.EmploymentType,
+		&job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
+		return detailedJob{}, fmt.Errorf("score: load detailed jobs: scan: %w", err)
+	}
+	// Unreadable departments are missing data: nil. No log line here, it
+	// would come on every poll; loadNewJobs has logged it once.
+	job.Departments, _ = util.DecodeList(departmentsJSON)
+	job.Rank = rankJob(job.Input.Title, job.Departments, boostWords)
+	return job, nil
+}
+
+// compareScoreOrder says which of two jobs is scored first, for a sort:
+//
+//  1. the higher score predicted by the relevance check
+//  2. the higher rank (rankJob)
+//
+// 0 = equal: the caller keeps them newest first. So the caps on scoring
+// calls go to the likely matches.
+func compareScoreOrder(a, b detailedJob) int {
+	return cmp.Or(
+		cmp.Compare(b.PredictedScore, a.PredictedScore),
+		cmp.Compare(b.Rank, a.Rank),
+	)
 }
 
 // scoreOneJob calls the scorer for one job, with a deadline of its own, and
@@ -692,16 +777,20 @@ func collapseSpaces(s string) string {
 // Not rounded: the web UI chooses how many digits to show.
 func computeOverall(score JobScore, weights ScoreWeights) float64 {
 	categories := score.Categories
-	// Go never mixes int and float64 by itself: each score is converted.
-	overall := weights.TechFit*float64(categories.TechFit.Score) +
-		weights.RoleFit*float64(categories.RoleFit.Score) +
-		weights.SeniorityFit*float64(categories.SeniorityFit.Score) +
-		weights.LocationFit*float64(categories.LocationFit.Score)
-
+	overall := weights.weightedSum(categories.TechFit.Score, categories.RoleFit.Score, categories.SeniorityFit.Score, categories.LocationFit.Score)
 	if isRuledOut(score) {
 		overall = min(overall, ruledOutMaxOverall)
 	}
 	return overall
+}
+
+// weightedSum adds up weight × score over the four categories.
+func (weights ScoreWeights) weightedSum(techFit, roleFit, seniorityFit, locationFit int) float64 {
+	// Go never mixes int and float64 by itself: each score is converted.
+	return weights.TechFit*float64(techFit) +
+		weights.RoleFit*float64(roleFit) +
+		weights.SeniorityFit*float64(seniorityFit) +
+		weights.LocationFit*float64(locationFit)
 }
 
 // isRuledOut reports whether one fact rules the job out, however good its
@@ -755,12 +844,15 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 	defer tx.Rollback() // does nothing after a successful Commit
 
 	// 1. State first. "AND state = stateDetailed": never overwrite a state
-	// set since the load. A success clears the failures before it.
+	// set since the load. A success clears the failures before it. A job
+	// scored without a check (switched off) counts as kept: sent back to be
+	// scored again, it must not be dropped by its first check.
 	result, err := tx.ExecContext(ctx, `
 		UPDATE applications
-		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL,
+		    relevance_verdict = COALESCE(relevance_verdict, ?)
 		WHERE job_id = ? AND state = ?`,
-		stateScored, changedAt, jobID, stateDetailed)
+		stateScored, changedAt, relevanceKept, jobID, stateDetailed)
 	if err != nil {
 		return noScoresRow, fmt.Errorf("score: save job %d: state: %w", jobID, err)
 	}
@@ -833,11 +925,11 @@ func saveUnscoredCall(ctx context.Context, db *sql.DB, jobID int64, calledAt str
 	return nil
 }
 
-// saveScoreCall records one sent call (#58): its system prompt in
-// score_prompts, if that prompt version is not there yet, and one
-// score_calls row. scoresID is the scores row the call made, or
-// noScoresRow. A job whose call was never sent (text over the limit) gets
-// no row: then it does nothing. Rules: score_calls_test.go.
+// saveScoreCall records one sent call (#58), a scoring call or a relevance
+// check (#69): its system prompt in score_prompts, if that prompt version
+// is not there yet, and one score_calls row. scoresID is the scores row the
+// call made, or noScoresRow. A job whose call was never sent (text over the
+// limit) gets no row: then it does nothing. Rules: score_calls_test.go.
 func saveScoreCall(ctx context.Context, db *sql.DB, outcome scoreOutcome, scoresID int64, calledAt string) error {
 	call := outcome.call
 	if !call.isSent {
@@ -866,13 +958,13 @@ func saveScoreCall(ctx context.Context, db *sql.DB, outcome scoreOutcome, scores
 		INSERT INTO score_calls (job_id, called_at, prompt_version, user_message, requested_model, effort, max_tokens,
 		                         answer_text, stop_reason, refusal_category, model, message_id, request_id,
 		                         input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, duration_ms,
-		                         error, quotes_removed, scores_id, is_debug)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                         error, quotes_removed, scores_id, is_debug, is_relevance_check)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		outcome.job.ID, calledAt, answer.PromptVersion, facts.UserMessage, facts.RequestedModel, facts.Effort, facts.MaxTokens,
 		nullIfEmpty(answer.Text), nullIfEmpty(facts.StopReason), nullIfEmpty(facts.RefusalCategory), nullIfEmpty(answer.Model),
 		nullIfEmpty(facts.MessageID), nullIfEmpty(facts.RequestID),
 		answer.uncachedInputTokens(), facts.CacheWriteTokens, answer.CachedTokens, answer.OutputTokens, call.duration.Milliseconds(),
-		errorOrNull, outcome.checked.QuotesRemoved, scoresIDOrNull, call.isDebug)
+		errorOrNull, outcome.checked.QuotesRemoved, scoresIDOrNull, call.isDebug, call.isRelevanceCheck)
 	if err != nil {
 		return fmt.Errorf("score: save call of job %d: %w", outcome.job.ID, err)
 	}

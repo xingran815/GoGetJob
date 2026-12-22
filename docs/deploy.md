@@ -48,7 +48,8 @@ scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
   `filtered_out`, `kept` or `detailed` keep their state; re-judging them
   is not built yet.
 - The `boost:` list in the same file (#40) sets which waiting jobs are
-  scored first. It drops nothing, and a changed list applies to every
+  checked first, and which of the jobs with the same predicted score (#69)
+  are scored first. It drops nothing, and a changed list applies to every
   `detailed` job from the next poll.
 - **Copy a file with a new key only after the binary that knows it is
   deployed**: an unknown key is an error, and `poll` stops before fetching.
@@ -108,11 +109,57 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
 - `score.model` and `score.effort` in `config.yaml` are optional; left
   out, the defaults in `internal/match/score.go` apply.
 
+## Relevance check (#69)
+
+The first step of the scoring stage: a cheap model (Haiku) reads each new job
+and predicts its score, 0 to 10. A job below the cut line is dropped: state
+`filtered_out`, reason `check: ...`. All others go to the scorer, highest
+predicted score first.
+
+The check is on by default and needs no file of its own: it reads the
+scorer's `profile/score-profile.md`. Its keys, under `score.relevance` in
+`config.yaml`, are all optional:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `min_score` | 5 | the cut line: lower = fewer good jobs lost, more scoring calls; 0 = nothing is dropped |
+| `max_per_run` | 500 | most checks in one run; 0 = no checks |
+| `max_per_day` | 5000 | most checks in 24 hours: a guard against a board whose texts change on every fetch; 0 = no checks |
+| `model` | `claude-haiku-5-5` | who checks |
+| `enabled` | `true` | `false` = every waiting job gets a scoring call |
+
+- A changed profile or cut line counts for new checks only: a job is checked
+  again only when its posting changes.
+- The log line of each run (made-up numbers):
+  `match: relevance checked=500 dropped=350 kept=150 failed=0 waiting=1200 top: "check: poor fit"=240, ...`
+  A second line, `relevance cap per day reached`, comes only when
+  `max_per_day` keeps jobs waiting.
+- The checks do not count for `score.max_per_run` or `score.max_per_day`.
+  With `score.max_per_run: 0` a run only checks. Their tokens per day:
+  `docs/queries/score-calls.sql`.
+- A failed check, also a refusal by the model, drops nothing: the job waits
+  for the next run, behind the jobs with fewer failed checks. After 3 failed
+  checks it is scored unchecked (`relevance_verdict` 'unknown'). A wrong API
+  key, a rate limit, a wrong model name, 10 calls in a row without an answer,
+  or 30 failed checks in a row stop the check for that run: the kept jobs are
+  still scored, and `poll` ends with the error.
+- See what was dropped, the jobs closest to the cut line first. Good jobs
+  among them? Lower `min_score`, and bring a job back by its id: with the
+  predicted score 10 it is scored first in the next run, without a new check.
+  The first command reads the file on the Mac, from the repo folder:
+
+  ```bash
+  ssh <vm> 'sqlite3 -readonly gogetjob/data/gogetjob.db' < docs/queries/relevance-drops.sql
+  echo "UPDATE applications SET state = 'detailed', reason = NULL, relevance_score = 10 WHERE job_id = 123 AND state = 'filtered_out';" |
+    ssh <vm> 'cd gogetjob && flock data/poll.lock sqlite3 data/gogetjob.db'
+  ```
+
 ## Scoring record and debug run (#58)
 
 Every scoring call is recorded in the database, always: table
 `score_calls` (the text sent, the answer, failed calls too) and
 `score_prompts` (the whole system prompt, once per `prompt_version`).
+Relevance checks are rows there too, with `is_relevance_check = 1` (018).
 `migrate` creates both (009); `poll.sh` runs it before every poll.
 
 - Old calls: the scoring stage deletes `score_calls` rows older than
@@ -128,9 +175,10 @@ Every scoring call is recorded in the database, always: table
 
 - Send one job to the model now, whatever its state, and see everything
   (prompt version, user message, thinking summary, answer, checks, ids,
-  tokens). It writes one `score_calls` row with `is_debug = 1` and nothing
-  else: no score, no state change, no alert, not counted for
-  `score.max_per_day`. It costs one call.
+  tokens). It makes two calls: the relevance check, unless it is switched
+  off, and the scoring call, whatever score the check predicts. Each writes
+  one `score_calls` row with `is_debug = 1` and nothing else: no score, no
+  state change, no alert, not counted for the caps per day.
 
   ```bash
   ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && bin/gogetjob score -job 123'
@@ -138,9 +186,9 @@ Every scoring call is recorded in the database, always: table
 
   `-job` also takes a list (#64): `-job 123,456` sends two jobs, one after
   another, `-job 123,123,123` the same job three times, to see how much the
-  scores vary. It costs one call per entry. A failed job does not stop the
+  scores vary. It costs one check and one scoring call per entry. A failed job does not stop the
   others; a wrong API key or the like does. At the end: one line per call
-  with its scores or its error, and the tokens of all calls.
+  with its scores or its error, and the tokens of all scoring calls.
 
   The output holds the job text: it goes to your terminal, not to a log.
 - A broken answer (all scores 0, empty texts, or "eligible" with

@@ -97,11 +97,41 @@ score:
   # score_prompts rows are never deleted.
   # keep_calls_days: 30
 
+  # The relevance check, the first step of the scoring stage: a cheap model
+  # reads each new job and predicts the score (0 to 10) that the scoring call
+  # would give. A job with a low predicted score is dropped (state
+  # filtered_out, reason "check: ..."); the others are scored, best first.
+  # relevance:
+    # false = no check: every waiting job gets a scoring call.
+    # enabled: true
+
+    # The model that checks. A wrong name stops the check (the API answers 404).
+    # model: claude-haiku-5-5
+
+    # The cut line, 0 to 10: a job with a lower predicted score is dropped.
+    # Lower = fewer good jobs lost, but more scoring calls to pay for. Higher =
+    # fewer calls, but more good jobs lost. 0 = nothing is dropped. A changed
+    # value counts for new checks only. The jobs just below the line:
+    # docs/queries/relevance-drops.sql. Default: 5.
+    # min_score: 5
+
+    # Most checks in one poll run: jobs with fewer failed checks first, then
+    # best rank (boost words); the others wait for the next run. Checks do not
+    # count for max_per_run and max_per_day above. 0 = no checks, so no new
+    # job is scored.
+    # max_per_run: 500
+
+    # Most checks in any 24 hours, failed ones included: a guard for your
+    # money. A board whose texts change on every fetch is checked again in
+    # every run. 0 = no checks, so no new job is scored.
+    # max_per_day: 5000
+
   # How much each category counts in the overall score (0 to 10) that the
   # jobs are sorted by. They must add up to 1; set all four. A changed
   # weight needs no new call: overall is computed in Go. A job gets at most
   # 3 in a place where you cannot work ("not_eligible"), at a level your
   # profile rules out, or when its text states one of your deal-breakers.
+  # The relevance check uses the same weights for its predicted score.
   # weights:
   #   tech_fit: 0.40
   #   role_fit: 0.25

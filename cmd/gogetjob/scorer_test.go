@@ -191,12 +191,18 @@ const claudeAnswerModel = "claude-opus-5-5"
 
 // claudeAnswer is the fake API's answer to every request: a score that
 // passes the stage's checks, its one quote taken from keptJob.
-const claudeAnswer = `{
+var claudeAnswer = claudeAnswerWithText(claudeAnswerText)
+
+// claudeAnswerWithText is an answer of the API whose text block is
+// textJSON, a JSON string with its quotes.
+func claudeAnswerWithText(textJSON string) string {
+	return `{
   "id": "msg_made_up", "type": "message", "role": "assistant", "model": "` + claudeAnswerModel + `",
-  "content": [{"type": "text", "text": ` + claudeAnswerText + `}],
+  "content": [{"type": "text", "text": ` + textJSON + `}],
   "stop_reason": "end_turn", "stop_sequence": null,
   "usage": {"input_tokens": 700, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1100, "output_tokens": 500}
 }`
+}
 
 // claudeAnswerText is the model's answer, as a JSON string inside claudeAnswer.
 const claudeAnswerText = `"{\"categories\":{` +
@@ -207,17 +213,23 @@ const claudeAnswerText = `"{\"categories\":{` +
 	`\"red_flags\":[],\"location_verdict\":\"eligible\",\"employment_type\":\"full_time\",` +
 	`\"salary\":{\"text\":null,\"source\":\"none\"},\"summary\":\"Made-up summary of the job.\"}"`
 
-// fakeClaudeAPI is what startFakeClaudeAPI started: it keeps the last
-// request. Safe for concurrent use.
+// fakeClaudeAPI is what startFakeClaudeAPI started: it keeps the requests.
+// Safe for concurrent use.
 type fakeClaudeAPI struct {
 	mu          sync.Mutex
-	lastRequest []byte // body of the last request, JSON
+	lastRequest []byte   // body of the last request, JSON
+	models      []string // the model of every request, in order
+
+	// checkAnswer is the answer to a relevance check (a request to a Haiku
+	// model), as the inside of a JSON string. "" = claudeAnswer, as for every
+	// other request. Set it before the first request.
+	checkAnswer string
 }
 
 // startFakeClaudeAPI starts a fake Anthropic API that answers every
-// request with claudeAnswer, and points the SDK at it: ANTHROPIC_BASE_URL
-// and a made-up ANTHROPIC_API_KEY. "x-should-retry: false" turns off the
-// SDK's own retries.
+// request with claudeAnswer (but see checkAnswer), and points the SDK at
+// it: ANTHROPIC_BASE_URL and a made-up ANTHROPIC_API_KEY. "x-should-retry:
+// false" turns off the SDK's own retries.
 func startFakeClaudeAPI(t *testing.T) *fakeClaudeAPI {
 	t.Helper()
 	api := &fakeClaudeAPI{}
@@ -226,11 +238,22 @@ func startFakeClaudeAPI(t *testing.T) *fakeClaudeAPI {
 		if err != nil {
 			t.Errorf("fake API: read request: %v", err)
 		}
+		var request struct {
+			Model string `json:"model"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			t.Errorf("fake API: request is not JSON: %v", err)
+		}
 		api.mu.Lock()
 		api.lastRequest = body
+		api.models = append(api.models, request.Model)
 		api.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("x-should-retry", "false")
+		if api.checkAnswer != "" && strings.Contains(request.Model, "haiku") {
+			io.WriteString(w, claudeAnswerWithText(`"`+api.checkAnswer+`"`))
+			return
+		}
 		io.WriteString(w, claudeAnswer)
 	}))
 	t.Cleanup(server.Close)
@@ -238,6 +261,13 @@ func startFakeClaudeAPI(t *testing.T) *fakeClaudeAPI {
 	t.Setenv("ANTHROPIC_API_KEY", "made-up-test-key")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "") // set in the shell, it would only add a warning
 	return api
+}
+
+// modelsAsked returns the model of every request so far, in order.
+func (api *fakeClaudeAPI) modelsAsked() []string {
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	return append([]string(nil), api.models...)
 }
 
 // lastModelAndEffort reads model and output_config.effort of the last request.

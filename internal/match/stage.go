@@ -3,17 +3,19 @@
 // state and moves them to the next:
 //
 //	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored ──RunNotify──▶ notified
-//	          │
-//	          └──▶ filtered_out
+//	          │                                               │
+//	          └──▶ filtered_out ◀── a low score predicted by the relevance check
 //
 // This file holds the states and the stage functions. The work of each
 // stage is in its own file: prefilter.go, detail.go, score_stage.go and
-// notify.go (score.go is the real scorer, #39).
+// notify.go. relevance_step.go is the first step of the scoring stage
+// (#69). score.go is the real scorer (#39), relevance.go the real checker.
 package match
 
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -151,15 +153,21 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 	return err
 }
 
-// RunScore is the scoring stage: it sends listed jobs in state 'detailed'
-// to cfg.Scorer, one call per job: highest rank first (cfg.BoostWords, see
-// rankJob), then newest first. At most cfg.MaxPerRun calls, and at most
-// cfg.MaxPerDay calls in 24 hours, failed ones included (allowedCalls).
-// A job with maxScoreAttempts failed calls gets no call: it is stuck. See
-// scoreJobs for what each answer does. A systemic error (ErrScoreSystemic)
-// stops the run: no call starts after it (scoreJobs says what "after"
-// means), and RunScore returns it, so the poll ends with an error you can
-// see.
+// RunScore is the scoring stage. First the relevance check, unless it is
+// switched off (cfg.Relevance.Checker nil): runRelevanceCheck drops the jobs
+// whose predicted score is below the cut line. Jobs without a verdict wait.
+//
+// Then the listed jobs left in state 'detailed' go to cfg.Scorer, one call
+// per job: highest predicted score first, then highest rank
+// (cfg.BoostWords, see rankJob), then newest (compareScoreOrder). At most
+// cfg.MaxPerRun calls, and at most cfg.MaxPerDay calls in 24 hours, failed
+// ones included (allowedCalls). A job with maxScoreAttempts
+// failed calls gets no call: it is stuck. See scoreJobs for what each answer
+// does. A systemic error (ErrScoreSystemic) stops the run: no call starts
+// after it (callForJobs says what "after" means), and RunScore returns it,
+// so the poll ends with an error you can see. The same error in the
+// relevance check stops only the check: the kept jobs are still scored, and
+// RunScore returns the error.
 //
 // cfg.Scorer nil means there is no scorer (no API key): one log line,
 // nothing else, no error. now is the run's clock: it says which calls
@@ -174,7 +182,8 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 //
 //	match: score checked=N scored=N failed=N waiting=N stuck=N quotes_removed=N tokens in=N cached=N out=N
 //
-//	checked         listed jobs in state 'detailed': ready ones and stuck ones
+//	checked         listed jobs in state 'detailed': ready ones (they have
+//	                a relevance verdict, or the check is off) and stuck ones
 //	scored          answers that passed the checks; the job is now 'scored'
 //	failed          failed calls and answers that failed a check; attempts + 1
 //	waiting         ready jobs the caps kept out of this run
@@ -192,7 +201,20 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 	if err := deleteOldScoreCalls(ctx, db, cfg.KeepCallsDays, now); err != nil {
 		return err
 	}
-	ready, stuck, err := countDetailedJobs(ctx, db)
+	if cfg.Relevance.Checker == nil {
+		return scoreQueue(ctx, db, cfg, queueAll, now)
+	}
+	checkErr := runRelevanceCheck(ctx, db, cfg, now)
+	if checkErr != nil && !errors.Is(checkErr, ErrScoreSystemic) {
+		return checkErr // the database failed, or the run was cancelled
+	}
+	return errors.Join(checkErr, scoreQueue(ctx, db, cfg, queueChecked, now))
+}
+
+// scoreQueue sends the jobs of queue to the scorer, within the caps, and
+// logs the summary line: the part of RunScore after the relevance check.
+func scoreQueue(ctx context.Context, db *sql.DB, cfg ScoreConfig, queue jobQueue, now time.Time) error {
+	ready, stuck, err := countDetailedJobs(ctx, db, queue)
 	if err != nil {
 		return err
 	}
@@ -204,7 +226,7 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 		log.Print("match: score order=newest: no boost words; add boost: to the word list file to score likely matches first")
 	}
 	// Load first, call after: the rows are closed before the first call.
-	jobs, err := loadDetailedJobs(ctx, db, allowed, cfg.BoostWords)
+	jobs, err := loadDetailedJobs(ctx, db, queue, allowed, cfg)
 	if err != nil {
 		return err
 	}
