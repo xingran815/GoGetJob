@@ -46,9 +46,11 @@ form ─▶ slug check, already in the list? ─▶ one read in the background �
   description, content_hash, first_seen_at, last_seen_at, delisted_at
 - **scores** — job_id, per-category scores, overall, reasoning, fits, gap,
   salary_estimate, model, prompt_version, created_at
-- **applications** — job_id, state, state_changed_at, error, attempts, reason
-  - reason: why a job is `filtered_out` (`location: US only`), or why a
-    `notified` one had no alert of its own (`same job as 4812`, #68)
+- **applications** — job_id, state, state_changed_at, error, attempts, reason,
+  relevance_verdict, relevance_attempts
+  - reason: why a job is `filtered_out` (`location: US only`, or `check: place`
+    from the relevance check, #69), or why a `notified` one had no alert of its
+    own (`same job as 4812`, #68)
   - states: new → kept → detailed → scored → notified, or filtered_out; see
     "Two tracks" below
 - **job_progress** — job_id, progress, set_by (owner | tool): the value that
@@ -75,7 +77,7 @@ old row, add the new one.
 
 ```
 state      new ─▶ kept ─▶ detailed ─▶ scored ─▶ notified        applications.state
-(the tool)  └───────┴─▶ filtered_out
+(the tool)  └───────┴─────────┴─▶ filtered_out
 
 progress   – ─▶ documents ready ─▶ applied ─▶ interviewing ─▶ offer      job_progress
 (the owner,            └──────────────┴────────────┴─▶ rejected / withdrawn
@@ -170,9 +172,12 @@ LLM call; extra requests go only to jobs that survive the cheap filter.
 3. single-job fetch        survivors only, once per new or changed job
         │                  Greenhouse only (Ashby's list already has everything)
         │
-4. strict filters + score  may use the detail data; then the LLM
+4. relevance check         a cheap model drops only a clear "no" (#69)
+        │                  title, place, a few short pieces of the text
         │
-5. Telegram alert          Phase 3
+5. strict filters + score  may use the detail data; then the LLM
+        │
+6. Telegram alert          Phase 3
 ```
 
 Rules:
@@ -187,6 +192,26 @@ Rules:
   that it was fetched. Fits the `applications` state machine, e.g.
   `new → filtered_out` or `new → kept → detailed → scored`
   (`kept`: passed the pre-filter, waits for its description).
+- **The relevance check is loose too** (#69). 83 % of the jobs that reach
+  the scoring stage are not relevant, and a scoring call costs more than
+  100 times as much as a check. So a cheap model (Haiku) answers first:
+
+  ```
+  detailed ──check──▶ no          → filtered_out, reason "check: place"
+                  ├─▶ maybe, yes  → scoring call ("yes" first, same caps)
+                  └─▶ failed      → waits; after 3 failed checks: scoring call
+  ```
+
+  - When unsure it must answer `maybe`. A broken answer drops nothing.
+  - `yes` jobs are scored before `maybe` jobs (then by boost rank, then
+    newest): the `yes` jobs hold almost all good matches, so the caps on
+    scoring calls go to them first.
+  - 10 failures in a row stop the check for this run; jobs that have
+    passed are still scored.
+  - One check per job (`applications.relevance_verdict`); a changed
+    posting is checked again. The checks have their own cap per run.
+  - The instructions are in `internal/match/relevance_v1.md`. What the
+    owner wants is private: `profile/relevance-profile.md`.
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a
   decision.

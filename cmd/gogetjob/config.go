@@ -59,6 +59,10 @@ const defaultServeAddr = "127.0.0.1:8080"
 //	  request_timeout: 120s
 //	  workers: 2
 //	  keep_calls_days: 30
+//	  relevance:
+//	    enabled: true
+//	    model: claude-haiku-5-5
+//	    max_per_run: 500
 //	  weights:
 //	    tech_fit: 0.40
 //	    role_fit: 0.25
@@ -105,6 +109,11 @@ type fileConfig struct {
 		Workers        int                 `yaml:"workers"`         // 0 = the default (2)
 		KeepCallsDays  *int                `yaml:"keep_calls_days"` // a pointer: nil = key not set, 0 = keep forever
 		Weights        *match.ScoreWeights `yaml:"weights"`         // nil = the default weights
+		Relevance      struct {
+			Enabled   *bool  `yaml:"enabled"`     // a pointer: nil = key not set: switched on
+			Model     string `yaml:"model"`       // e.g. "claude-haiku-5-5"; "" = the checker's default
+			MaxPerRun *int   `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no checks
+		} `yaml:"relevance"`
 	} `yaml:"score"`
 	Notify struct {
 		MinOverall *float64 `yaml:"min_overall"` // a pointer: nil = key not set, 0 = every scored job
@@ -344,6 +353,32 @@ func buildScorer(configPath, profilePath string) (match.Scorer, error) {
 	return scorer, nil
 }
 
+// buildRelevanceChecker builds the real relevance checker for poll and for
+// the debug run, from score.relevance.* in the config file at configPath and
+// the profile at profilePath, and returns the profile's country lists with
+// it (rules: cmd/gogetjob/relevance_test.go):
+//
+//	no API key                                 → no checker (nil), no error: nothing is scored either
+//	score.relevance.enabled: false             → no checker (nil), no error: every job is scored
+//	API key, switched on, no or broken profile → error: poll stops at the start
+//	else                                       → the checker
+func buildRelevanceChecker(configPath, profilePath string) (match.RelevanceChecker, match.RelevancePlaces, error) {
+	fc, err := readFileConfig(configPath)
+	if err != nil {
+		return nil, match.RelevancePlaces{}, err
+	}
+	isEnabled := fc.Score.Relevance.Enabled == nil || *fc.Score.Relevance.Enabled
+	if !isEnabled || os.Getenv(apiKeyVariable) == "" {
+		return nil, match.RelevancePlaces{}, nil
+	}
+	checker, places, err := match.NewAnthropicRelevanceChecker(strings.TrimSpace(fc.Score.Relevance.Model), profilePath)
+	if err != nil {
+		return nil, match.RelevancePlaces{}, fmt.Errorf("the relevance check is switched on, but: %w "+
+			"(write the file, or set score.relevance.enabled: false in the config to score every job)", err)
+	}
+	return checker, places, nil
+}
+
 // scoreWeightsTolerance is how far the sum of the weights may be from 1:
 // 0.40 + 0.25 + 0.20 + 0.15 is 1.0000000000000002 in float64, not 1.
 const scoreWeightsTolerance = 0.001
@@ -356,12 +391,13 @@ const scoreWeightsTolerance = 0.001
 //	score.request_timeout  match.DefaultScoreRequestTimeout
 //	score.workers          match.DefaultScoreWorkers (also for 0)
 //	score.keep_calls_days  match.DefaultScoreKeepCallsDays
+//	score.relevance.max_per_run  match.DefaultRelevanceMaxPerRun
 //	score.weights          match.DefaultScoreWeights
 //
 // A mistake is an error here, before any call: a negative number, a
 // timeout of 0, or weights that are negative or do not add up to 1 (then
 // overall is no longer on the scale of 0 to 10). The caller fills in
-// cfg.Scorer.
+// cfg.Scorer and cfg.Relevance.Checker.
 func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 	fc, err := readFileConfig(path)
 	if err != nil {
@@ -416,7 +452,17 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 		return cfg, fmt.Errorf("config %s: score.keep_calls_days: must not be negative (0 = keep forever), got %d", path, cfg.KeepCallsDays)
 	}
 
-	// 5. Weights: none negative, adding up to 1.
+	// 5. The cap of the relevance check. nil = key not set; 0 = no checks, so
+	// no new job reaches the scorer.
+	cfg.Relevance.MaxPerRun = match.DefaultRelevanceMaxPerRun
+	if fc.Score.Relevance.MaxPerRun != nil {
+		cfg.Relevance.MaxPerRun = *fc.Score.Relevance.MaxPerRun
+	}
+	if cfg.Relevance.MaxPerRun < 0 {
+		return cfg, fmt.Errorf("config %s: score.relevance.max_per_run: must not be negative, got %d", path, cfg.Relevance.MaxPerRun)
+	}
+
+	// 6. Weights: none negative, adding up to 1.
 	cfg.Weights = match.DefaultScoreWeights
 	if fc.Score.Weights != nil {
 		w := *fc.Score.Weights

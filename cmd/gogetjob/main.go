@@ -4,8 +4,8 @@
 //	gogetjob poll      one fetch-score-alert run (cron, every 30 min);
 //	                   poll -stages score,notify runs only those stages
 //	gogetjob score     score -job N[,N...]: send these jobs to the model
-//	                   now, one call each, and print everything about the
-//	                   calls (debugging)
+//	                   now, one relevance check and one scoring call each,
+//	                   and print everything about the calls (debugging)
 //	gogetjob notify    notify -job N: print the alert of one posting alone;
 //	                   sends nothing (debugging)
 //	gogetjob company   add / list companies, switch one off or on
@@ -34,8 +34,9 @@ func main() {
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
+	relevanceProfilePath := flag.String("relevance-profile", "profile/relevance-profile.md", "path to the profile of the relevance check (private; read only when ANTHROPIC_API_KEY is set and score.relevance.enabled is not false)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] [-relevance-profile path] <migrate|poll|score|notify|company|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N[,N...]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
@@ -102,6 +103,11 @@ func main() {
 			if err != nil {
 				log.Fatal(err)
 			}
+			// The same for the relevance check; nil: every job is scored.
+			scoreCfg.Relevance.Checker, scoreCfg.Relevance.Places, err = buildRelevanceChecker(*configPath, *relevanceProfilePath)
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 		notifyCfg, err := loadNotifyConfig(*configPath)
 		if err != nil {
@@ -129,7 +135,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "score":
-		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, scoreJobIDs, os.Stdout); err != nil {
+		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, *relevanceProfilePath, scoreJobIDs, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "notify":

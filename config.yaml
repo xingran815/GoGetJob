@@ -97,6 +97,23 @@ score:
   # score_prompts rows are never deleted.
   # keep_calls_days: 30
 
+  # The relevance check, the first step of the scoring stage: a cheap model
+  # reads the title, the place and a few short pieces of each new job, and
+  # drops only a clear "no" (state filtered_out, reason "check: ..."). It
+  # needs profile/relevance-profile.md (docs/deploy.md).
+  # relevance:
+    # false = no check: every waiting job gets a scoring call.
+    # enabled: true
+
+    # The model that checks. A wrong name stops the check (the API answers 404).
+    # model: claude-haiku-5-5
+
+    # Most checks in one poll run, best matches first; the others wait for
+    # the next run. They do not count for max_per_run and max_per_day above.
+    # About 1 of 5 jobs passes, so 500 checks feed about 100 scoring calls.
+    # 0 = no checks, so no new job is scored.
+    # max_per_run: 500
+
   # How much each category counts in the overall score (0 to 10) that the
   # jobs are sorted by. They must add up to 1; set all four. A changed
   # weight needs no new call: overall is computed in Go. A job gets at most

@@ -12,6 +12,8 @@ package main
 //   - With the key, it sends the job to the fake API and prints the call;
 //     the job's state is unchanged and one score_calls row has is_debug = 1.
 //   - An unknown job id is an error.
+//   - These tests switch the relevance check off; relevance_test.go has the
+//     debug run with it.
 //
 // What the debug run prints and changes in detail:
 // internal/match/score_calls_test.go. All data here is made up.
@@ -70,7 +72,7 @@ func TestRunScoreDebug_WithoutAPIKeyIsAnError(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), []int64{1}, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), "no-relevance-profile.md", []int64{1}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
 		t.Errorf("err = %v, want one that names ANTHROPIC_API_KEY", err)
@@ -84,7 +86,7 @@ func TestRunScoreDebug_SendsTheJobAndRecordsOneDebugCall(t *testing.T) {
 	profilePath := writeTestFile(t, "score-profile.md", testScoreProfile)
 	var out bytes.Buffer
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", profilePath, []int64{jobID}, &out)
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), profilePath, "no-relevance-profile.md", []int64{jobID}, &out)
 
 	if err != nil {
 		t.Fatalf("runScoreDebug: %v\noutput:\n%s", err, &out)
@@ -111,7 +113,7 @@ func TestRunScoreDebug_UnknownJobIsAnError(t *testing.T) {
 	startFakeClaudeAPI(t)
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, "no-config.yaml", writeTestFile(t, "score-profile.md", testScoreProfile), []int64{42}, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), "no-relevance-profile.md", []int64{42}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "job 42 not found") {
 		t.Errorf("err = %v, want \"job 42 not found\"", err)

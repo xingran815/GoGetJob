@@ -31,14 +31,21 @@ func openDBBefore(t *testing.T, stop string) *sql.DB {
 		if name >= stop {
 			break
 		}
-		body, err := migrationFiles.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustExec(t, db, string(body))
-		mustExec(t, db, `INSERT INTO schema_migrations (name) VALUES (?)`, name)
+		applyMigration(t, db, name)
 	}
 	return db
+}
+
+// applyMigration applies one migration file, e.g. "migrations/014_progress.sql",
+// and records it as Migrate does.
+func applyMigration(t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	body, err := migrationFiles.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, string(body))
+	mustExec(t, db, `INSERT INTO schema_migrations (name) VALUES (?)`, name)
 }
 
 // companyIndexes lists the names of all indexes on companies, sorted.

@@ -24,7 +24,7 @@ import (
 // `score -job 12`) is an error.
 func parseScoreFlags(args []string) (jobIDs []int64, err error) {
 	scoreFlags := flag.NewFlagSet("score", flag.ContinueOnError)
-	jobFlag := scoreFlags.String("job", "", "comma-separated ids of the jobs to send to the model now (jobs.id), whatever their state; one call each")
+	jobFlag := scoreFlags.String("job", "", "comma-separated ids of the jobs to send to the model now (jobs.id), whatever their state; one relevance check and one scoring call each")
 	if err := scoreFlags.Parse(args); err != nil {
 		return nil, err
 	}
@@ -53,10 +53,11 @@ func parseJobIDs(list string) ([]int64, error) {
 }
 
 // runScoreDebug is `gogetjob score -job N[,N...]`: it builds the debug
-// scorer from score.model, score.effort and the profile, and sends each job
-// of jobIDs once (match.RunScoreDebug), printing to out. The API key is
-// required: without it there is nothing to debug.
-func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath string, jobIDs []int64, out io.Writer) error {
+// scorer from score.model, score.effort and the profile, and the relevance
+// checker as poll does, and sends each job of jobIDs once to both
+// (match.RunScoreDebug), printing to out. The API key is required: without
+// it there is nothing to debug.
+func runScoreDebug(ctx context.Context, db *sql.DB, configPath, scoreProfilePath, relevanceProfilePath string, jobIDs []int64, out io.Writer) error {
 	if os.Getenv(apiKeyVariable) == "" {
 		return fmt.Errorf("score: %s is not set: the debug run calls the API", apiKeyVariable)
 	}
@@ -68,7 +69,11 @@ func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath stri
 	if err != nil {
 		return err
 	}
-	scoreCfg.Scorer, err = match.NewAnthropicDebugScorer(model, effort, profilePath)
+	scoreCfg.Scorer, err = match.NewAnthropicDebugScorer(model, effort, scoreProfilePath)
+	if err != nil {
+		return err
+	}
+	scoreCfg.Relevance.Checker, scoreCfg.Relevance.Places, err = buildRelevanceChecker(configPath, relevanceProfilePath)
 	if err != nil {
 		return err
 	}

@@ -49,12 +49,15 @@ type anthropicConfig struct {
 	isThinkingShown bool // ask for the summary of the model's thinking: the debug run only (#58)
 }
 
-// anthropicClient is the real Scorer: one Claude API call per job.
+// anthropicClient is the real Scorer: one Claude API call per job. The
+// relevance check (relevance.go) uses it too, with its own prompt and schema.
 type anthropicClient struct {
 	client        *anthropic.Client
 	config        anthropicConfig
-	systemPrompt  string // scorePrompt + profile, joined once in newAnthropicClient
-	promptVersion string // promptVersion(profile), in every ScoreAnswer
+	systemPrompt  string         // instructions + profile, joined once at the start
+	promptVersion string         // version of the instructions + hash of the profile, in every ScoreAnswer
+	schema        map[string]any // the answer the API must send, e.g. scoreSchema
+	hasFallback   bool           // after a refusal the API asks another model; Haiku has no such model
 }
 
 // JobScore is the model's answer for one job, in the schema of
@@ -125,6 +128,8 @@ func newAnthropicClient(config anthropicConfig, profile string) *anthropicClient
 		config:        config,
 		systemPrompt:  scorePrompt + "\nThe user's profile:\n" + profile,
 		promptVersion: promptVersion(profile),
+		schema:        scoreSchema,
+		hasFallback:   true,
 	}
 }
 
@@ -159,23 +164,33 @@ func NewAnthropicDebugScorer(model string, effort anthropic.OutputConfigEffort, 
 // git-ignored) that every job is scored against. A missing or empty file
 // is an error: it must stop the start, not fail every job one by one.
 func readScoreProfile(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	profile, err := readTextFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read score profile: %w", err)
 	}
-	profile := strings.TrimSpace(string(data))
 	if profile == "" {
 		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
 	}
 	return profile, nil
 }
 
+// readTextFile returns the text of a file without the white space around it.
+func readTextFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	return strings.TrimSpace(string(data)), err
+}
+
 // promptVersion is the value for scores.prompt_version, e.g.
 // "score-v5-3fa2c9e1": scorePromptPrefix + the first 8 hex digits of the
 // profile's SHA-256. Editing the profile changes it by itself.
 func promptVersion(profile string) string {
+	return scorePromptPrefix + profileHash(profile)
+}
+
+// profileHash is the first 8 hex digits of the profile's SHA-256.
+func profileHash(profile string) string {
 	sum := sha256.Sum256([]byte(profile))
-	return scorePromptPrefix + hex.EncodeToString(sum[:])[:8]
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 // Score sends one job to the model and returns its answer text as it came:
@@ -185,7 +200,12 @@ func promptVersion(profile string) string {
 // cut-off answer). The rules and their tests are at the top of
 // score_real_test.go and score_calls_test.go.
 func (c *anthropicClient) Score(ctx context.Context, job JobToScore) (ScoreAnswer, error) {
-	userMessage := formatJobMessage(job)
+	return c.ask(ctx, formatJobMessage(job))
+}
+
+// ask sends one user message and returns the answer and the call's facts,
+// as Score describes.
+func (c *anthropicClient) ask(ctx context.Context, userMessage string) (ScoreAnswer, error) {
 	answer := ScoreAnswer{
 		PromptVersion: c.promptVersion,
 		Facts: ScoreCallFacts{
@@ -226,9 +246,9 @@ func addMessageFacts(answer *ScoreAnswer, message *anthropic.BetaMessage) {
 
 // sendMessage sends one job's user message: the system prompt with the
 // cache mark first, then everything about the job, so the cache can serve
-// the start of every call. fallbacks "default": when the model declines for
-// a safety reason, the API asks another model in the same call (a beta,
-// hence Beta.Messages). requestID is the request-id header of the API's
+// the start of every call. fallbacks "default" (only with hasFallback): when
+// the model declines for a safety reason, the API asks another model in the
+// same call (a beta, hence Beta.Messages). requestID is the request-id header of the API's
 // last answer, also with an error; "" when none came.
 func (c *anthropicClient) sendMessage(ctx context.Context, userMessage string) (message *anthropic.BetaMessage, requestID string, err error) {
 	messageParams := anthropic.BetaMessageNewParams{
@@ -244,11 +264,13 @@ func (c *anthropicClient) sendMessage(ctx context.Context, userMessage string) (
 		OutputConfig: anthropic.BetaOutputConfigParam{
 			Effort: anthropic.BetaOutputConfigEffort(c.config.effort),
 			Format: anthropic.BetaJSONOutputFormatParam{
-				Schema: scoreSchema,
+				Schema: c.schema,
 			},
 		},
-		Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
-		Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
+	}
+	if c.hasFallback {
+		messageParams.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
+		messageParams.Betas = []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01}
 	}
 	if c.config.isThinkingShown {
 		// The debug run only: the request of poll stays as it was.
@@ -347,7 +369,7 @@ func sortAPIError(err error, lastStatus int) error {
 		case http.StatusPaymentRequired:
 			return fmt.Errorf("billing problem at Anthropic (402), check the credit balance: %w: %w", ErrScoreSystemic, err)
 		case http.StatusForbidden:
-			return fmt.Errorf("the API key may not use this model (403), check the key's workspace and score.model: %w: %w", ErrScoreSystemic, err)
+			return fmt.Errorf("the API key may not use this model (403), check the key's workspace and score.model (relevance check: score.relevance.model): %w: %w", ErrScoreSystemic, err)
 		case http.StatusTooManyRequests:
 			return fmt.Errorf("rate limited by the API (429): %w: %w", ErrScoreSystemic, err)
 		case http.StatusNotFound:
@@ -407,10 +429,10 @@ func readContentTexts(message *anthropic.BetaMessage) (answerText, thinkingSumma
 func checkStopReason(message *anthropic.BetaMessage) error {
 	switch message.StopReason {
 	case anthropic.BetaStopReasonMaxTokens:
-		return errors.New("answer cut off at max_tokens: raise defaultAnthropicMaxTokens (score.go) or lower score.effort")
+		return errors.New("answer cut off at max_tokens: raise defaultAnthropicMaxTokens (score.go) or lower score.effort; for a relevance check raise relevanceMaxTokens (relevance.go)")
 	case anthropic.BetaStopReasonRefusal:
 		details := message.StopDetails
-		err := fmt.Errorf("model %s refused (category %q); the fallback refused too or could not run", message.Model, details.Category)
+		err := fmt.Errorf("model %s refused (category %q), and no fallback model answered", message.Model, details.Category)
 		if details.RecommendedModel != "" {
 			err = fmt.Errorf("%w; the API recommends %s", err, details.RecommendedModel)
 		}

@@ -409,9 +409,8 @@ func TestMigrate014_KeepsEveryRow(t *testing.T) {
 		}
 	}
 
-	if err := Migrate(db); err != nil {
-		t.Fatalf("Migrate (014): %v", err)
-	}
+	// Not Migrate: a later migration may add a column to one of these tables.
+	applyMigration(t, db, "migrations/014_progress.sql")
 
 	after := dumpTables(t, db)
 	delete(before, "schema_migrations") // gets one more row
