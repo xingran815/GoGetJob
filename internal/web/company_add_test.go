@@ -239,6 +239,7 @@ func TestAddCompany_FormThatCannotBecomeACompanySendsNoRequest(t *testing.T) {
 		{"name too long", companyFormOf("greenhouse", "acme", strings.Repeat("ä", maxCompanyFieldLength+1)), http.StatusBadRequest, "longer than 500 characters"},
 		{"form too large", companyFormOf("greenhouse", "acme", strings.Repeat("a", maxFormBytes)), http.StatusBadRequest, "the form cannot be read"},
 		{"already in the list", companyFormOf("greenhouse", "known", "Acme"), http.StatusConflict, "greenhouse/known is already in the list: Known Company"},
+		{"in the list in another spelling of the host", companyFormOf("personio", "Known", "Acme"), http.StatusConflict, "personio/known is already in the list: Known Feed"},
 		{"in the list, but off", companyFormOf("greenhouse", "off", "Acme"), http.StatusConflict, "already in the list: Off Company. It is off: switch it on below"},
 	}
 	for _, tt := range tests {
@@ -246,7 +247,7 @@ func TestAddCompany_FormThatCannotBecomeACompanySendsNoRequest(t *testing.T) {
 			board := &fakeBoard{}
 			test := newAddTest(t, board)
 			mustExec(t, test.db, `INSERT INTO companies (name, ats, ats_slug, active)
-				VALUES ('Known Company', 'greenhouse', 'known', 1), ('Off Company', 'greenhouse', 'off', 0)`)
+				VALUES ('Known Company', 'greenhouse', 'known', 1), ('Known Feed', 'personio', 'known', 1), ('Off Company', 'greenhouse', 'off', 0)`)
 
 			answer := test.post("/companies/checks", tt.form, nil)
 
@@ -257,7 +258,7 @@ func TestAddCompany_FormThatCannotBecomeACompanySendsNoRequest(t *testing.T) {
 			if reads := board.reads.Load(); reads != 0 {
 				t.Errorf("the board was read %d times, want 0", reads)
 			}
-			test.wantCompanies(2)
+			test.wantCompanies(3)
 		})
 	}
 }

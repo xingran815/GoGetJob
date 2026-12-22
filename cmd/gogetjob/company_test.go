@@ -102,6 +102,25 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 // anything else before it stores a company or sends a request. A stored
 // board's list is asked for once; here that request fails, and the company
 // stays stored.
+// "Acme" and "acme" are one host, so one board: the second add is refused.
+func TestRunCompany_AddKnowsABoardInAnotherSpelling(t *testing.T) {
+	db := newTestDB(t)
+	add := func(ats, slug string) error {
+		return runCompany(t.Context(), db, nil, []string{"add", ats, slug, "Acme"}, io.Discard)
+	}
+	for _, board := range []struct{ ats, slug, sameSlug string }{
+		{"personio", "Acme", "acme"},
+		{"workday", "acme/wd1/AcmeCareers", "ACME/wd1/AcmeCareers"},
+	} {
+		if err := add(board.ats, board.slug); err != nil {
+			t.Fatalf("add %s/%s: %v", board.ats, board.slug, err)
+		}
+		if err := add(board.ats, board.sameSlug); !errors.Is(err, store.ErrCompanyExists) {
+			t.Errorf("add %s/%s after %s: err = %v, want ErrCompanyExists", board.ats, board.sameSlug, board.slug, err)
+		}
+	}
+}
+
 func TestRunCompany_AddChecksTheJSONLDSlug(t *testing.T) {
 	tests := []struct {
 		name       string

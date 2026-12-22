@@ -4,6 +4,8 @@ package board
 //
 //	few requests: the first page, or the list without its job pages
 //	the first 429 ends it, and every failure is an error
+//	a board gets the deadline that the poll gives it
+//	a slug has one spelling, so one board cannot be added twice
 //
 // The boards here are fakes. `company add` tests the JSON-LD list in full
 // (cmd/gogetjob/company_test.go).
@@ -102,7 +104,7 @@ func TestRead_GivesAFetchTheDeadlineOfThePoll(t *testing.T) {
 		want   time.Duration
 	}{
 		{"the poll's fetch timeout", silentBoard{}, 8 * time.Second},
-		{"a slow client: not the poll's, but at most one minute", slowBoard{}, ReadTimeout},
+		{"a slow client: its own, as in the poll", slowBoard{}, 30 * time.Second},
 	}
 	for _, tt := range tests {
 		synctest.Test(t, func(t *testing.T) {
@@ -113,6 +115,26 @@ func TestRead_GivesAFetchTheDeadlineOfThePoll(t *testing.T) {
 				t.Errorf("%s: err = %v after %v, want a timeout after %v", tt.name, err, took, tt.want)
 			}
 		})
+	}
+}
+
+func TestCleanSlug(t *testing.T) {
+	tests := []struct{ ats, slug, want string }{
+		// --- the host name in lowercase ---
+		{"personio", "Acme", "acme"},
+		{"workday", "Acme/WD1/AcmeCareers", "acme/wd1/AcmeCareers"},
+		// --- not a host name: upper and lower case can be two boards ---
+		{"greenhouse", "Acme", "Acme"},
+		{"smartrecruiters", "AcmeGroup", "AcmeGroup"},
+		{"jsonld", "https://www.example.com/Careers#/Jobs", "https://www.example.com/Careers#/Jobs"},
+		// --- a slug of the wrong form: CheckSlug says what is wrong ---
+		{"workday", "AcmeCareers", "AcmeCareers"},
+		{"workday", "", ""},
+	}
+	for _, tt := range tests {
+		if got := CleanSlug(tt.ats, tt.slug); got != tt.want {
+			t.Errorf("CleanSlug(%q, %q) = %q, want %q", tt.ats, tt.slug, got, tt.want)
+		}
 	}
 }
 

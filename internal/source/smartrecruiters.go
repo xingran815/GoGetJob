@@ -279,6 +279,11 @@ func (s *SmartRecruiters) CountJobs(ctx context.Context, slug string) (int, erro
 	if len(firstPage.Content) == 0 && firstPage.TotalFound > 0 {
 		return 0, fmt.Errorf("smartrecruiters %s: empty first page, but totalFound is %d", slug, firstPage.TotalFound)
 	}
+	for i, posting := range firstPage.Content {
+		if posting.toJob(s.jobPageURL, slug).SourceJobID == "" {
+			return 0, fmt.Errorf("smartrecruiters %s: item %d on the first page has no id", slug, i+1)
+		}
+	}
 	if firstPage.TotalFound == 0 {
 		if err := s.checkBoardExists(ctx, slug); err != nil {
 			return 0, fmt.Errorf("smartrecruiters %s: %w", slug, err)

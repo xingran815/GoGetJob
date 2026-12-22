@@ -152,9 +152,10 @@ func (handler checkCompanyHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "the form cannot be read", http.StatusBadRequest)
 		return
 	}
+	ats := r.PostForm.Get("ats")
 	form := companyForm{
-		ATS:  r.PostForm.Get("ats"),
-		Slug: strings.TrimSpace(r.PostForm.Get("slug")),
+		ATS:  ats,
+		Slug: board.CleanSlug(ats, strings.TrimSpace(r.PostForm.Get("slug"))),
 		Name: strings.Join(strings.Fields(r.PostForm.Get("name")), " "),
 	}
 	if err := checkCompanyForm(handler.checker.reader.Sources, form); err != nil {

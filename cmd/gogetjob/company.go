@@ -43,7 +43,7 @@ func runCompany(ctx context.Context, db *sql.DB, sources map[string]source.Sourc
 		if len(args) < 4 {
 			return errors.New(companyUsage)
 		}
-		ats, slug, name := args[1], args[2], strings.Join(args[3:], " ")
+		ats, slug, name := args[1], board.CleanSlug(args[1], args[2]), strings.Join(args[3:], " ")
 		if err := board.CheckSlug(sources, ats, slug); err != nil {
 			return err
 		}

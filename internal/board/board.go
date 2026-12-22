@@ -24,6 +24,24 @@ type JobURLLister interface {
 
 var _ JobURLLister = (*source.JSONLD)(nil)
 
+// CleanSlug returns slug in the one spelling that is checked and saved: the
+// part that is a host name in lowercase, because "Acme" and "acme" are the
+// same host. Two spellings would be two companies with the same jobs.
+//
+//	personio  Acme                  → acme                  acme.jobs.personio.de
+//	workday   Acme/WD1/AcmeCareers  → acme/wd1/AcmeCareers  acme.wd1.myworkdayjobs.com
+//	others    unchanged
+func CleanSlug(ats, slug string) string {
+	switch ats {
+	case "personio":
+		return strings.ToLower(slug)
+	case "workday":
+		siteStart := strings.LastIndex(slug, "/") + 1 // 0 when there is no "/": CheckSlug refuses that slug
+		return strings.ToLower(slug[:siteStart]) + slug[siteStart:]
+	}
+	return slug
+}
+
 // CheckSlug asks the client of ats whether slug has the form that ATS
 // needs. It sends no request. An ATS with no such rule, or with no client,
 // passes: an unknown ATS is refused by store.AddCompany.
@@ -51,7 +69,7 @@ type Reading struct {
 type Reader struct {
 	Sources      map[string]source.Source // the ATS clients, by companies.ats
 	Pacer        *source.RequestPacer     // the pause between two requests, also of two reads; nil = none
-	FetchTimeout time.Duration            // the poll's deadline for one Fetch; 0 = only ReadTimeout
+	FetchTimeout time.Duration            // the poll's deadline for one Fetch; a source.SlowSource has its own; 0 = only ReadTimeout
 }
 
 // Read reads the board once and counts its jobs, with as few requests as
@@ -80,9 +98,13 @@ func (reader Reader) Read(ctx context.Context, ats, slug string) (Reading, error
 		jobCount, err := client.CountJobs(ctx, slug)
 		return Reading{JobCount: jobCount}, err
 	default:
-		// A board too slow for the poll must not pass here.
-		if _, isSlow := client.(source.SlowSource); !isSlow && reader.FetchTimeout > 0 {
-			ctx, cancel = context.WithTimeout(ctx, reader.FetchTimeout)
+		// A board too slow for the poll must not pass here: the same deadline.
+		fetchTimeout := reader.FetchTimeout
+		if slowSource, isSlow := client.(source.SlowSource); isSlow {
+			fetchTimeout = slowSource.FetchTimeout()
+		}
+		if fetchTimeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, fetchTimeout)
 			defer cancel()
 		}
 		jobs, err := client.Fetch(ctx, slug)

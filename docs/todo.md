@@ -208,14 +208,6 @@ HiBob, Kula, Breezy, BambooHR, GoHire, Oracle Recruiting Cloud, iCIMS.
   loopback, private, link-local or CGNAT addresses.~~ Done (#75): the
   default client of JSON-LD connects only to public addresses, checked after
   DNS (`source.newPublicOnlyTransport`), in the poll and `company add` too.
-- **A web page under a name that leads to the VM** (DNS rebinding, review of
-  #75): the check for forms of another site compares Origin with Host, and
-  such a page has both equal. It must know the tailnet address and port.
-  Fix: `serve` answers only requests for the hosts of `serve.addr`,
-  `notify.base_url` and localhost.
-- **`acme` and `Acme` are two companies** (review of #75), in `company add`
-  and on the page. On Personio and Workday the slug is (part of) a host name,
-  so both are the same board and its jobs are stored twice.
 - **Job text is hostile**: the site writes it. Phase 3 shows it with
   `html/template` only (never `template.HTML`); Telegram alerts send plain
   text, or escape it for `parse_mode`; LLM prompts put it between
