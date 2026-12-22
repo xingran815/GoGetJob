@@ -164,20 +164,15 @@ func NewAnthropicDebugScorer(model string, effort anthropic.OutputConfigEffort, 
 // git-ignored) that every job is scored against. A missing or empty file
 // is an error: it must stop the start, not fail every job one by one.
 func readScoreProfile(path string) (string, error) {
-	profile, err := readTextFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read score profile: %w", err)
 	}
+	profile := strings.TrimSpace(string(data))
 	if profile == "" {
 		return "", fmt.Errorf("score profile %s is empty: write your experience, skills and wishes into it", path)
 	}
 	return profile, nil
-}
-
-// readTextFile returns the text of a file without the white space around it.
-func readTextFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	return strings.TrimSpace(string(data)), err
 }
 
 // promptVersion is the value for scores.prompt_version, e.g.

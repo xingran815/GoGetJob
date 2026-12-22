@@ -9,31 +9,47 @@ package match
 //	                  ├─▶ any other score    → scored in the same run (highest first, same caps)
 //	                  └─▶ failed             → waits for the next run; the 3rd time it is scored unchecked
 //
+// applications.relevance_verdict: 'dropped', 'kept' (goes to the scorer), or
+// 'unknown' (3 failed checks: goes to the scorer too).
+//
 // Rules these tests check:
 //
 //   - The predicted score is computed like overall, with the weights of
 //     score.weights. A job marked as ruled out (place 0 to 2, level 0 to 2,
-//     or a deal-breaker) loses 1 point (ruledOutPenalty): a good job passes
+//     or a deal-breaker) loses 1 point (ruledOutPenalty): a good job is kept
 //     in spite of a wrong mark, a middling one is dropped.
 //   - That score alone decides, not rounded. The reason of a drop is the
 //     first mark: place, level, deal-breaker, else "check: poor fit".
 //   - An answer that does not parse, lacks a field, or has a value that is
 //     not allowed (scores: 0 to 10) is a failed check: it drops nothing. So
-//     is a refusal by the model.
+//     is a refusal by the model. The letter case of deal_breaker is free.
 //   - One check per job: applications.relevance_verdict and relevance_score
 //     keep the answer. The poller sets them back when the content changes
 //     (internal/poller/queue_test.go).
+//   - A scored job is not dropped by a later check, unless its content
+//     changed: a score sets an empty verdict to 'kept', also when the check
+//     is switched off.
+//   - A job that changed during its check is not counted as dropped or
+//     kept; a log line names it.
 //   - A failed check costs no scoring attempt (applications.attempts).
-//   - The cap per run counts the checks, best rank first, then newest.
-//     Checks do not count for score.max_per_day.
+//   - Order of the checks: fewest failed checks first, so that jobs whose
+//     checks fail again and again do not block the others; then best rank,
+//     then newest.
+//   - Two caps of its own count the checks: per run, and per day (24 hours,
+//     from the score_calls rows, without the debug run). Checks do not count
+//     for score.max_per_day.
 //   - Scoring order: highest predicted score, then best rank, then newest. A
 //     job without a predicted score (3 failed checks, or scored before the
-//     check existed) counts as on the cut line.
+//     check existed) counts as on the cut line. A dropped job brought back
+//     by hand gets the score 10 (docs/deploy.md), so it goes first.
 //   - Checks run also when no scoring call is allowed (score.max_per_run 0).
-//   - A systemic error stops the check and blames no job. So do
-//     maxRelevanceFailuresInARow failed checks in a row: the API is in
-//     trouble, not the jobs. The jobs that have passed are still scored, and
-//     the run ends with the error.
+//   - A systemic error stops the check and blames no job. Then the kept
+//     jobs are still scored, and the run ends with the error. The same after
+//     maxRelevanceFailuresInARow calls in a row that brought no answer: the
+//     API is in trouble, not the jobs. Any answer ends that row, also a
+//     refusal or a broken one.
+//   - A database error or a cancel during the check stops the stage: no
+//     scoring call.
 //   - A check has its own short deadline (relevanceTimeout).
 //   - Not checked: delisted jobs, jobs in another state, and stuck jobs (3
 //     failed scoring calls).
@@ -41,7 +57,7 @@ package match
 //   - Every check that was sent leaves one score_calls row with
 //     is_relevance_check = 1, and its prompt in score_prompts.
 //   - One summary line:
-//     match: relevance checked=N dropped=N passed=N failed=N waiting=N
+//     match: relevance checked=N dropped=N kept=N failed=N waiting=N
 //   - The debug run prints the check too, and goes on to the scoring call
 //     whatever the predicted score is.
 //   - What the model reads: title, company, location, employment type,
@@ -77,7 +93,7 @@ import (
 // tests is testMinScore.
 const (
 	testMinScore  = 5
-	answerPassed  = `{"work":"polishes zorbs","skills":8,"role":7,"level":8,"place":9,"deal_breaker":"no"}` // predicted 7.9
+	answerKept    = `{"work":"polishes zorbs","skills":8,"role":7,"level":8,"place":9,"deal_breaker":"no"}` // predicted 7.9
 	answerDropped = `{"work":"polishes zorbs","skills":5,"role":6,"level":7,"place":1,"deal_breaker":"no"}` // 5.05 − 1 = 4.05
 )
 
@@ -87,7 +103,7 @@ func answerWithScore(score int) string {
 }
 
 // fakeChecker plays the cheap model. A job without a script gets
-// answerPassed. Safe for concurrent use.
+// answerKept. Safe for concurrent use.
 type fakeChecker struct {
 	mu         sync.Mutex
 	answers    map[string]string    // title → answer text
@@ -126,7 +142,7 @@ func (f *fakeChecker) CheckRelevance(_ context.Context, job JobToCheck) (ScoreAn
 		return answer, err
 	}
 	if !hasText {
-		text = answerPassed
+		text = answerKept
 	}
 	answer.Text, answer.Model = text, "fake-cheap-model"
 	answer.InputTokens, answer.CachedTokens, answer.OutputTokens = 900, 600, 20
@@ -153,7 +169,7 @@ func (f *fakeChecker) titlesChecked() []string {
 }
 
 // relevanceConfig is the stage's config with both fakes: caps 25 and 150
-// for the scoring calls, 500 for the checks.
+// for the scoring calls, 500 and 5000 for the checks.
 func relevanceConfig(checker RelevanceChecker, scorer *fakeScorer) ScoreConfig {
 	return ScoreConfig{
 		Scorer:         fakeScorerAdapter{scorer},
@@ -162,7 +178,7 @@ func relevanceConfig(checker RelevanceChecker, scorer *fakeScorer) ScoreConfig {
 		RequestTimeout: 2 * time.Second,
 		Workers:        1,
 		Weights:        DefaultScoreWeights,
-		Relevance:      RelevanceConfig{Checker: checker, MinScore: testMinScore, MaxPerRun: 500},
+		Relevance:      RelevanceConfig{Checker: checker, MinScore: testMinScore, MaxPerRun: 500, MaxPerDay: 5000},
 	}
 }
 
@@ -260,19 +276,19 @@ func TestRelevance_OnlyAScoreBelowTheCutLineDropsAJob(t *testing.T) {
 	wantRelevanceRow(t, "below the cut line", getRelevanceRow(t, db, ids[1]),
 		relevanceRow{State: "filtered_out", Verdict: "dropped", Score: predicted(4), Reason: "check: poor fit"})
 	wantRelevanceRow(t, "on the cut line", getRelevanceRow(t, db, ids[2]),
-		relevanceRow{State: "scored", Verdict: "passed", Score: predicted(5)})
+		relevanceRow{State: "scored", Verdict: "kept", Score: predicted(5)})
 	wantRelevanceRow(t, "very good, and ruled out by the same mark", getRelevanceRow(t, db, ids[3]),
-		relevanceRow{State: "scored", Verdict: "passed", Score: predicted(6.8)})
+		relevanceRow{State: "scored", Verdict: "kept", Score: predicted(6.8)})
 	if changedAt := getScoreStateRow(t, db, ids[0]).StateChangedAt; changedAt != scoreNowText {
 		t.Errorf("dropped job: state_changed_at = %q, want the run's clock %q", changedAt, scoreNowText)
 	}
 	wantCallsInOrder(t, scorer, 4, 3) // jobs 1 and 2 get no scoring call
-	wantLogLine(t, logOutput, `match: relevance checked=4 dropped=2 passed=2 failed=0 waiting=0 top: "check: place"=1, "check: poor fit"=1`)
+	wantLogLine(t, logOutput, `match: relevance checked=4 dropped=2 kept=2 failed=0 waiting=0 top: "check: place"=1, "check: poor fit"=1`)
 	wantLogLine(t, logOutput, "match: score checked=2 scored=2 failed=0 waiting=0 stuck=0")
 }
 
-// The score alone decides: a cut line of 0 lets every job pass, also one
-// that is ruled out.
+// The score alone decides: a cut line of 0 keeps every job, also one that is
+// ruled out.
 func TestRelevance_CutLineZeroDropsNothing(t *testing.T) {
 	db := newTestDB(t)
 	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
@@ -284,7 +300,7 @@ func TestRelevance_CutLineZeroDropsNothing(t *testing.T) {
 
 	runRelevanceStage(t, db, cfg, scoreNow)
 
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "passed", Score: predicted(0)})
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "kept", Score: predicted(0)})
 }
 
 func TestComputePredictedScore(t *testing.T) {
@@ -333,16 +349,19 @@ func TestComputePredictedScore(t *testing.T) {
 func TestRelevance_HighestPredictedScoreIsScoredFirst(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	addRankJob(t, db, company, 1, rank0Title(1), nil, scoreJob{}) // 9, the oldest
+	addRankJob(t, db, company, 1, rank0Title(1), nil, scoreJob{}) // 9, the oldest, after 2 failed checks: they do not matter here
 	addRankJob(t, db, company, 2, rank2Title(2), nil, scoreJob{}) // scored before the check existed: no predicted score
 	addRankJob(t, db, company, 3, rank1Title(3), nil, scoreJob{}) // 6
 	addRankJob(t, db, company, 4, rank1Title(4), nil, scoreJob{}) // 5, the cut line
 	addRankJob(t, db, company, 5, rank0Title(5), nil, scoreJob{}) // 6
 	addRankJob(t, db, company, 6, rank0Title(6), nil, scoreJob{}) // 3 failed checks: no predicted score
-	for title, verdict := range map[string]string{rank2Title(2): "passed", rank0Title(6): "failed"} {
+	for title, verdict := range map[string]string{rank2Title(2): "kept", rank0Title(6): "unknown"} {
 		if _, err := db.Exec(`UPDATE applications SET relevance_verdict = ? WHERE job_id = (SELECT id FROM jobs WHERE title = ?)`, verdict, title); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := db.Exec(`UPDATE applications SET relevance_attempts = 2 WHERE job_id = (SELECT id FROM jobs WHERE title = ?)`, rank0Title(1)); err != nil {
+		t.Fatal(err)
 	}
 	checker, scorer := newFakeChecker(), newFakeScorer()
 	checker.answers[rank0Title(1)] = answerWithScore(9)
@@ -360,31 +379,36 @@ func TestRelevance_HighestPredictedScoreIsScoredFirst(t *testing.T) {
 
 func TestDecodeRelevance(t *testing.T) {
 	good := relevanceAnswer{Work: "polishes zorbs", Skills: 8, Role: 7, Level: 8, Place: 9, DealBreaker: "no", PredictedScore: 7.9}
-	// passedWith is answerPassed with old replaced by new.
-	passedWith := func(old, new string) string { return strings.Replace(answerPassed, old, new, 1) }
+	withDealBreaker := good
+	withDealBreaker.DealBreaker, withDealBreaker.PredictedScore = "yes", 6.9
+	// keptWith is answerKept with old replaced by new.
+	keptWith := func(old, new string) string { return strings.Replace(answerKept, old, new, 1) }
 	tests := []struct {
 		name    string
 		text    string
 		want    relevanceAnswer
 		wantErr string // part of the error; "" = no error
 	}{
-		{name: "every field", text: answerPassed, want: good},
+		{name: "every field", text: answerKept, want: good},
 		{name: "score 0 is a score", text: answerWithScore(0), want: relevanceAnswer{Work: "polishes zorbs", DealBreaker: "no"}},
-		{name: "a field the schema does not have does not matter", text: passedWith("{", `{"PredictedScore":1,`), want: good},
+		{name: "a field the schema does not have does not matter", text: keptWith("{", `{"PredictedScore":1,`), want: good},
+
+		{name: "deal_breaker No is no", text: keptWith(`"no"`, `"No"`), want: good},
+		{name: "deal_breaker YES is yes", text: keptWith(`"no"`, `"YES"`), want: withDealBreaker},
 
 		// --- a failed check: it must never drop the job ---
 		{name: "not JSON", text: "no", wantErr: "decode"},
-		{name: "work missing", text: passedWith(`"work"`, `"job"`), wantErr: "work"},
-		{name: "skills missing", text: passedWith(`"skills":8,`, ""), wantErr: "skills"},
-		{name: "role missing", text: passedWith(`"role":7,`, ""), wantErr: "role"},
-		{name: "level missing", text: passedWith(`"level":8,`, ""), wantErr: "level"},
-		{name: "place missing", text: passedWith(`"place":9,`, ""), wantErr: "place"},
-		{name: "a score that is null", text: passedWith(`"place":9`, `"place":null`), wantErr: "place"},
-		{name: "a score above 10", text: passedWith(`"place":9`, `"place":11`), wantErr: "place"},
-		{name: "a score below 0", text: passedWith(`"place":9`, `"place":-2`), wantErr: "place"},
-		{name: "a score that is no whole number", text: passedWith(`"place":9`, `"place":3.5`), wantErr: "decode"},
-		{name: "deal_breaker missing", text: passedWith(`,"deal_breaker":"no"`, ""), wantErr: "deal_breaker"},
-		{name: "deal_breaker outside the list", text: passedWith(`"no"`, `"unclear"`), wantErr: "deal_breaker"},
+		{name: "work missing", text: keptWith(`"work"`, `"job"`), wantErr: "work"},
+		{name: "skills missing", text: keptWith(`"skills":8,`, ""), wantErr: "skills"},
+		{name: "role missing", text: keptWith(`"role":7,`, ""), wantErr: "role"},
+		{name: "level missing", text: keptWith(`"level":8,`, ""), wantErr: "level"},
+		{name: "place missing", text: keptWith(`"place":9,`, ""), wantErr: "place"},
+		{name: "a score that is null", text: keptWith(`"place":9`, `"place":null`), wantErr: "place"},
+		{name: "a score above 10", text: keptWith(`"place":9`, `"place":11`), wantErr: "place"},
+		{name: "a score below 0", text: keptWith(`"place":9`, `"place":-2`), wantErr: "place"},
+		{name: "a score that is no whole number", text: keptWith(`"place":9`, `"place":3.5`), wantErr: "decode"},
+		{name: "deal_breaker missing", text: keptWith(`,"deal_breaker":"no"`, ""), wantErr: "deal_breaker"},
+		{name: "deal_breaker outside the list", text: keptWith(`"no"`, `"unclear"`), wantErr: "deal_breaker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -417,7 +441,7 @@ func TestRelevance_ACheckedJobIsNotCheckedAgain(t *testing.T) {
 
 	runRelevanceStage(t, db, cfg, scoreNow)
 	wantChecked(t, checker, 1, 2)
-	wantRelevanceRow(t, "passed job", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed", Verdict: "passed", Score: predicted(7.9)})
+	wantRelevanceRow(t, "kept job", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed", Verdict: "kept", Score: predicted(7.9)})
 	if n := scorer.callCount(); n != 0 {
 		t.Errorf("%d scoring calls, want 0", n)
 	}
@@ -428,23 +452,48 @@ func TestRelevance_ACheckedJobIsNotCheckedAgain(t *testing.T) {
 	wantCallsInOrder(t, scorer, 2)
 }
 
-// The owner can bring a dropped job back by hand: state 'detailed' is
-// enough. Its verdict is there, so it goes straight to the scorer.
-func TestRelevance_ADroppedJobPutBackByHandIsScored(t *testing.T) {
+// The owner can bring a dropped job back by hand, with the UPDATE of
+// docs/deploy.md. Its verdict is there, so it is not checked again, and the
+// score 10 puts it before the waiting jobs.
+func TestRelevance_ADroppedJobBroughtBackByHandIsScoredFirst(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+	checker, scorer := newFakeChecker(), newFakeScorer()
+	checker.answerWith(1, answerDropped)
+	captureLog(t)
+	cfg := relevanceConfig(checker, scorer)
+	cfg.MaxPerRun = 0 // job 2 is kept and waits
+	runRelevanceStage(t, db, cfg, scoreNow)
+
+	if _, err := db.Exec(`UPDATE applications SET state = 'detailed', reason = NULL, relevance_score = 10 WHERE job_id = ? AND state = 'filtered_out'`, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxPerRun = 25
+	runRelevanceStage(t, db, cfg, scoreLaterRun)
+
+	wantChecked(t, checker, 1, 2) // no new check
+	wantCallsInOrder(t, scorer, 1, 2)
+}
+
+// Scored while the check was switched off, then sent back to be scored again
+// (docs/queries/redo-*.sql) with the check on: the job has shown its worth,
+// a check must not drop it now.
+func TestRelevance_AScoredJobIsNeverDroppedByALaterCheck(t *testing.T) {
 	db := newTestDB(t)
 	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
 	checker.answerWith(1, answerDropped)
 	captureLog(t)
-	runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreNow)
+	runRelevanceStage(t, db, relevanceConfig(nil, scorer), scoreNow)
 
-	if _, err := db.Exec(`UPDATE applications SET state = 'detailed', reason = NULL WHERE job_id = ?`, id); err != nil {
+	if _, err := db.Exec(`UPDATE applications SET state = 'detailed', attempts = 0, error = NULL WHERE job_id = ? AND state = 'scored'`, id); err != nil {
 		t.Fatal(err)
 	}
 	runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreLaterRun)
 
-	wantChecked(t, checker, 1)
-	wantCallsInOrder(t, scorer, 1)
+	wantChecked(t, checker) // none
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "kept"})
+	wantCallsInOrder(t, scorer, 1, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -486,11 +535,11 @@ func TestRelevance_AFailedCheckWaitsAndTheThirdOneIsScoredUnchecked(t *testing.T
 					t.Fatalf("%d scoring calls after run %d, want 0: the job waits for its check", n, failures+1)
 				}
 			}
-			wantLogLine(t, logOutput, "match: relevance checked=1 dropped=0 passed=0 failed=1 waiting=0")
+			wantLogLine(t, logOutput, "match: relevance checked=1 dropped=0 kept=0 failed=1 waiting=0")
 			wantLogLine(t, logOutput, "attempt=2 of 3")
 
 			runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreThirdRun)
-			wantRelevanceRow(t, "after run 3", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "failed", Failures: 3})
+			wantRelevanceRow(t, "after run 3", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "unknown", Failures: 3})
 			wantCallsInOrder(t, scorer, 1)
 		})
 	}
@@ -509,14 +558,14 @@ func TestRelevance_ACheckThatWorksClearsTheErrorBefore(t *testing.T) {
 	delete(checker.errs, scoreTitleOf(1))
 	runRelevanceStage(t, db, cfg, scoreLaterRun)
 
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "detailed", Verdict: "passed", Score: predicted(7.9), Failures: 1})
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "detailed", Verdict: "kept", Score: predicted(7.9), Failures: 1})
 }
 
-func TestRelevance_ASystemicErrorBlamesNoJobAndPassedJobsAreScored(t *testing.T) {
+func TestRelevance_ASystemicErrorBlamesNoJobAndKeptJobsAreScored(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
-	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'passed' WHERE job_id = ?`, ids[0]); err != nil {
-		t.Fatal(err) // job 1 passed in an earlier run
+	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'kept' WHERE job_id = ?`, ids[0]); err != nil {
+		t.Fatal(err) // job 1 was kept in an earlier run
 	}
 	checker, scorer := newFakeChecker(), newFakeScorer()
 	checker.failWith(2, fmt.Errorf("%w: made-up 401", ErrScoreSystemic))
@@ -527,7 +576,7 @@ func TestRelevance_ASystemicErrorBlamesNoJobAndPassedJobsAreScored(t *testing.T)
 	if !errors.Is(err, ErrScoreSystemic) {
 		t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
 	}
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, ids[0]), relevanceRow{State: "scored", Verdict: "passed"})
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, ids[0]), relevanceRow{State: "scored", Verdict: "kept"})
 	wantRelevanceRow(t, "job 2", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed"})
 	wantCallsInOrder(t, scorer, 1)
 	if n := countChecks(t, db, true); n != 1 {
@@ -535,10 +584,55 @@ func TestRelevance_ASystemicErrorBlamesNoJobAndPassedJobsAreScored(t *testing.T)
 	}
 }
 
-// Every check fails, e.g. the API answers 500: the check gives up early. So
-// few jobs lose an attempt, and the backlog does not go to the scorer
+func TestRelevance_ADatabaseErrorOrACancelInTheCheckStopsTheStage(t *testing.T) {
+	tests := []struct {
+		name    string
+		script  func(t *testing.T, db *sql.DB, checker *fakeChecker, cancel context.CancelFunc)
+		wantErr string
+	}{
+		{name: "a database error", wantErr: "made-up disk error",
+			script: func(t *testing.T, db *sql.DB, _ *fakeChecker, _ context.CancelFunc) {
+				if _, err := db.Exec(`
+					CREATE TRIGGER fail_verdict BEFORE UPDATE OF relevance_verdict ON applications
+					BEGIN SELECT RAISE(ABORT, 'made-up disk error'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "the run is cancelled", wantErr: context.Canceled.Error(),
+			script: func(_ *testing.T, _ *sql.DB, checker *fakeChecker, cancel context.CancelFunc) {
+				checker.duringCall = func(JobToCheck) { cancel() }
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+			if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'kept' WHERE job_id = ?`, ids[0]); err != nil {
+				t.Fatal(err) // job 1 waits for the scorer, job 2 for its check
+			}
+			checker, scorer := newFakeChecker(), newFakeScorer()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tt.script(t, db, checker, cancel)
+			captureLog(t)
+
+			err := RunScore(ctx, db, relevanceConfig(checker, scorer), scoreNow)
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want one that says %q", err, tt.wantErr)
+			}
+			wantChecked(t, checker, 2)
+			if n := scorer.callCount(); n != 0 {
+				t.Errorf("%d scoring calls, want 0", n)
+			}
+		})
+	}
+}
+
+// No check gets an answer, e.g. the API is down: the check gives up early.
+// So few jobs lose an attempt, and the backlog does not go to the scorer
 // unchecked three runs later.
-func TestRelevance_FailuresInARowStopTheCheck(t *testing.T) {
+func TestRelevance_NoAnswerManyTimesInARowStopsTheCheck(t *testing.T) {
 	const jobCount = 60
 	db := newTestDB(t)
 	addScoreJobs(t, db, addScoreCompany(t, db), 1, jobCount, scoreJob{})
@@ -560,26 +654,39 @@ func TestRelevance_FailuresInARowStopTheCheck(t *testing.T) {
 	}
 }
 
-func TestSaveRelevance_AnAnswerEndsTheFailuresInARow(t *testing.T) {
-	db := newTestDB(t)
-	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
-	counts := relevanceCounts{dropCountByReason: map[string]int{}}
-	captureLog(t)
-	save := func(outcome scoreOutcome) error {
-		return saveRelevance(context.Background(), db, outcome, testMinScore, &counts, scoreNowText)
+// Only calls that brought no answer count: a refusal or a broken answer says
+// that the API works, and that this job is the problem.
+func TestSaveRelevance_AnyAnswerEndsTheFailuresInARow(t *testing.T) {
+	answered := callRecord{isSent: true, isRelevanceCheck: true, answer: ScoreAnswer{Model: "fake-cheap-model"}}
+	tests := []struct {
+		name    string
+		outcome scoreOutcome
+	}{
+		{"a predicted score", scoreOutcome{call: answered, relevance: relevanceAnswer{PredictedScore: 7.9}}},
+		{"a refusal, or a broken answer", scoreOutcome{call: answered, err: errors.New("made-up refusal")}},
 	}
-	failed := scoreOutcome{job: detailedJob{ID: ids[0]}, err: errors.New("made-up 500")}
-	passed := scoreOutcome{job: detailedJob{ID: ids[1]}, relevance: relevanceAnswer{PredictedScore: 7.9}}
-
-	for range 2 {
-		for range maxRelevanceFailuresInARow - 1 {
-			if err := save(failed); err != nil {
-				t.Fatalf("stopped after %d failures in a row: %v", counts.failuresInARow, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+			counts := relevanceCounts{dropCountByReason: map[string]int{}}
+			captureLog(t)
+			save := func(outcome scoreOutcome) {
+				t.Helper()
+				if err := saveRelevance(context.Background(), db, outcome, testMinScore, &counts, scoreNowText); err != nil {
+					t.Fatalf("stopped after %d failures in a row: %v", counts.failuresInARow, err)
+				}
 			}
-		}
-		if err := save(passed); err != nil {
-			t.Fatal(err)
-		}
+			noAnswer := scoreOutcome{job: detailedJob{ID: ids[0]}, err: errors.New("made-up 500")}
+			tt.outcome.job.ID = ids[1]
+
+			for range 2 {
+				for range maxRelevanceFailuresInARow - 1 {
+					save(noAnswer)
+				}
+				save(tt.outcome)
+			}
+		})
 	}
 }
 
@@ -603,7 +710,7 @@ func (c *deadlineChecker) CheckRelevance(ctx context.Context, _ JobToCheck) (Sco
 	if deadline, ok := ctx.Deadline(); ok {
 		c.left = time.Until(deadline)
 	}
-	return ScoreAnswer{Text: answerPassed}, nil
+	return ScoreAnswer{Text: answerKept}, nil
 }
 
 // Job 1 gets a systemic error while job 2 is still being checked: the stop
@@ -638,21 +745,36 @@ func (c *cutOffChecker) CheckRelevance(ctx context.Context, job JobToCheck) (Sco
 }
 
 // The job left 'detailed' during its check, e.g. its content changed: the
-// result is about the old text, so it is not saved.
+// result is about the old text, so it is not saved, and it is in no counter
+// but failed=.
 func TestRelevance_AJobThatChangedDuringItsCheckKeepsItsNewState(t *testing.T) {
-	const brokenAnswer = "{}"
-	for _, answer := range []string{answerDropped, answerPassed, brokenAnswer} {
-		t.Run(answer, func(t *testing.T) {
+	const skipLine = "match: relevance skip job=1: its state changed"
+	tests := []struct {
+		name, answer string
+		wantLines    []string
+	}{
+		{"a low score", answerDropped, []string{skipLine, "match: relevance checked=0 dropped=0 kept=0 failed=0 waiting=0\n"}},
+		{"a high score", answerKept, []string{skipLine, "match: relevance checked=0 dropped=0 kept=0 failed=0 waiting=0\n"}},
+		{"a broken answer", "{}", []string{"match: relevance checked=1 dropped=0 kept=0 failed=1 waiting=0\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			db := newTestDB(t)
 			id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
 			checker, scorer := newFakeChecker(), newFakeScorer()
-			checker.answerWith(1, answer)
+			checker.answerWith(1, tt.answer)
 			checker.duringCall = func(JobToCheck) { setBackToNew(t, db, id) }
-			captureLog(t)
+			logOutput := captureLog(t)
 
 			runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreNow)
 
 			wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "new"})
+			for _, line := range tt.wantLines {
+				wantLogLine(t, logOutput, line)
+			}
+			if n := countChecks(t, db, true); n != 1 {
+				t.Errorf("%d score_calls rows, want 1: the call was sent", n)
+			}
 		})
 	}
 }
@@ -677,13 +799,63 @@ func TestRelevance_TheCapPerRunGoesToTheBestJobs(t *testing.T) {
 	runRelevanceStage(t, db, cfg, scoreNow)
 	wantChecked(t, checker, 1, 5)
 	wantCallsInOrder(t, scorer, 1, 5)
-	wantLogLine(t, logOutput, "match: relevance checked=2 dropped=0 passed=2 failed=0 waiting=3")
+	wantLogLine(t, logOutput, "match: relevance checked=2 dropped=0 kept=2 failed=0 waiting=3")
 
 	runRelevanceStage(t, db, cfg, scoreLaterRun)
 	wantChecked(t, checker, 1, 5, 4, 3)
 }
 
-func TestRelevance_ChecksDoNotCountForTheCapPerDay(t *testing.T) {
+// The newest job fails every time: the others are checked first.
+func TestRelevance_JobsWithFailedChecksGoLast(t *testing.T) {
+	db := newTestDB(t)
+	addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+	checker := newFakeChecker()
+	checker.failWith(3, errors.New("made-up timeout"))
+	captureLog(t)
+	cfg := relevanceConfig(checker, newFakeScorer())
+	cfg.Relevance.MaxPerRun = 1
+
+	for run := range 4 {
+		runRelevanceStage(t, db, cfg, scoreNow.Add(time.Duration(run)*time.Minute))
+	}
+
+	var titles []string
+	for _, job := range checker.calls {
+		titles = append(titles, job.Title)
+	}
+	if want := titlesOf(3, 2, 1, 3); !slices.Equal(titles, want) {
+		t.Errorf("checked %q, want %q", titles, want)
+	}
+}
+
+// Scoring calls and the debug run do not count; failed checks do.
+func TestRelevance_TheCapPerDayCountsTheChecksOfEarlierRuns(t *testing.T) {
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
+	checker := newFakeChecker()
+	checker.failWith(4, errors.New("made-up timeout"))
+	logOutput := captureLog(t)
+	cfg := relevanceConfig(checker, newFakeScorer())
+	cfg.Relevance.MaxPerRun, cfg.Relevance.MaxPerDay = 2, 3
+	if err := RunScoreDebug(context.Background(), db, relevanceConfig(newFakeChecker(), newFakeScorer()), ids[:1], scoreNow, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	runRelevanceStage(t, db, cfg, scoreNow)
+	wantChecked(t, checker, 4, 3) // the cap per run
+
+	runRelevanceStage(t, db, cfg, scoreLaterRun)
+	wantChecked(t, checker, 4, 3, 2) // 1 left for this day
+	wantLogLine(t, logOutput, "match: relevance checked=1 dropped=0 kept=1 failed=0 waiting=2")
+
+	runRelevanceStage(t, db, cfg, scoreThirdRun)
+	wantChecked(t, checker, 4, 3, 2) // none left
+
+	runRelevanceStage(t, db, cfg, scoreNow.Add(scoreDay)) // the 2 checks of the first run no longer count
+	wantChecked(t, checker, 4, 3, 2, 1, 4)
+}
+
+func TestRelevance_ChecksDoNotCountForTheScoringCapPerDay(t *testing.T) {
 	db := newTestDB(t)
 	addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
@@ -724,7 +896,7 @@ func TestRelevance_JobsThatGetNoScoringCallGetNoCheck(t *testing.T) {
 func TestRelevance_SwitchedOffEveryJobIsScored(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
-	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'passed', relevance_score = 9 WHERE job_id = ?`, ids[0]); err != nil {
+	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'kept', relevance_score = 9 WHERE job_id = ?`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE applications SET relevance_attempts = 1 WHERE job_id = ?`, ids[1]); err != nil {
@@ -792,7 +964,7 @@ func TestScoreDebug_PrintsTheCheckAndScoresWhateverItSays(t *testing.T) {
 	}{
 		{name: "a low score", script: func(checker *fakeChecker) { checker.answerWith(1, answerDropped) },
 			want: "predicted:      4.05, below the cut line 5: poll drops this job (check: place)"},
-		{name: "a high score", script: func(checker *fakeChecker) { checker.answerWith(1, answerPassed) },
+		{name: "a high score", script: func(checker *fakeChecker) { checker.answerWith(1, answerKept) },
 			want: "predicted:      7.90, the cut line is 5: poll scores this job"},
 		{name: "a failed check", script: func(checker *fakeChecker) { checker.failWith(1, errors.New("made-up timeout")) }, want: "made-up timeout"},
 	}
@@ -959,8 +1131,9 @@ func TestRealChecker_Request(t *testing.T) {
 
 	var schema struct {
 		Properties map[string]struct {
-			Type string
-			Enum []string
+			Type        string
+			Description string
+			Enum        []string
 		}
 		Required []string
 	}
@@ -969,8 +1142,8 @@ func TestRealChecker_Request(t *testing.T) {
 	}
 	fields := []string{"work", "skills", "role", "level", "place", "deal_breaker"}
 	for _, name := range []string{"skills", "role", "level", "place"} {
-		if schema.Properties[name].Type != "integer" {
-			t.Errorf("%s has the type %q, want integer", name, schema.Properties[name].Type)
+		if field := schema.Properties[name]; field.Type != "integer" || field.Description != "0 to 10" {
+			t.Errorf("%s has the type %q and the description %q, want integer and 0 to 10", name, field.Type, field.Description)
 		}
 	}
 	if !slices.Equal(schema.Properties["deal_breaker"].Enum, []string{"yes", "no"}) || !slices.Equal(schema.Required, fields) {
@@ -1020,7 +1193,7 @@ func TestRealChecker_ARefusalIsAFailedCheckOfThatJobOnly(t *testing.T) {
 	refusal := fakeAnswerWith(t, func(answer map[string]any) {
 		answer["stop_reason"], answer["content"] = "refusal", []any{}
 	})
-	passed := fakeAnswerWith(t, func(answer map[string]any) { answer["content"] = []any{textBlock(answerPassed)} })
+	kept := fakeAnswerWith(t, func(answer map[string]any) { answer["content"] = []any{textBlock(answerKept)} })
 	startFakeAnthropicAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		request, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -1031,7 +1204,7 @@ func TestRealChecker_ARefusalIsAFailedCheckOfThatJobOnly(t *testing.T) {
 			w.Write(refusal)
 			return
 		}
-		w.Write(passed)
+		w.Write(kept)
 	})
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
@@ -1046,7 +1219,7 @@ func TestRealChecker_ARefusalIsAFailedCheckOfThatJobOnly(t *testing.T) {
 	}
 	refused.Error = ""
 	wantRelevanceRow(t, "job 1", refused, relevanceRow{State: "detailed", Failures: 1})
-	wantRelevanceRow(t, "job 2", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "scored", Verdict: "passed", Score: predicted(7.9)})
+	wantRelevanceRow(t, "job 2", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "scored", Verdict: "kept", Score: predicted(7.9)})
 	wantCallsInOrder(t, scorer, 2)
 }
 
@@ -1055,7 +1228,7 @@ func TestRealChecker_ARefusalIsAFailedCheckOfThatJobOnly(t *testing.T) {
 // Raise the prefix and add a line here; never change a line.
 var relevanceRequestHashes = map[string]scoreRequestHash{
 	"relevance-v5-": {prompt: "f58e86236116d5db2c1456f61225758701817401069dbc5d817044a1bf4b7fef",
-		schema: "c53a5b485d7b548a850454919ebbf3a355214fc4ca422ad0ac631ae32a924116"},
+		schema: "68bf6f7db0741ba02c8cfeb3bdae42f877071ae246ab5c29d10ae6a432aafb14"},
 }
 
 func TestRelevanceRequest_EditNeedsANewPromptVersion(t *testing.T) {

@@ -70,6 +70,11 @@ line.
   JSON, or caught by `checkNotBroken` (#64) is an error for that job: it stays `detailed`, `attempts` + 1.
 - **Account errors stop the run.** An error that every following call would get too (400, 401, 402, 403, 404,
   429, 529; `ErrScoreSystemic`) stops the scoring run; it is not counted as a failure of each job (#55).
+- **The relevance check (#69) has its own rules.** It is the first step of the scoring stage: a cheap model
+  reads each job, and one with a low predicted score is dropped. Its calls get a `score_calls` row too
+  (`is_relevance_check = 1`), but they do not count for `score.max_per_day`: they have their own caps under
+  `score.relevance`. A failed check raises `relevance_attempts`, not `attempts`, and never drops the job. An
+  account error stops only the check: the jobs it has kept are still scored.
 - **One alert per job.** A job is alerted once: the move from `scored` to `notified` keeps its
   `AND state = ...` guard, and a failed send leaves the job to be sent again, not marked as sent.
 - **No secret leaves the process**: the bot token, the chat id and the Anthropic API key never appear in a

@@ -26,7 +26,8 @@ package match
 //     now, whatever its state, and prints the prompt version, the user
 //     message, the thinking summary, the answer, the checks and the call
 //     facts. It writes one score_calls row with is_debug = 1 and nothing
-//     else. An unknown job id is an error. Only its request asks for the
+//     else (and one for the relevance check before it: relevance_test.go).
+//     An unknown job id is an error. Only its request asks for the
 //     thinking summary; the request of poll stays as it was.
 //   - The debug run with several ids (#64): one call per id, one after
 //     another, an id typed twice is sent twice. A failed job does not stop

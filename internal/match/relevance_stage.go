@@ -17,8 +17,9 @@ import (
 // Defaults of the score.relevance.* keys in config.yaml, used when the file
 // sets none.
 const (
-	DefaultRelevanceMinScore  = 5.0 // the cut line
-	DefaultRelevanceMaxPerRun = 500 // checks in one run
+	DefaultRelevanceMinScore  = 5.0  // the cut line
+	DefaultRelevanceMaxPerRun = 500  // checks in one run
+	DefaultRelevanceMaxPerDay = 5000 // checks in scoreDay, failed ones included
 )
 
 // relevanceWorkers is how many checks run at the same time.
@@ -28,8 +29,8 @@ const relevanceWorkers = 4
 // A check takes 1 to 3 seconds.
 const relevanceTimeout = 30 * time.Second
 
-// maxRelevanceFailuresInARow failed checks in a row stop the check for this
-// run: then the API is in trouble, not the jobs.
+// maxRelevanceFailuresInARow calls in a row that brought no answer stop the
+// check for this run: then the API is in trouble, not the jobs.
 const maxRelevanceFailuresInARow = 10
 
 // maxRelevanceAttempts is how many failed checks a job gets. After that it
@@ -39,8 +40,8 @@ const maxRelevanceAttempts = 3
 // Values of applications.relevance_verdict; NULL = not checked yet.
 const (
 	relevanceDropped = "dropped" // the predicted score is below the cut line
-	relevancePassed  = "passed"  // ready for the scorer
-	relevanceFailed  = "failed"  // maxRelevanceAttempts failed checks: ready for the scorer, unchecked
+	relevanceKept    = "kept"    // ready for the scorer
+	relevanceUnknown = "unknown" // maxRelevanceAttempts failed checks: ready for the scorer, unchecked
 )
 
 // RelevanceChecker asks a cheap model to predict the score of one job; the
@@ -63,45 +64,52 @@ type JobToCheck struct {
 }
 
 // RelevanceConfig is what the relevance check needs for one run: the
-// checker and the score.relevance.* keys of config.yaml.
+// checker and the score.relevance.* keys of config.yaml. Its two caps count
+// checks only, and ScoreConfig's caps count scoring calls only.
 type RelevanceConfig struct {
 	Checker   RelevanceChecker // who checks; nil = switched off: every job goes to the scorer
 	MinScore  float64          // the cut line, 0 to 10: a job with a lower predicted score is dropped; 0 = none is
-	MaxPerRun int              // most checks in one run; they do not count for ScoreConfig.MaxPerDay
+	MaxPerRun int              // most checks in one run; 0 = none
+	MaxPerDay int              // most checks in scoreDay, failed ones included; 0 = none
 }
 
 // relevanceCounts are the numbers of the check's summary log line.
 type relevanceCounts struct {
-	dropped, passed, failed int
-	dropCountByReason       map[string]int // applications.reason → number of jobs dropped by it
-	failuresInARow          int            // failed checks since the last answer
+	dropped, kept, failed int
+	dropCountByReason     map[string]int // applications.reason → number of jobs dropped by it
+	failuresInARow        int            // calls without an answer since the last answer
 }
 
-// runRelevanceCheck checks at most cfg.Relevance.MaxPerRun jobs that were
-// never checked, in the order they would be scored (loadDetailedJobs). See
-// saveRelevance for what each answer does. It returns an error when the
-// check had to stop, like scoreJobs. The error wraps ErrScoreSystemic when
-// only the checker is in trouble: the jobs that have passed can be scored.
+// runRelevanceCheck checks the jobs without a verdict, within the caps
+// (allowedChecks), in the order of loadDetailedJobs. See saveRelevance for
+// what each answer does. It returns an error when the check had to stop,
+// like scoreJobs. The error wraps ErrScoreSystemic when only the checker is
+// in trouble: the kept jobs can be scored.
 //
 // It logs one summary line, also after a stop:
 //
-//	match: relevance checked=N dropped=N passed=N failed=N waiting=N top: "check: place"=N, …
+//	match: relevance checked=N dropped=N kept=N failed=N waiting=N top: "check: place"=N, …
 //
-//	checked  dropped + passed + failed
+//	checked  dropped + kept + failed
 //	dropped  predicted score below the cut line; now 'filtered_out' with a reason
-//	passed   every other predicted score; ready for the scorer
+//	kept     every other predicted score; ready for the scorer
 //	failed   failed calls and broken answers; the job waits for the next run
-//	waiting  jobs the cap kept out of this run
-func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, changedAt string) error {
+//	waiting  jobs the caps kept out of this run
+func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) error {
 	unchecked, _, err := countDetailedJobs(ctx, db, queueUnchecked)
 	if err != nil {
 		return err
 	}
-	jobs, err := loadDetailedJobs(ctx, db, queueUnchecked, cfg.Relevance.MaxPerRun, cfg)
+	allowed, err := allowedChecks(ctx, db, cfg.Relevance, now)
+	if err != nil {
+		return err
+	}
+	jobs, err := loadDetailedJobs(ctx, db, queueUnchecked, allowed, cfg)
 	if err != nil {
 		return err
 	}
 
+	changedAt := now.UTC().Format(time.RFC3339)
 	counts := relevanceCounts{dropCountByReason: map[string]int{}}
 	err = callForJobs(ctx, jobs, relevanceWorkers,
 		func(callCtx context.Context, job detailedJob) scoreOutcome { return checkOneJob(callCtx, job, cfg) },
@@ -111,10 +119,29 @@ func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, changed
 
 	// max: a job can turn 'detailed' between the count and the load.
 	waiting := max(0, unchecked-len(jobs))
-	log.Printf("match: relevance checked=%d dropped=%d passed=%d failed=%d waiting=%d%s",
-		counts.dropped+counts.passed+counts.failed, counts.dropped, counts.passed, counts.failed, waiting,
+	log.Printf("match: relevance checked=%d dropped=%d kept=%d failed=%d waiting=%d%s",
+		counts.dropped+counts.kept+counts.failed, counts.dropped, counts.kept, counts.failed, waiting,
 		formatTopReasons(counts.dropCountByReason, topReasonCount))
 	return err
+}
+
+// allowedChecks is how many checks this run may make, like allowedCalls for
+// the scoring calls. The cap per day stops the bill of a board whose texts
+// change on every fetch: its jobs are checked again in every run. Every
+// check that was sent has a score_calls row; the debug run's do not count.
+func allowedChecks(ctx context.Context, db *sql.DB, cfg RelevanceConfig, now time.Time) (int, error) {
+	since := now.Add(-scoreDay).UTC().Format(time.RFC3339)
+	var checksToday int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM score_calls
+		WHERE called_at > ?
+		  AND is_relevance_check = 1
+		  AND is_debug = 0`,
+		since).Scan(&checksToday); err != nil {
+		return 0, fmt.Errorf("score: count the relevance checks of the last 24 h: %w", err)
+	}
+	return max(0, min(cfg.MaxPerRun, cfg.MaxPerDay-checksToday)), nil
 }
 
 // checkOneJob asks the checker about one job, with a deadline of its own,
@@ -150,13 +177,15 @@ func checkOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 //
 //	a systemic error, or cut off by the stop → row unchanged (saveCallOnly)
 //	the call failed, or a broken answer      → stays 'detailed', relevance_attempts + 1,
-//	                                           error saved; the 3rd time verdict 'failed'
+//	                                           error saved; the 3rd time verdict 'unknown'
 //	predicted score below minScore           → 'filtered_out', reason "check: …"
 //	any other predicted score                → stays 'detailed', ready for the scorer
 //
-// In every line the call also gets its score_calls row (saveScoreCall). It
-// returns an error only when the check must stop: a systemic error, a
-// database error, or maxRelevanceFailuresInARow failures in a row.
+// A job that is no longer 'detailed' keeps its row and is not counted as
+// dropped or kept. In every line the call also gets its score_calls row
+// (saveScoreCall). It returns an error only when the check must stop: a
+// systemic error, a database error, or maxRelevanceFailuresInARow calls
+// without an answer in a row.
 func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minScore float64, counts *relevanceCounts, changedAt string) error {
 	if outcome.isNotTheJobsFault() {
 		return saveCallOnly(ctx, db, outcome, changedAt)
@@ -164,9 +193,10 @@ func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minSco
 
 	jobID, answer := outcome.job.ID, outcome.relevance
 	counts.failuresInARow++
-	if outcome.err == nil {
-		counts.failuresInARow = 0
+	if outcome.call.answer.hasArrived() {
+		counts.failuresInARow = 0 // also a refusal or a broken answer: the API works
 	}
+	isSaved := true
 	var err error
 	switch {
 	case outcome.err != nil:
@@ -174,15 +204,22 @@ func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minSco
 		log.Printf("match: relevance failed job=%d attempt=%d of %d: %v", jobID, outcome.job.RelevanceAttempts+1, maxRelevanceAttempts, outcome.err)
 		err = saveRelevanceFailure(ctx, db, jobID, outcome.err, changedAt)
 	case answer.PredictedScore < minScore:
-		counts.dropped++
-		counts.dropCountByReason[answer.dropReason()]++
-		err = dropIrrelevantJob(ctx, db, jobID, answer, changedAt)
+		isSaved, err = dropIrrelevantJob(ctx, db, jobID, answer, changedAt)
+		if isSaved {
+			counts.dropped++
+			counts.dropCountByReason[answer.dropReason()]++
+		}
 	default:
-		counts.passed++
-		err = saveRelevancePass(ctx, db, jobID, answer.PredictedScore)
+		isSaved, err = keepRelevantJob(ctx, db, jobID, answer.PredictedScore)
+		if isSaved {
+			counts.kept++
+		}
 	}
 	if err != nil {
 		return err
+	}
+	if !isSaved {
+		log.Printf("match: relevance skip job=%d: its state changed since the load; not saved, the check still counts for the cap per day", jobID)
 	}
 	if err := saveScoreCall(ctx, db, outcome, noScoresRow, changedAt); err != nil {
 		return err
@@ -204,7 +241,7 @@ func (answer relevanceAnswer) dropReason() string {
 // about the old content.
 
 // saveRelevanceFailure records one failed check on the job's row. The
-// failure number maxRelevanceAttempts also sets the verdict 'failed': the
+// failure number maxRelevanceAttempts also sets the verdict 'unknown': the
 // job leaves queueUnchecked for queueChecked.
 func saveRelevanceFailure(ctx context.Context, db *sql.DB, jobID int64, checkErr error, failedAt string) error {
 	_, err := db.ExecContext(ctx, `
@@ -213,35 +250,43 @@ func saveRelevanceFailure(ctx context.Context, db *sql.DB, jobID int64, checkErr
 		    relevance_verdict = CASE WHEN relevance_attempts + 1 >= ? THEN ? END,
 		    error = ?, last_failed_at = ?
 		WHERE job_id = ? AND state = ?`,
-		maxRelevanceAttempts, relevanceFailed, checkErr.Error(), failedAt, jobID, stateDetailed)
+		maxRelevanceAttempts, relevanceUnknown, checkErr.Error(), failedAt, jobID, stateDetailed)
 	if err != nil {
 		return fmt.Errorf("score: save failed relevance check of job %d: %w", jobID, err)
 	}
 	return nil
 }
 
-// dropIrrelevantJob moves a job to 'filtered_out', where its reason stays visible.
-func dropIrrelevantJob(ctx context.Context, db *sql.DB, jobID int64, answer relevanceAnswer, changedAt string) error {
-	_, err := db.ExecContext(ctx, `
+// dropIrrelevantJob moves a job to 'filtered_out', where its reason stays
+// visible. isSaved: see updateDetailedJob.
+func dropIrrelevantJob(ctx context.Context, db *sql.DB, jobID int64, answer relevanceAnswer, changedAt string) (isSaved bool, err error) {
+	return updateDetailedJob(ctx, db, jobID, `
 		UPDATE applications
 		SET state = ?, reason = ?, state_changed_at = ?, relevance_verdict = ?, relevance_score = ?, error = NULL
 		WHERE job_id = ? AND state = ?`,
 		stateFilteredOut, answer.dropReason(), changedAt, relevanceDropped, answer.PredictedScore, jobID, stateDetailed)
-	if err != nil {
-		return fmt.Errorf("score: drop irrelevant job %d: %w", jobID, err)
-	}
-	return nil
 }
 
-// saveRelevancePass records that a job is ready for the scorer.
-func saveRelevancePass(ctx context.Context, db *sql.DB, jobID int64, predictedScore float64) error {
-	_, err := db.ExecContext(ctx, `
+// keepRelevantJob records that a job is ready for the scorer. isSaved: see
+// updateDetailedJob.
+func keepRelevantJob(ctx context.Context, db *sql.DB, jobID int64, predictedScore float64) (isSaved bool, err error) {
+	return updateDetailedJob(ctx, db, jobID, `
 		UPDATE applications
 		SET relevance_verdict = ?, relevance_score = ?, error = NULL
 		WHERE job_id = ? AND state = ?`,
-		relevancePassed, predictedScore, jobID, stateDetailed)
+		relevanceKept, predictedScore, jobID, stateDetailed)
+}
+
+// updateDetailedJob runs one of the two updates above. isSaved is false when
+// it changed no row: the job is no longer 'detailed'.
+func updateDetailedJob(ctx context.Context, db *sql.DB, jobID int64, update string, args ...any) (isSaved bool, err error) {
+	result, err := db.ExecContext(ctx, update, args...)
 	if err != nil {
-		return fmt.Errorf("score: save relevance of job %d: %w", jobID, err)
+		return false, fmt.Errorf("score: save relevance of job %d: %w", jobID, err)
 	}
-	return nil
+	changedRows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("score: save relevance of job %d: %w", jobID, err)
+	}
+	return changedRows == 1, nil
 }

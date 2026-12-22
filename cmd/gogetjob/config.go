@@ -64,6 +64,7 @@ const defaultServeAddr = "127.0.0.1:8080"
 //	    model: claude-haiku-5-5
 //	    min_score: 5
 //	    max_per_run: 500
+//	    max_per_day: 5000
 //	  weights:
 //	    tech_fit: 0.40
 //	    role_fit: 0.25
@@ -115,6 +116,7 @@ type fileConfig struct {
 			Model     string   `yaml:"model"`       // e.g. "claude-haiku-5-5"; "" = the checker's default
 			MinScore  *float64 `yaml:"min_score"`   // a pointer: nil = key not set, 0 = no job is dropped
 			MaxPerRun *int     `yaml:"max_per_run"` // a pointer: nil = key not set, 0 = no checks
+			MaxPerDay *int     `yaml:"max_per_day"` // a pointer: nil = key not set, 0 = no checks
 		} `yaml:"relevance"`
 	} `yaml:"score"`
 	Notify struct {
@@ -390,6 +392,7 @@ const scoreWeightsTolerance = 0.001
 //	score.weights          match.DefaultScoreWeights
 //	score.relevance.min_score    match.DefaultRelevanceMinScore
 //	score.relevance.max_per_run  match.DefaultRelevanceMaxPerRun
+//	score.relevance.max_per_day  match.DefaultRelevanceMaxPerDay
 //
 // A mistake is an error here, before any call: a negative number, a
 // timeout of 0, a cut line outside 0 to 10, or weights that are negative or
@@ -449,8 +452,8 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 		return cfg, fmt.Errorf("config %s: score.keep_calls_days: must not be negative (0 = keep forever), got %d", path, cfg.KeepCallsDays)
 	}
 
-	// 5. The relevance check: its cut line, and its cap. nil = key not set.
-	// Cut line 0 = no job is dropped; cap 0 = no checks, so no new job
+	// 5. The relevance check: its cut line, and its caps. nil = key not set.
+	// Cut line 0 = no job is dropped; a cap of 0 = no checks, so no new job
 	// reaches the scorer.
 	cfg.Relevance.MinScore = match.DefaultRelevanceMinScore
 	if fc.Score.Relevance.MinScore != nil {
@@ -466,6 +469,13 @@ func loadScoreConfig(path string) (cfg match.ScoreConfig, err error) {
 	}
 	if cfg.Relevance.MaxPerRun < 0 {
 		return cfg, fmt.Errorf("config %s: score.relevance.max_per_run: must not be negative, got %d", path, cfg.Relevance.MaxPerRun)
+	}
+	cfg.Relevance.MaxPerDay = match.DefaultRelevanceMaxPerDay
+	if fc.Score.Relevance.MaxPerDay != nil {
+		cfg.Relevance.MaxPerDay = *fc.Score.Relevance.MaxPerDay
+	}
+	if cfg.Relevance.MaxPerDay < 0 {
+		return cfg, fmt.Errorf("config %s: score.relevance.max_per_day: must not be negative, got %d", path, cfg.Relevance.MaxPerDay)
 	}
 
 	// 6. Weights: none negative, adding up to 1.

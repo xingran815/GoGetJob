@@ -193,9 +193,10 @@ Rules:
   `new → filtered_out` or `new → kept → detailed → scored`
   (`kept`: passed the pre-filter, waits for its description).
 - **The relevance check is loose too** (#69). 83 % of the jobs that reach
-  the scoring stage are not relevant, and a scoring call costs many times as
-  much as a check. So a cheap model (Haiku) reads each job first, with the
-  same profile as the scorer, and predicts its four scores:
+  the scoring stage are not relevant, and a scoring call costs about 20 times
+  as much as a check (estimate of 2026-12-22). So a cheap model (Haiku) reads
+  each job first, with the same profile as the scorer, and predicts its four
+  scores:
 
   ```
   detailed ──check──▶ below the cut line → filtered_out, reason "check: place"
@@ -212,13 +213,17 @@ Rules:
   - The reason of a drop names the first mark: `check: place`, `check: level`
     or `check: deal-breaker`; else `check: poor fit`.
   - A broken answer or a refusal is a failed check: it drops nothing.
+  - Haiku reads the first 8,000 characters of a job text. About 6 % of the
+    texts are longer; in the test none of the good ones among them was dropped.
   - Scoring order: predicted score, then boost rank, then newest. A job
     without a predicted score counts as on the cut line.
-  - 10 failures in a row stop the check for this run; jobs that have
-    passed are still scored.
+  - Order of the checks: fewest failed checks first, then as above.
+  - 10 calls in a row without an answer stop the check for this run; the kept
+    jobs are still scored.
   - One check per job (`applications.relevance_verdict` and
-    `relevance_score`); a changed posting is checked again. The checks have
-    their own cap per run.
+    `relevance_score`); a changed posting is checked again. A job that has
+    a score is not checked again, unless its posting changes.
+  - The checks have their own caps, per run and per day.
   - The instructions are in `internal/match/relevance_v5.md`.
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a

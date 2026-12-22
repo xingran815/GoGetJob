@@ -27,6 +27,8 @@ const (
 )
 
 // maxCheckTextLength is how many characters of a job text the checker reads.
+// About 6 % of the job texts are longer; in the test none of the good ones
+// among them was dropped.
 const maxCheckTextLength = 8000
 
 // relevancePrompt holds the public instructions of the check. The private
@@ -84,16 +86,16 @@ type checkProperties struct {
 	DealBreaker any `json:"deal_breaker"`
 }
 
-// checkSchema is the answer the API must send (relevanceAnswer). It cannot
-// say "0 to 10", so decodeRelevance checks.
+// checkSchema is the answer the API must send (relevanceAnswer). The API
+// does not enforce "0 to 10", so decodeRelevance checks.
 var checkSchema = map[string]any{
 	"type": "object",
 	"properties": checkProperties{
 		Work:        map[string]any{"type": "string"},
-		Skills:      map[string]any{"type": "integer"},
-		Role:        map[string]any{"type": "integer"},
-		Level:       map[string]any{"type": "integer"},
-		Place:       map[string]any{"type": "integer"},
+		Skills:      map[string]any{"type": "integer", "description": "0 to 10"},
+		Role:        map[string]any{"type": "integer", "description": "0 to 10"},
+		Level:       map[string]any{"type": "integer", "description": "0 to 10"},
+		Place:       map[string]any{"type": "integer", "description": "0 to 10"},
 		DealBreaker: map[string]any{"type": "string", "enum": []string{dealBreakerYes, dealBreakerNo}},
 	},
 	"required":             []string{"work", "skills", "role", "level", "place", "deal_breaker"},
@@ -164,6 +166,7 @@ func decodeRelevance(text string, weights ScoreWeights) (relevanceAnswer, error)
 			return relevanceAnswer{}, fmt.Errorf("broken answer: %s is missing or not in %d to %d", field.name, minCategoryScore, maxCategoryScore)
 		}
 	}
+	answer.DealBreaker = strings.ToLower(answer.DealBreaker) // "No" is a clear answer too
 	if answer.DealBreaker != dealBreakerYes && answer.DealBreaker != dealBreakerNo {
 		return relevanceAnswer{}, fmt.Errorf("broken answer: deal_breaker is %q, want %q or %q", answer.DealBreaker, dealBreakerYes, dealBreakerNo)
 	}

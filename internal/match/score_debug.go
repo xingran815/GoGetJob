@@ -67,12 +67,13 @@ func RunScoreDebug(ctx context.Context, db *sql.DB, cfg ScoreConfig, jobIDs []in
 }
 
 // debugOneJob sends one job and prints to out what went in, what came back,
-// what the checks did and the call's facts (printScoreDebug). It writes one
-// score_calls row with is_debug = 1 and nothing else: no scores row, no
-// state change, no alert, nothing for the cap per day.
+// what the checks did and the call's facts (printScoreDebug). The relevance
+// check comes first, unless it is switched off (debugRelevance). The job is
+// scored whatever score it predicts: the debug run shows both answers.
 //
-// The relevance check comes first (debugRelevance). The job is scored
-// whatever score it predicts: the debug run shows both answers.
+// So it makes two calls, or one without the check. Each writes one
+// score_calls row with is_debug = 1 and nothing else: no scores row, no
+// state change, no alert, nothing for the caps per day.
 //
 // What went wrong with this job is in outcome.err. stopErr is an error that
 // every following job would hit too.
@@ -94,7 +95,7 @@ func debugOneJob(ctx context.Context, db *sql.DB, cfg ScoreConfig, jobID int64, 
 		return outcome, err
 	}
 	if outcome.call.isSent {
-		fmt.Fprintln(out, "\nsaved: one score_calls row (is_debug = 1); no scores row, no state change, not counted for score.max_per_day")
+		fmt.Fprintln(out, "\nsaved: one score_calls row per call (is_debug = 1); no scores row, no state change, not counted for score.max_per_day")
 	}
 	if errors.Is(outcome.err, ErrScoreSystemic) {
 		return outcome, outcome.err

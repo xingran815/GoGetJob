@@ -120,6 +120,11 @@ score:
     # above. 0 = no checks, so no new job is scored.
     # max_per_run: 500
 
+    # Most checks in any 24 hours, failed ones included: a guard for your
+    # money. A board whose texts change on every fetch is checked again in
+    # every run. 0 = no checks, so no new job is scored.
+    # max_per_day: 5000
+
   # How much each category counts in the overall score (0 to 10) that the
   # jobs are sorted by. They must add up to 1; set all four. A changed
   # weight needs no new call: overall is computed in Go. A job gets at most

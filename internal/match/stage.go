@@ -166,8 +166,8 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 // does. A systemic error (ErrScoreSystemic) stops the run: no call starts
 // after it (callForJobs says what "after" means), and RunScore returns it,
 // so the poll ends with an error you can see. The same error in the
-// relevance check stops only the check: the jobs that have passed are still
-// scored, and RunScore returns the error.
+// relevance check stops only the check: the kept jobs are still scored, and
+// RunScore returns the error.
 //
 // cfg.Scorer nil means there is no scorer (no API key): one log line,
 // nothing else, no error. now is the run's clock: it says which calls
@@ -182,8 +182,8 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 //
 //	match: score checked=N scored=N failed=N waiting=N stuck=N quotes_removed=N tokens in=N cached=N out=N
 //
-//	checked         listed jobs in state 'detailed': ready ones (they passed
-//	                the relevance check, or it is off) and stuck ones
+//	checked         listed jobs in state 'detailed': ready ones (they have
+//	                a relevance verdict, or the check is off) and stuck ones
 //	scored          answers that passed the checks; the job is now 'scored'
 //	failed          failed calls and answers that failed a check; attempts + 1
 //	waiting         ready jobs the caps kept out of this run
@@ -204,7 +204,7 @@ func RunScore(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Time) e
 	if cfg.Relevance.Checker == nil {
 		return scoreQueue(ctx, db, cfg, queueAll, now)
 	}
-	checkErr := runRelevanceCheck(ctx, db, cfg, now.UTC().Format(time.RFC3339))
+	checkErr := runRelevanceCheck(ctx, db, cfg, now)
 	if checkErr != nil && !errors.Is(checkErr, ErrScoreSystemic) {
 		return checkErr // the database failed, or the run was cancelled
 	}

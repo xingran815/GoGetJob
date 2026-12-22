@@ -134,6 +134,12 @@ type ScoreCallFacts struct {
 	ThinkingSummary  string // the model's thinking, summarized: printed by the debug run, not stored
 }
 
+// hasArrived reports whether the model answered at all, also with a refusal
+// or a broken answer. False: a network error, a timeout or an API error.
+func (answer ScoreAnswer) hasArrived() bool {
+	return answer.Model != ""
+}
+
 // uncachedInputTokens are the input tokens neither written to the cache
 // nor read from it: score_calls.input_tokens, as the API counts them.
 func (answer ScoreAnswer) uncachedInputTokens() int64 {
@@ -186,7 +192,7 @@ type jobQueue string
 const (
 	queueAll       jobQueue = "TRUE"                            // no relevance check: every job is scored
 	queueUnchecked jobQueue = "a.relevance_verdict IS NULL"     // waits for the relevance check
-	queueChecked   jobQueue = "a.relevance_verdict IS NOT NULL" // passed the check, or the check failed 3 times
+	queueChecked   jobQueue = "a.relevance_verdict IS NOT NULL" // ready for the scorer: kept, or the check failed 3 times
 )
 
 // checkedAnswer is a scorer's answer that passed every check, ready to save.
@@ -445,7 +451,7 @@ func countDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue) (ready, 
 //
 //	a saved answer → scores (created_at)
 //	any other scoring call → unscored_calls (called_at, see saveUnscoredCall)
-//	a relevance check      → neither: it is not counted
+//	a relevance check      → neither: it has its own caps (allowedChecks)
 //
 // Not from applications.attempts: a success or a content change sets it
 // back to 0. A call with a systemic error, or cut off by the stop, leaves
@@ -469,7 +475,8 @@ func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Tim
 }
 
 // loadDetailedJobs returns at most limit listed jobs of queue, in state
-// 'detailed' and not stuck, in the order they are scored (compareScoreOrder).
+// 'detailed' and not stuck, in the order they are scored (compareScoreOrder);
+// in queueUnchecked the jobs with fewer failed checks go before that.
 // A delisted job is left alone: nobody can apply to it. A hidden job
 // (is_listed = 0) is loaded like any other.
 //
@@ -483,7 +490,8 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 	// missing data, read as "". A job without a predicted score (its checks
 	// failed, or it was scored before) goes in as if it were on the cut line.
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, a.attempts, a.relevance_attempts, COALESCE(a.relevance_score, ?), c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
+		SELECT j.id, a.attempts, a.relevance_attempts, COALESCE(a.relevance_score, ?),
+		       c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
 		       j.is_listed = 0, COALESCE(j.description, ''), COALESCE(j.departments, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
@@ -500,16 +508,10 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 
 	var jobs []detailedJob
 	for rows.Next() {
-		var job detailedJob
-		var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
-		if err := rows.Scan(&job.ID, &job.Attempts, &job.RelevanceAttempts, &job.PredictedScore, &job.Input.Company, &job.Input.Title, &job.Input.Location,
-			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
-			return nil, fmt.Errorf("score: load detailed jobs: scan: %w", err)
+		job, err := scanDetailedJob(rows, cfg.BoostWords)
+		if err != nil {
+			return nil, err
 		}
-		// Unreadable departments are missing data: nil. No log line here, it
-		// would come on every poll; loadNewJobs has logged it once.
-		job.Departments, _ = util.DecodeList(departmentsJSON)
-		job.Rank = rankJob(job.Input.Title, job.Departments, cfg.BoostWords)
 		if queue == queueAll {
 			// The check is switched off: scores left from earlier runs must
 			// not change the order, the stage works as before #69.
@@ -523,7 +525,28 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 
 	// Stable: equal jobs keep the order of the query, newest first.
 	slices.SortStableFunc(jobs, compareScoreOrder)
+	if queue == queueUnchecked {
+		// Jobs whose checks fail again and again must not block the others.
+		slices.SortStableFunc(jobs, func(a, b detailedJob) int { return cmp.Compare(a.RelevanceAttempts, b.RelevanceAttempts) })
+	}
 	return jobs[:min(limit, len(jobs))], nil
+}
+
+// scanDetailedJob reads the current row of loadDetailedJobs' query and ranks
+// the job (rankJob).
+func scanDetailedJob(rows *sql.Rows, boostWords []string) (detailedJob, error) {
+	var job detailedJob
+	var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
+	if err := rows.Scan(&job.ID, &job.Attempts, &job.RelevanceAttempts, &job.PredictedScore,
+		&job.Input.Company, &job.Input.Title, &job.Input.Location, &job.Input.EmploymentType,
+		&job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
+		return detailedJob{}, fmt.Errorf("score: load detailed jobs: scan: %w", err)
+	}
+	// Unreadable departments are missing data: nil. No log line here, it
+	// would come on every poll; loadNewJobs has logged it once.
+	job.Departments, _ = util.DecodeList(departmentsJSON)
+	job.Rank = rankJob(job.Input.Title, job.Departments, boostWords)
+	return job, nil
 }
 
 // compareScoreOrder says which of two jobs is scored first, for a sort:
@@ -821,12 +844,15 @@ func saveScore(ctx context.Context, db *sql.DB, jobID int64, checked checkedAnsw
 	defer tx.Rollback() // does nothing after a successful Commit
 
 	// 1. State first. "AND state = stateDetailed": never overwrite a state
-	// set since the load. A success clears the failures before it.
+	// set since the load. A success clears the failures before it. A job
+	// scored without a check (switched off) counts as kept: sent back to be
+	// scored again, it must not be dropped by its first check.
 	result, err := tx.ExecContext(ctx, `
 		UPDATE applications
-		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL
+		SET state = ?, state_changed_at = ?, attempts = 0, error = NULL,
+		    relevance_verdict = COALESCE(relevance_verdict, ?)
 		WHERE job_id = ? AND state = ?`,
-		stateScored, changedAt, jobID, stateDetailed)
+		stateScored, changedAt, relevanceKept, jobID, stateDetailed)
 	if err != nil {
 		return noScoresRow, fmt.Errorf("score: save job %d: state: %w", jobID, err)
 	}

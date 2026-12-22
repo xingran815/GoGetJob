@@ -123,30 +123,32 @@ scorer's `profile/score-profile.md`. Its keys, under `score.relevance` in
 | Key | Default | Meaning |
 |---|---|---|
 | `min_score` | 5 | the cut line: lower = fewer good jobs lost, more scoring calls; 0 = nothing is dropped |
-| `max_per_run` | 500 | most checks in one run |
+| `max_per_run` | 500 | most checks in one run; 0 = no checks |
+| `max_per_day` | 5000 | most checks in 24 hours: a guard against a board whose texts change on every fetch; 0 = no checks |
 | `model` | `claude-haiku-5-5` | who checks |
 | `enabled` | `true` | `false` = every waiting job gets a scoring call |
 
 - A changed profile or cut line counts for new checks only: a job is checked
   again only when its posting changes.
 - The log line of each run (made-up numbers):
-  `match: relevance checked=500 dropped=350 passed=150 failed=0 waiting=1200 top: "check: poor fit"=240, ...`
+  `match: relevance checked=500 dropped=350 kept=150 failed=0 waiting=1200 top: "check: poor fit"=240, ...`
 - The checks do not count for `score.max_per_run` or `score.max_per_day`.
   With `score.max_per_run: 0` a run only checks. Their tokens per day:
   `docs/queries/score-calls.sql`.
 - A failed check, also a refusal by the model, drops nothing: the job waits
-  for the next run, and after 3 failed checks it is scored unchecked
-  (`relevance_verdict` 'failed'). A wrong API key, a rate limit, a wrong
-  model name, or 10 failures in a row stop the check for that run: the jobs
-  that have passed are still scored, and `poll` ends with the error.
+  for the next run, behind the jobs with fewer failed checks. After 3 failed
+  checks it is scored unchecked (`relevance_verdict` 'unknown'). A wrong API
+  key, a rate limit, a wrong model name, or 10 calls in a row without an
+  answer stop the check for that run: the kept jobs are still scored, and
+  `poll` ends with the error.
 - See what was dropped, the jobs closest to the cut line first. Good jobs
-  among them? Lower `min_score`, and bring a job back by its id: it then goes
-  to the scorer, after the waiting jobs with a higher predicted score. The
-  first command reads the file on the Mac, from the repo folder:
+  among them? Lower `min_score`, and bring a job back by its id: with the
+  predicted score 10 it is scored first in the next run, without a new check.
+  The first command reads the file on the Mac, from the repo folder:
 
   ```bash
   ssh <vm> 'sqlite3 -readonly gogetjob/data/gogetjob.db' < docs/queries/relevance-drops.sql
-  echo "UPDATE applications SET state = 'detailed', reason = NULL WHERE job_id = 123 AND state = 'filtered_out';" |
+  echo "UPDATE applications SET state = 'detailed', reason = NULL, relevance_score = 10 WHERE job_id = 123 AND state = 'filtered_out';" |
     ssh <vm> 'cd gogetjob && flock data/poll.lock sqlite3 data/gogetjob.db'
   ```
 
@@ -171,11 +173,10 @@ Relevance checks are rows there too, with `is_relevance_check = 1` (018).
 
 - Send one job to the model now, whatever its state, and see everything
   (prompt version, user message, thinking summary, answer, checks, ids,
-  tokens). It writes one `score_calls` row with `is_debug = 1` and nothing
-  else: no score, no state change, no alert, not counted for
-  `score.max_per_day`. It costs one call. Before it, the relevance check of
-  the same job is sent, printed and recorded too, unless it is switched off;
-  the job is scored whatever score the check predicts.
+  tokens). It makes two calls: the relevance check, unless it is switched
+  off, and the scoring call, whatever score the check predicts. Each writes
+  one `score_calls` row with `is_debug = 1` and nothing else: no score, no
+  state change, no alert, not counted for the caps per day.
 
   ```bash
   ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && bin/gogetjob score -job 123'
