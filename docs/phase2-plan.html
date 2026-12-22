@@ -350,7 +350,7 @@ svg.diagram { width: 100%; height: auto; display: block; background: var(--surfa
   <text x="494" y="273" class="t t-xs">new state, needs migration 003</text>
   <rect x="470" y="284" width="16" height="12" rx="3" class="s-grey"/>
   <text x="494" y="295" class="t t-xs">used in a later phase</text>
-  <text x="30" y="340" class="t t-xs">Later phases: notified → approved → applying → submitted | failed, and skipped. Phase 2 does not touch them.</text>
+  <text x="30" y="340" class="t t-xs">No code uses approved, applying, submitted, failed and skipped: what comes after the alert is the progress (#72).</text>
 </svg>
 <figcaption>Phase 2 uses four states. A job stuck after 3 failed attempts keeps its state; the stage just skips it (see <code>attempts</code> below).</figcaption>
 </figure>

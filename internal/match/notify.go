@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"gogetjob/internal/store"
 )
 
 // maxNotifyAttempts is how many failed sends a job gets. After that the
@@ -122,7 +124,8 @@ type scoredJob struct {
 	Alert    Alert // what the sender is given
 }
 
-// scoredJobCounts are the listed jobs in state 'scored', in three groups.
+// scoredJobCounts are the listed jobs in state 'scored' without progress, in
+// three groups.
 // Only the ready ones are loaded; the others need a count of their own.
 type scoredJobCounts struct {
 	below int // overall below the threshold: no send
@@ -143,8 +146,13 @@ const newestScoreJoin = `
 	JOIN (SELECT job_id, MAX(id) AS id FROM scores GROUP BY job_id) newest ON newest.job_id = a.job_id
 	JOIN scores s ON s.id = newest.id`
 
-// countScoredJobs counts the listed jobs in state 'scored' by their newest
-// overall and their failed sends (see scoredJobCounts).
+// hasNoProgress is true for a job the owner, or a later phase, has not
+// started to work on (#72): only such a job gets an alert. The query must
+// name applications "a".
+const hasNoProgress = `NOT EXISTS (SELECT 1 FROM job_progress p WHERE p.job_id = a.job_id AND p.progress <> '` + string(store.ProgressNone) + `')`
+
+// countScoredJobs counts the listed jobs in state 'scored' without progress
+// by their newest overall and their failed sends (see scoredJobCounts).
 func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (scoredJobCounts, error) {
 	threshold := minOverall - overallTolerance
 	var counts scoredJobCounts
@@ -155,7 +163,8 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 		FROM applications a
 		JOIN jobs j ON j.id = a.job_id`+newestScoreJoin+`
 		WHERE a.state = ?
-		  AND j.delisted_at IS NULL`,
+		  AND j.delisted_at IS NULL
+		  AND `+hasNoProgress,
 		threshold, threshold, maxNotifyAttempts, threshold, maxNotifyAttempts, stateScored).
 		Scan(&counts.below, &counts.ready, &counts.stuck)
 	if err != nil {
@@ -167,8 +176,8 @@ func countScoredJobs(ctx context.Context, db *sql.DB, minOverall float64) (score
 // loadScoredJobs returns the ready jobs with the highest overall, at most
 // cfg.MaxPerRun, with their alerts. The best job comes last: the last
 // message in the chat is the first one he sees (#71). A delisted job is left
-// alone: nobody can apply to it. A hidden job (is_listed = 0) is loaded like
-// any other.
+// alone: nobody can apply to it. So is a job with progress: he knows it
+// already. A hidden job (is_listed = 0) is loaded like any other.
 func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scoredJob, error) {
 	// max: SQLite reads a negative LIMIT as "no limit".
 	rows, err := db.QueryContext(ctx, `
@@ -178,6 +187,7 @@ func loadScoredJobs(ctx context.Context, db *sql.DB, cfg NotifyConfig) ([]scored
 		JOIN companies c ON c.id = j.company_id`+newestScoreJoin+`
 		WHERE a.state = ?
 		  AND j.delisted_at IS NULL
+		  AND `+hasNoProgress+`
 		  AND a.attempts < ?
 		  AND s.overall >= ?
 		ORDER BY s.overall DESC, j.first_seen_at DESC, j.id DESC
@@ -292,6 +302,8 @@ type sendRecord struct {
 // So one job whose text Telegram refuses holds back no other job, and a
 // broken chat still makes no job stuck.
 //
+// A job that got progress since the load is skipped (#72): no send, no row.
+//
 // In every line the send also gets its alert_sends row (saveAlertSend,
 // #59). It is written last: if it fails, what the at-least-once rule and
 // the attempts need is saved already. No send starts after a stop, so a
@@ -308,6 +320,15 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		if err := ctx.Err(); err != nil {
 			stopErr := fmt.Errorf("notify: stopped: %w", err)
 			return counts, errors.Join(stopErr, refused.saveAsNotItsFault(ctx, db, changedAt))
+		}
+		// Again, because the sends before this one can take a minute.
+		hasProgress, err := loadHasProgress(ctx, db, alert.JobID)
+		if err != nil {
+			return counts, errors.Join(err, refused.saveAsNotItsFault(ctx, db, changedAt))
+		}
+		if hasProgress {
+			log.Printf("match: notify skipped job=%d: it got progress since the load", alert.JobID)
+			continue
 		}
 
 		start := time.Now() // only for the duration: stored times come from the run's clock
@@ -338,7 +359,6 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		chatWorks = chatWorks || reachedChat
 
 		// 2. This send.
-		var err error
 		switch {
 		case sendErr == nil:
 			err = saveSentAlert(ctx, db, job, record, &counts, changedAt)
@@ -428,6 +448,15 @@ func saveJobSendFailure(ctx context.Context, db *sql.DB, job scoredJob, record s
 	counts.failed++
 	log.Printf("match: notify failed job=%d attempt=%d of %d: %v", jobID, job.Attempts+1, maxNotifyAttempts, record.err)
 	return saveAlertSend(ctx, db, job, record, changedAt)
+}
+
+// loadHasProgress reports whether the job has progress now (hasNoProgress).
+func loadHasProgress(ctx context.Context, db *sql.DB, jobID int64) (hasProgress bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT NOT `+hasNoProgress+` FROM applications a WHERE a.job_id = ?`, jobID).Scan(&hasProgress)
+	if err != nil {
+		return false, fmt.Errorf("notify: load progress of job %d: %w", jobID, err)
+	}
+	return hasProgress, nil
 }
 
 // saveNotified moves a job whose alert went out to 'notified': attempts,

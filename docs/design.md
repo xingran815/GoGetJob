@@ -10,7 +10,7 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 | Command | How it runs | What it does |
 |---|---|---|
 | `gogetjob poll` | cron, every 30 min; exits when done | fetch → dedup → mark delisted → filter → LLM score → Telegram alert |
-| `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback; receives the taps on the Telegram buttons |
+| `gogetjob serve` | systemd service, always on | web UI: profile & preferences, company list, job list, job detail, feedback, progress; receives the taps on the Telegram buttons |
 
 - Both share one SQLite file, opened in **WAL mode** with a **busy_timeout**,
   so the web UI can read while `poll` writes.
@@ -37,7 +37,12 @@ Runs on my always-on Linux VM. One Go binary, two subcommands:
 - **scores** — job_id, per-category scores, overall, reasoning, fits, gap,
   salary_estimate, model, prompt_version, created_at
 - **applications** — job_id, state, state_changed_at, error
-  - states: new → scored → notified → approved → applying → submitted | failed
+  - states: new → kept → detailed → scored → notified, or filtered_out; see
+    "Two tracks" below
+- **job_progress** — job_id, progress, set_by (owner | tool): the value that
+  counts now; no row = none
+- **progress_changes** — job_id, from_progress, to_progress, changed_at,
+  changed_by (owner | tool), note; one row per change, rows are only added
 - **feedback** — job_id, verdict (like | dislike), reason, created_at,
   telegram_callback_id; rows are only added, the newest one of a job counts
 - **company_info** — company_id, summary, size, stage, fetched_at (TTL ~30 days)
@@ -52,6 +57,40 @@ Failing board: active, and the last good read (for a board never read: the day
 it was added) is more than 24 hours ago. After the fetch stage the poll logs
 one line per failing board. A board that moved to another ATS: deactivate the
 old row, add the new one.
+
+## Two tracks: state and progress (#72)
+
+```
+state      new ─▶ kept ─▶ detailed ─▶ scored ─▶ notified        applications.state
+(the tool)  └───────┴─▶ filtered_out
+
+progress   – ─▶ documents ready ─▶ applied ─▶ interviewing ─▶ offer      job_progress
+(the owner,            └──────────────┴────────────┴─▶ rejected / withdrawn
+later phases)
+```
+
+| | state | progress |
+|---|---|---|
+| says | what the tool did with the job | what came after: documents, application, answer |
+| changed by | the stages of `poll` | the owner on the job page; later Phases 4 and 5 |
+| after a changed posting | back to `new` (not from `notified`) | stays |
+| after a new score | `scored` | stays |
+| after the delisting | stays | stays |
+| history | none | `progress_changes`, shown on the job page |
+
+- The owner sets any value on any job, in any order, also back to "–"
+  (`store.SetProgress`).
+- The tool uses `store.AdvanceProgress`. It only moves forward, only to
+  documents ready or applied, and never away from a value the owner set by
+  hand, also when that is "–". Else it gets an error and nothing is saved.
+- A note without a new value is a history row too. It keeps the value the job
+  has, also when the page was opened long ago, and does not count as setting it.
+- A job with progress gets no alert. It stays `scored`, and the numbers of
+  the `match: notify` log line leave it out. Back at "–", it can get one.
+- A new value is one more line in `progressList`
+  (`internal/store/progress.go`): the tables have no CHECK on the values.
+- The old reserved states (`approved`, `applying`, `submitted`, `failed`,
+  `skipped`) are used by no code and stay unused.
 
 ## Like and dislike (#73)
 

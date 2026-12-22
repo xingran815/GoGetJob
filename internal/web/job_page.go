@@ -1,8 +1,9 @@
 package web
 
 // The job page, GET /jobs/{id}: one job, its state, like and dislike, its
-// newest score in full and its older scores as a list. An alert links to it
-// (notify.base_url). The rules and their tests are in job_page_test.go.
+// progress with the history, its newest score in full and its older scores
+// as a list. An alert links to it (notify.base_url). The rules and their
+// tests are in job_page_test.go.
 
 import (
 	"context"
@@ -22,10 +23,11 @@ var jobTemplate = parsePage("job.html")
 
 // jobPage is what templates/job.html shows.
 type jobPage struct {
-	Job         jobDetails
-	Feedback    *store.Feedback // the answer that counts; nil = none yet
-	NewestScore *newestScore    // nil = not scored yet
-	OlderScores []scoreRow      // newest first
+	Job             jobDetails
+	Feedback        *store.Feedback        // the answer that counts; nil = none yet
+	ProgressChanges []store.ProgressChange // newest first
+	NewestScore     *newestScore           // nil = not scored yet
+	OlderScores     []scoreRow             // newest first
 }
 
 // jobDetails is one job with its company and its applications row. "" =
@@ -46,6 +48,7 @@ type jobDetails struct {
 	StateReason    string // why it was filtered out, e.g. "location: US only"
 	StateError     string // the last failed try
 	Attempts       int    // failed tries since the last success
+	Progress       store.Progress
 }
 
 // HasWebLink reports whether PostingURL may be a link. The company writes
@@ -132,11 +135,15 @@ func loadJobPage(ctx context.Context, db *sql.DB, jobID int64) (jobPage, error) 
 	if err != nil {
 		return jobPage{}, err
 	}
+	progressChanges, err := store.LoadProgressChanges(ctx, db, jobID)
+	if err != nil {
+		return jobPage{}, err
+	}
 	scores, err := loadScoreRows(ctx, db, jobID)
 	if err != nil {
 		return jobPage{}, err
 	}
-	page := jobPage{Job: job, Feedback: feedback}
+	page := jobPage{Job: job, Feedback: feedback, ProgressChanges: progressChanges}
 	if len(scores) == 0 {
 		return page, nil
 	}
@@ -157,18 +164,21 @@ func loadJobPage(ctx context.Context, db *sql.DB, jobID int64) (jobPage, error) 
 // loadJobDetails reads one job, whatever its state, listed or not.
 func loadJobDetails(ctx context.Context, db *sql.DB, jobID int64) (jobDetails, error) {
 	job := jobDetails{ID: jobID}
-	// LEFT JOIN: a job delisted before migration 003 has no applications row.
+	// LEFT JOIN: a job delisted before migration 003 has no applications row,
+	// and a job nobody has started to work on has no job_progress row.
 	err := db.QueryRowContext(ctx, `
 		SELECT c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''), j.is_listed = 0,
 		       COALESCE(j.delisted_at, ''), j.url, j.first_seen_at, COALESCE(j.content_changed_at, ''), COALESCE(j.description, ''),
-		       COALESCE(a.state, ''), COALESCE(a.reason, ''), COALESCE(a.error, ''), COALESCE(a.attempts, 0)
+		       COALESCE(a.state, ''), COALESCE(a.reason, ''), COALESCE(a.error, ''), COALESCE(a.attempts, 0),
+		       COALESCE(p.progress, ?)
 		FROM jobs j
 		JOIN companies c         ON c.id = j.company_id
 		LEFT JOIN applications a ON a.job_id = j.id
-		WHERE j.id = ?`, jobID).Scan(
+		LEFT JOIN job_progress p ON p.job_id = j.id
+		WHERE j.id = ?`, store.ProgressNone, jobID).Scan(
 		&job.Company, &job.Title, &job.Location, &job.EmploymentType, &job.IsHidden,
 		&job.DelistedAt, &job.PostingURL, &job.FirstSeenAt, &job.ChangedAt, &job.Text,
-		&job.State, &job.StateReason, &job.StateError, &job.Attempts)
+		&job.State, &job.StateReason, &job.StateError, &job.Attempts, &job.Progress)
 	if err != nil {
 		return jobDetails{}, fmt.Errorf("load job %d: %w", jobID, err)
 	}
