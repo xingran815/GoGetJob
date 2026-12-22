@@ -359,9 +359,9 @@ needs the two Telegram variables of `poll`.
 - **The unit needs `EnvironmentFile=`** (step 3 above). A unit installed
   before #73 lacks it: add the line, then `sudo systemctl daemon-reload` and,
   after `migrate`, `sudo systemctl restart gogetjob-serve`.
-- The second log line says whether it works: `serve: receiving Telegram
-  taps`, or `serve: no Telegram taps: … are not set`. With only one of the two
-  set, `serve` does not start.
+- The log line after `serve: answers hosts=…` says whether it works: `serve:
+  receiving Telegram taps`, or `serve: no Telegram taps: … are not set`. With
+  only one of the two set, `serve` does not start.
 - Check: tap "👍 Like" below an alert. Within a second or two the button says
   "👍 Liked", and the log says `telegram: tap saved job=…`. Alerts sent
   before #73 have no such buttons: use the job page.

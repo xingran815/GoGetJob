@@ -314,7 +314,7 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		facts, sendErr := sender.Send(ctx, alert)
 		record := sendRecord{facts: facts, duration: time.Since(start), err: sendErr}
 		if facts.ButtonsRefused != "" {
-			log.Printf("match: notify buttons refused job=%d, tried again with the addresses as text: %s", alert.JobID, facts.ButtonsRefused)
+			log.Printf("match: notify buttons refused job=%d, tried again with fewer of them: %s", alert.JobID, facts.ButtonsRefused)
 		}
 		isCancelled := ctx.Err() != nil && sendErr != nil
 		isUnclear := !isCancelled && errors.Is(sendErr, ErrNotifyUnclear)
