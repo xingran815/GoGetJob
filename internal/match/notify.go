@@ -62,8 +62,8 @@ type Sender interface {
 // alert_sends row of the send, without what the stage knows itself. Never
 // the bot token or the chat id.
 //
-// Telegram can refuse the buttons; the Sender then sends the alert once more
-// with the addresses as text. The facts are those of the last request.
+// Telegram can refuse the buttons; the Sender then sends the alert again with
+// fewer of them. The facts are those of the last request.
 type AlertSendFacts struct {
 	MessageText       string // the exact text sent; "" = the send stopped before a text was built
 	IsSilent          bool   // sent without a sound
@@ -314,7 +314,7 @@ func sendAlerts(ctx context.Context, db *sql.DB, jobs []scoredJob, sender Sender
 		facts, sendErr := sender.Send(ctx, alert)
 		record := sendRecord{facts: facts, duration: time.Since(start), err: sendErr}
 		if facts.ButtonsRefused != "" {
-			log.Printf("match: notify buttons refused job=%d, tried again with the addresses as text: %s", alert.JobID, facts.ButtonsRefused)
+			log.Printf("match: notify buttons refused job=%d, tried again with fewer of them: %s", alert.JobID, facts.ButtonsRefused)
 		}
 		isCancelled := ctx.Err() != nil && sendErr != nil
 		isUnclear := !isCancelled && errors.Is(sendErr, ErrNotifyUnclear)

@@ -1,11 +1,10 @@
 package telegram
 
-// The sender: one Bot API request per alert, and a second one when Telegram
-// refuses the buttons. Rules and their tests are at the top of
+// The sender: one Bot API request per alert, and one or two more when
+// Telegram refuses the buttons. Rules and their tests are at the top of
 // sender_test.go.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,10 +44,8 @@ var ErrNotConfigured = errors.New("telegram: " + TokenEnv + " and " + ChatIDEnv 
 // Sender sends alerts to one Telegram chat through a bot. It is the
 // notify stage's match.Sender.
 type Sender struct {
-	httpClient *http.Client
-	baseURL    string // apiBaseURL; a test server in tests
-	token      string // the bot token: part of every request URL, so never in an error or a log line
-	chatID     string // where the alerts go
+	botClient
+	chatID string // where the alerts go
 }
 
 // sendMessageRequest is the body of a sendMessage request. There is no
@@ -66,7 +63,7 @@ type sendMessageRequest struct {
 
 // replyMarkup holds the buttons below a message.
 type replyMarkup struct {
-	InlineKeyboard json.RawMessage `json:"inline_keyboard"` // a list of rows, each a list of buttons
+	InlineKeyboard [][]messageButton `json:"inline_keyboard"` // a list of rows, each a list of buttons
 }
 
 // linkPreviewOptions turns off the card Telegram adds for the first URL:
@@ -99,10 +96,8 @@ func NewSender(httpClient *http.Client, token, chatID string) *Sender {
 		httpClient = &http.Client{Timeout: defaultTimeout}
 	}
 	return &Sender{
-		httpClient: httpClient,
-		baseURL:    apiBaseURL,
-		token:      token,
-		chatID:     chatID,
+		botClient: botClient{httpClient: httpClient, baseURL: apiBaseURL, token: token},
+		chatID:    chatID,
 	}
 }
 
@@ -112,24 +107,37 @@ func NewSender(httpClient *http.Client, token, chatID string) *Sender {
 //	neither set  → ErrNotConfigured: no bot yet, no alerts
 //	only one set → an error that names the missing one (never the value)
 func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
-	token := strings.TrimSpace(os.Getenv(TokenEnv))
-	chatID := strings.TrimSpace(os.Getenv(ChatIDEnv))
-	switch {
-	case token == "" && chatID == "":
-		return nil, ErrNotConfigured
-	case token == "":
-		return nil, fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", TokenEnv, ChatIDEnv)
-	case chatID == "":
-		return nil, fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", ChatIDEnv, TokenEnv)
+	token, chatID, err := readEnv()
+	if err != nil {
+		return nil, err
 	}
 	return NewSender(httpClient, token, chatID), nil
 }
 
+// readEnv reads TokenEnv and ChatIDEnv, with the errors of NewSenderFromEnv.
+func readEnv() (token, chatID string, err error) {
+	token = strings.TrimSpace(os.Getenv(TokenEnv))
+	chatID = strings.TrimSpace(os.Getenv(ChatIDEnv))
+	switch {
+	case token == "" && chatID == "":
+		return "", "", ErrNotConfigured
+	case token == "":
+		return "", "", fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", TokenEnv, ChatIDEnv)
+	case chatID == "":
+		return "", "", fmt.Errorf("telegram: %s is missing (%s is set): set both, or neither", ChatIDEnv, TokenEnv)
+	}
+	return token, chatID, nil
+}
+
 // Send sends one alert as one sendMessage request, within the HTTP
 // client's timeout. When Telegram refuses it for a reason that may be a
-// button, the alert goes out once more with the addresses as text: a button
-// never costs an alert. A refused request delivered nothing, so there is no
-// double alert.
+// button, the alert goes out again with fewer buttons: a button never costs
+// an alert. A refused request delivered nothing, so there is no double
+// alert.
+//
+//  1. links, like and dislike
+//  2. the addresses as text, like and dislike
+//  3. the addresses as text, no buttons
 //
 // A rejected text is this alert's error; a 400 that may be the text or the
 // chat wraps match.ErrNotifyUnclear; every other failure wraps
@@ -143,17 +151,29 @@ func NewSenderFromEnv(httpClient *http.Client) (*Sender, error) {
 func (s *Sender) Send(ctx context.Context, alert match.Alert) (match.AlertSendFacts, error) {
 	message := buildMessage(alert)
 	facts, err := s.sendMessage(ctx, alert.JobID, message)
-
-	var refusal *badRequestError
-	if len(message.buttons) == 0 || !errors.As(err, &refusal) {
+	var firstRefusal, lastRefusal *badRequestError
+	if !errors.As(err, &firstRefusal) {
 		return facts, err
 	}
-	facts, err = s.sendMessage(ctx, alert.JobID, message.withAddressesAsText())
-	var secondRefusal *badRequestError
-	if errors.As(err, &secondRefusal) && secondRefusal.description == refusal.description {
-		return facts, err // refused without buttons too: they were not the reason
+
+	withoutLinks := message.withAddressesAsText()
+	withoutButtons := withoutLinks
+	withoutButtons.feedback = nil
+	fallbacks := []alertMessage{withoutLinks, withoutButtons}
+	if len(message.links) == 0 {
+		fallbacks = fallbacks[1:] // the first one would be the same message again
 	}
-	facts.ButtonsRefused = refusal.description
+	for _, fallback := range fallbacks {
+		facts, err = s.sendMessage(ctx, alert.JobID, fallback)
+		if !errors.As(err, &lastRefusal) {
+			facts.ButtonsRefused = firstRefusal.description
+			return facts, err
+		}
+	}
+	// Refused without any button. The same words: the buttons were not the reason.
+	if lastRefusal.description != firstRefusal.description {
+		facts.ButtonsRefused = firstRefusal.description
+	}
 	return facts, err
 }
 
@@ -167,30 +187,17 @@ func (s *Sender) sendMessage(ctx context.Context, jobID int64, message alertMess
 		IsSilent:    message.isSilent,
 		LinkPreview: linkPreviewOptions{IsDisabled: true},
 	}
-	if len(message.buttons) > 0 {
-		keyboard, err := json.Marshal([][]linkButton{message.buttons}) // one row
+	if rows := message.buttonRows(); len(rows) > 0 {
+		rowsJSON, err := json.Marshal(rows)
 		if err != nil {
 			return facts, fmt.Errorf("telegram: job %d: encode buttons: %w", jobID, err)
 		}
-		request.ReplyMarkup = &replyMarkup{InlineKeyboard: keyboard}
-		facts.ButtonsJSON = string(keyboard)
+		request.ReplyMarkup = &replyMarkup{InlineKeyboard: rows}
+		facts.ButtonsJSON = string(rowsJSON)
 	}
-	body, err := json.Marshal(request)
+	resp, err := s.post(ctx, "sendMessage", request)
 	if err != nil {
-		return facts, fmt.Errorf("telegram: job %d: encode request: %w", jobID, err)
-	}
-	requestURL := s.baseURL + "/bot" + s.token + "/sendMessage"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
-	if err != nil {
-		// A bad character in the token: url.Parse's error holds the URL.
-		return facts, fmt.Errorf("telegram: job %d: build request, check %s: %w: %w", jobID, TokenEnv, match.ErrNotifySystemic, withoutURL(err))
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		// No answer: the network, DNS or Telegram is down, or the timeout.
-		return facts, fmt.Errorf("telegram: job %d: send: %w: %w", jobID, match.ErrNotifySystemic, withoutURL(err))
+		return facts, fmt.Errorf("telegram: job %d: %w: %w", jobID, match.ErrNotifySystemic, err)
 	}
 	defer resp.Body.Close()
 
@@ -236,9 +243,9 @@ var chatProblems = []string{
 // badRequestError is a 400 that blames neither the text (textRejections)
 // nor the chat (chatProblems). With buttons in the request it may be
 // about them ("inline keyboard button URL '…' is invalid"): Send then tries
-// once more without. It does not look for such words: a new wording must
-// not cost an alert. Refused without buttons too, it is unclear whether the
-// alert's text or the chat is at fault (match.ErrNotifyUnclear).
+// again with fewer. It does not look for such words: a new wording must
+// not cost an alert. Refused without any button too, it is unclear whether
+// the alert's text or the chat is at fault (match.ErrNotifyUnclear).
 type badRequestError struct {
 	description string // Telegram's, e.g. "Bad Request: BUTTON_URL_INVALID"
 }
