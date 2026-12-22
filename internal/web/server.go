@@ -1,11 +1,15 @@
 // Package web is the web UI behind `gogetjob serve`. NewHandler answers the
 // requests; Serve runs it until it is told to stop. Of the database it
-// changes only the feedback table (issue #73) and the progress of a job
-// (issue #72).
+// changes only the feedback table (issue #73), the progress of a job
+// (issue #72) and the company list (issue #75).
 //
 //	GET /jobs/{id}             one job with its newest score (job_page.go)
 //	POST /jobs/{id}/feedback   like or dislike (feedback.go)
 //	POST /jobs/{id}/progress   applied, interviewing, ... (progress.go)
+//	GET /companies             the company list (companies_page.go)
+//	POST /companies/checks     read a new board once (company_add.go)
+//	POST /companies            save it (company_add.go)
+//	POST /companies/{id}/deactivate, /activate   switch it off or on
 //	GET /static/style.css      the CSS of every page
 //
 // A page is one file in templates/ that defines "title" and "main";
@@ -29,6 +33,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"gogetjob/internal/board"
 )
 
 // Limits of the server. stopTimeout is longer than writeTimeout, so a
@@ -51,11 +57,19 @@ var staticFiles embed.FS
 // answers, e.g. "100.64.0.7:8080"; every other one gets 421. A form that
 // another site sends is refused with 403: the web UI has no login, so a
 // page open in the owner's browser could otherwise answer for him.
-func NewHandler(db *sql.DB, allowedHosts []string) http.Handler {
+//
+// boardReader is for the check of a new board.
+func NewHandler(db *sql.DB, allowedHosts []string, boardReader board.Reader) http.Handler {
+	checker := &boardChecker{reader: boardReader}
 	mux := http.NewServeMux()
 	mux.Handle("GET /jobs/{id}", jobPageHandler{db: db})
 	mux.Handle("POST /jobs/{id}/feedback", feedbackHandler{db: db})
 	mux.Handle("POST /jobs/{id}/progress", progressHandler{db: db})
+	mux.Handle("GET /companies", companiesPageHandler{db: db, checker: checker})
+	mux.Handle("POST /companies/checks", checkCompanyHandler{db: db, checker: checker})
+	mux.Handle("POST /companies", saveCompanyHandler{db: db, checker: checker})
+	mux.Handle("POST /companies/{id}/deactivate", companySwitchHandler{db: db})
+	mux.Handle("POST /companies/{id}/activate", companySwitchHandler{db: db, activate: true})
 	mux.HandleFunc("GET /static/style.css", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, staticFiles, "static/style.css")
 	})
@@ -122,6 +136,11 @@ func parsePage(fileName string) *template.Template {
 
 // renderPage writes page, filled with data, as the answer.
 func renderPage(w http.ResponseWriter, page *template.Template, data any) {
+	renderPageWithStatus(w, http.StatusOK, page, data)
+}
+
+// renderPageWithStatus is renderPage with another status than 200.
+func renderPageWithStatus(w http.ResponseWriter, status int, page *template.Template, data any) {
 	// Into memory first: an error halfway must give a 500, not half a page.
 	var body bytes.Buffer
 	if err := page.ExecuteTemplate(&body, "layout", data); err != nil {
@@ -129,6 +148,7 @@ func renderPage(w http.ResponseWriter, page *template.Template, data any) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	if _, err := body.WriteTo(w); err != nil {
 		log.Printf("web: write %s: %v", page.Name(), err)
 	}

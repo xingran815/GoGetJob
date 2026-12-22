@@ -1,0 +1,63 @@
+{{define "title"}}Companies{{end}}
+
+{{define "main"}}
+<h1>Companies</h1>
+<p>{{range .Groups}}<a class="tag" href="#{{.ID}}">{{.Label}} {{len .Companies}}</a>
+{{end}}<a class="tag" href="#add">Add company</a></p>
+
+{{with .Message}}<p class="warning">{{.}}</p>{{end}}
+{{with .Check}}
+{{if .IsRunning}}
+<p class="warning" role="status">⏳ Checking {{.ATS}}/{{.Slug}} … This can take up to a minute. The result comes here by itself.</p>
+{{else if .Err}}
+<p class="warning">Not added: {{.Problem}}. <small>({{.Err}})</small></p>
+{{else}}
+<h2>Add {{.Name}}?</h2>
+<p>{{.ATS}}/{{.Slug}}: <strong>{{.Reading.JobCount}} job{{if ne .Reading.JobCount 1}}s{{end}}</strong> found{{with .Reading.FirstJobURL}}, the first: {{.}}{{end}}</p>
+{{if eq .ATS "workday"}}<p>This is the whole board (Workday never says more than 2000). The poll reads only the countries you want.</p>{{end}}
+{{if .Reading.IsListWithoutJobURLs}}<p class="warning">If the company has open jobs, this is the wrong page: use the sitemap, or the careers page that lists the job pages.</p>{{end}}
+{{if .Reading.NamesOnlyItsOwnPage}}<p class="warning">The list names only its own page, so this is the wrong page: use the sitemap, or the careers page that lists the job pages.</p>{{end}}
+<form class="company-form" method="post" action="/companies">
+  <button name="check" value="{{.ID}}">Save</button>
+  <a href="/companies">Cancel</a>
+</form>
+{{end}}
+{{end}}
+
+{{range .Groups}}
+<h2 id="{{.ID}}">{{.Label}} ({{len .Companies}})</h2>
+<ul class="companies">
+{{range .Companies}}<li id="company-{{.ID}}">
+  <div><strong>{{.Name}}</strong> {{.ATS}}/{{.Slug}}</div>
+  <div>
+    {{if .FailingDays}}failing for {{.FailingDays}} day{{if ne .FailingDays 1}}s{{end}}:
+    {{if .LastSuccessAt.Valid}}last good read {{showTime .LastSuccessAt.String}}{{else}}never read, added {{showTime .CreatedAt}}{{end}}
+    {{else}}{{.LastRead}}{{end}}
+    {{if .LastError.Valid}}<br>last error: {{.LastError.String}}{{else if .FailingDays}}<br>no error stored: the next poll will tell{{end}}
+  </div>
+  <div>open {{.OpenJobs}} · alerts {{.AlertedJobs}} · liked {{.LikedJobs}}</div>
+  <form method="post" action="/companies/{{.ID}}/{{if .Active}}deactivate{{else}}activate{{end}}">
+    <button aria-label="Switch {{.Name}} {{if .Active}}off{{else}}on{{end}}">{{if .Active}}Switch off{{else}}Switch on{{end}}</button>
+  </form>
+</li>
+{{else}}<li>none</li>
+{{end}}</ul>
+{{end}}
+
+<h2 id="add">Add a company</h2>
+<p>The board is read once. You save after you have seen how many jobs it has.</p>
+<form class="company-form" method="post" action="/companies/checks">
+  <label for="ats">Board type</label>
+  <select id="ats" name="ats">
+    {{range .ATSMenu}}<option{{if eq . $.Form.ATS}} selected{{end}}>{{.}}</option>
+    {{end}}
+  </select>
+  <label for="slug">Slug</label>
+  <input id="slug" name="slug" value="{{.Form.Slug}}" required maxlength="500" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="slug-help">
+  <p id="slug-help"><small>The company's name in the address of its board. workday: tenant/wdN/site, like acme/wd1/AcmeCareers.
+  jsonld: the https address of the sitemap or the careers page; #/job/ at its end keeps only addresses with /job/.</small></p>
+  <label for="name">Name</label>
+  <input id="name" name="name" value="{{.Form.Name}}" required maxlength="500" autocomplete="off">
+  <button>Check the board</button>
+</form>
+{{end}}

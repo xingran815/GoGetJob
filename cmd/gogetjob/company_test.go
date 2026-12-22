@@ -98,6 +98,25 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 	}
 }
 
+// "Acme" and "acme" are one host, so one board: the second add is refused.
+func TestRunCompany_AddKnowsABoardInAnotherSpelling(t *testing.T) {
+	db := newTestDB(t)
+	add := func(ats, slug string) error {
+		return runCompany(t.Context(), db, nil, []string{"add", ats, slug, "Acme"}, io.Discard)
+	}
+	for _, board := range []struct{ ats, slug, sameSlug string }{
+		{"personio", "Acme", "acme"},
+		{"workday", "acme/wd1/AcmeCareers", "ACME/wd1/AcmeCareers"},
+	} {
+		if err := add(board.ats, board.slug); err != nil {
+			t.Fatalf("add %s/%s: %v", board.ats, board.slug, err)
+		}
+		if err := add(board.ats, board.sameSlug); !errors.Is(err, store.ErrCompanyExists) {
+			t.Errorf("add %s/%s after %s: err = %v, want ErrCompanyExists", board.ats, board.sameSlug, board.slug, err)
+		}
+	}
+}
+
 // The jsonld slug is the board's https list URL; `company add` refuses
 // anything else before it stores a company or sends a request. A stored
 // board's list is asked for once; here that request fails, and the company
@@ -225,28 +244,6 @@ func TestRunCompany_AddSaysWhatTheListOfAJSONLDBoardHolds(t *testing.T) {
 	}
 }
 
-// A slug with a "#filter" and a trailing slash still count as the list's
-// own page.
-func TestNamesOnlyItsOwnPage(t *testing.T) {
-	tests := []struct {
-		name    string
-		slug    string
-		jobURLs []string
-		want    bool
-	}{
-		{"the home page lists itself", "https://www.example.com/", []string{"https://www.example.com/"}, true},
-		{"the same page without the last slash", "https://www.example.com/careers/", []string{"https://www.example.com/careers"}, true},
-		{"the slug's filter is not part of the page", "https://www.example.com/careers#/careers", []string{"https://www.example.com/careers"}, true},
-		{"a job page", "https://www.example.com/careers", []string{"https://www.example.com/careers/job/1"}, false},
-		{"its own page and a job page", "https://www.example.com/careers", []string{"https://www.example.com/careers", "https://www.example.com/careers/job/1"}, false},
-	}
-	for _, tt := range tests {
-		if got := namesOnlyItsOwnPage(tt.slug, tt.jobURLs); got != tt.want {
-			t.Errorf("%s: namesOnlyItsOwnPage(%q, %q) = %t, want %t", tt.name, tt.slug, tt.jobURLs, got, tt.want)
-		}
-	}
-}
-
 // The list check is as polite as a poll: two requests to one site (a
 // sitemap index, then its child sitemap) are a poll's request delay apart.
 // This test waits that delay once (1 s).
@@ -307,7 +304,7 @@ func (recorder *deadlineRecorder) ListJobURLs(ctx context.Context, _ string) ([]
 }
 
 // A list that never answers must not hold `company add` for ever: the
-// list read gets listCheckTimeout (1 minute) and no more.
+// list read gets board.ReadTimeout (1 minute) and no more.
 func TestDescribeList_GivesTheListReadOneMinute(t *testing.T) {
 	recorder := &deadlineRecorder{}
 	sources := map[string]source.Source{"jsonld": recorder}

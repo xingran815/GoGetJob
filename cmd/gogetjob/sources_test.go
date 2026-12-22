@@ -13,8 +13,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"gogetjob/internal/poller"
 	"gogetjob/internal/source"
+	"gogetjob/internal/store"
 )
 
 // Every ATS that `company add` accepts needs a client in initSources, under
@@ -155,5 +158,35 @@ func TestInitPollSources_WorkdayPythonReplacesTheTransport(t *testing.T) {
 
 	if _, err := sources["lever"].Fetch(context.Background(), "acme"); len(transport.bodies) != 1 {
 		t.Errorf("lever: %d requests through httpClient (err %v), want 1", len(transport.bodies), err)
+	}
+}
+
+// The check of a new board on the page /companies sends as the poll does:
+// with its pause, and Workday through the Python worker. The made-up Python
+// path does not exist, so no request leaves the test.
+func TestInitBoardReader_SendsAsThePollDoes(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	config := "poll:\n  request_delay: 3s\nworkday:\n  python: " + filepath.Join(t.TempDir(), "no-python") + "\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, err := initBoardReader(configPath)
+	if err != nil {
+		t.Fatalf("initBoardReader: %v", err)
+	}
+
+	if want := source.NewRequestPacer(3 * time.Second); *reader.Pacer != *want {
+		t.Errorf("pacer = %+v, want the poll's 3s", *reader.Pacer)
+	}
+	if reader.FetchTimeout != poller.DefaultFetchTimeout {
+		t.Errorf("FetchTimeout = %v, want the poll's default", reader.FetchTimeout)
+	}
+	if want := len(store.KnownATS()); len(reader.Sources) != want {
+		t.Errorf("%d clients, want %d: one per board type of the form", len(reader.Sources), want)
+	}
+	_, err = reader.Read(t.Context(), "workday", "acme/wd1/AcmeCareers")
+	if err == nil || !strings.Contains(err.Error(), "workday worker") {
+		t.Errorf("a Workday check: err = %v, want a workday worker error", err)
 	}
 }

@@ -170,6 +170,7 @@ type Workday struct {
 // compile-time interface checks
 var _ Source = (*Workday)(nil)
 var _ DetailFetcher = (*Workday)(nil)
+var _ JobCounter = (*Workday)(nil)
 var _ SlowSource = (*Workday)(nil)
 var _ HostPerBoard = (*Workday)(nil)
 
@@ -252,13 +253,8 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 	if firstPage.Total == 0 && len(firstPage.JobPostings) == 0 {
 		return []Job{}, nil // an empty board
 	}
-	// One odd item without a path is skipped wherever it is (see
-	// readAllPages). But if no item of the board's first page has a path,
-	// the list's format may have changed: skipping them all would delist
-	// the whole board. Checked once per board, here, not per query.
-	if len(firstPage.JobPostings) > 0 && !slices.ContainsFunc(firstPage.JobPostings, workdayPosting.hasPath) {
-		return nil, fmt.Errorf("workday %s: none of the %d items on the first page has a path: the list's format may have changed",
-			slug, len(firstPage.JobPostings))
+	if err := firstPage.checkPaths(); err != nil {
+		return nil, fmt.Errorf("workday %s: %w", slug, err)
 	}
 
 	// 2. Without location.keep words: the whole board, page by page.
@@ -276,6 +272,43 @@ func (w *Workday) Fetch(ctx context.Context, slug string) ([]Job, error) {
 		return nil, fmt.Errorf("workday %s: %w", slug, err)
 	}
 	return jobs, nil
+}
+
+// CountJobs returns the number of jobs on the whole board named slug, in
+// every country, with one request. Workday never says more than 2,000
+// (workdayTotalCap).
+func (w *Workday) CountJobs(ctx context.Context, slug string) (int, error) {
+	board, err := parseWorkdaySlug(slug)
+	if err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
+	firstPage, err := w.fetchListPage(ctx, board, 0, map[string][]string{})
+	if err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
+	if err := firstPage.checkPaths(); err != nil {
+		return 0, fmt.Errorf("workday %s: %w", slug, err)
+	}
+	// readAllPages refuses these totals too: the poll could not read the board.
+	if firstPage.Total < 0 {
+		return 0, fmt.Errorf("workday %s: the first page says total %d, which is not a count", slug, firstPage.Total)
+	}
+	if len(firstPage.JobPostings) == 0 && firstPage.Total > 0 {
+		return 0, fmt.Errorf("workday %s: empty first page, but total is %d", slug, firstPage.Total)
+	}
+	return firstPage.Total, nil
+}
+
+// checkPaths is for the first page of a board without filter. One odd item
+// without a path is skipped wherever it is (see readAllPages). But if no
+// item of this page has a path, the list's format may have changed:
+// skipping them all would delist the whole board. Checked once per board,
+// not per query.
+func (page *checkedWorkdayListPage) checkPaths() error {
+	if len(page.JobPostings) > 0 && !slices.ContainsFunc(page.JobPostings, workdayPosting.hasPath) {
+		return fmt.Errorf("none of the %d items on the first page has a path: the list's format may have changed", len(page.JobPostings))
+	}
+	return nil
 }
 
 // FetchDetail fetches the description, the real places, the posting date

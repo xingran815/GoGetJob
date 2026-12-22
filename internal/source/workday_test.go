@@ -1656,3 +1656,40 @@ func TestWorkday_PostedOnIgnoresCaseAndOuterSpaces(t *testing.T) {
 		}
 	}
 }
+
+// The check of a new board (#75): one request, whatever the board's size.
+func TestWorkday_CountJobsSendsOneRequest(t *testing.T) {
+	client, log := newTestWorkday(t, wdWholeBoard(wdIDs("JR", 300), ""), "japan")
+	jobCount, err := client.CountJobs(context.Background(), "acme/wd1/AcmeCareers")
+	if err != nil || jobCount != 300 {
+		t.Errorf("CountJobs = %d, %v; want 300", jobCount, err)
+	}
+	if log.count() != 1 {
+		t.Errorf("%d requests, want 1", log.count())
+	}
+
+	limited, log := newTestWorkday(t, wdStatus(http.StatusTooManyRequests))
+	if _, err := limited.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); !errors.Is(err, ErrRateLimited) || log.count() != 1 {
+		t.Errorf("a 429: err = %v after %d requests, want ErrRateLimited after 1", err, log.count())
+	}
+
+	// Fetch refuses these pages, so the check must not count them.
+	for name, page := range map[string]string{
+		"a page without job paths":     `{"total":5,"jobPostings":[{"title":"a"}]}`,
+		"no jobs, but a total above 0": `{"total":37,"jobPostings":[]}`,
+		"a total below 0":              `{"total":-1,"jobPostings":[]}`,
+	} {
+		odd, _ := newTestWorkday(t, wdServe(page))
+		if jobCount, err := odd.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); err == nil {
+			t.Errorf("%s: %d jobs, want an error", name, jobCount)
+		}
+		if _, err := odd.Fetch(context.Background(), "acme/wd1/AcmeCareers"); err == nil {
+			t.Errorf("%s: Fetch gives no error, so the check need not refuse it", name)
+		}
+	}
+
+	empty, _ := newTestWorkday(t, wdServe(`{"total":0,"jobPostings":[]}`))
+	if jobCount, err := empty.CountJobs(context.Background(), "acme/wd1/AcmeCareers"); err != nil || jobCount != 0 {
+		t.Errorf("an empty board: CountJobs = %d, %v; want 0 and no error", jobCount, err)
+	}
+}

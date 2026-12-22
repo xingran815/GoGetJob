@@ -3,10 +3,12 @@ package main
 // `gogetjob serve`: the web UI (#42) and the taps on the buttons of the
 // Telegram alerts (#73). The pages and the server are in internal/web, the
 // tap receiver is in internal/telegram; this file reads the address, the
-// Telegram variables and the stop signals. Rules:
+// Telegram variables and the stop signals, and builds the ATS clients for
+// the check of a new board (#75). Rules:
 // cmd/gogetjob/smoke_serve_test.go.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -21,6 +23,9 @@ import (
 	"sync"
 	"syscall"
 
+	"gogetjob/internal/board"
+	"gogetjob/internal/poller"
+	"gogetjob/internal/source"
 	"gogetjob/internal/telegram"
 	"gogetjob/internal/web"
 )
@@ -44,6 +49,10 @@ func runServe(db *sql.DB, configPath string) error {
 	if err != nil && !errors.Is(err, telegram.ErrNotConfigured) {
 		return fmt.Errorf("serve: %w", err)
 	}
+	boardReader, err := initBoardReader(configPath)
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, stop) // after the first signal, the next one kills again
@@ -64,7 +73,7 @@ func runServe(db *sql.DB, configPath string) error {
 		receiving.Go(func() { tapReceiver.Run(ctx) })
 	}
 
-	err = web.Serve(ctx, listener, web.NewHandler(db, hosts))
+	err = web.Serve(ctx, listener, web.NewHandler(db, hosts, boardReader))
 	stop() // also ends the receiver when the web server failed
 	receiving.Wait()
 	if err != nil {
@@ -99,4 +108,26 @@ func allowedHosts(listenAddr *net.TCPAddr, baseURL string) []string {
 		hosts = append(hosts, parsed.Hostname())
 	}
 	return hosts
+}
+
+// initBoardReader builds what checks a new board on the page /companies. It
+// sends as the poll does: same pause, same deadline, Workday through the
+// Python worker. It needs no pre-filter words: a check only counts the jobs
+// of the whole board.
+func initBoardReader(configPath string) (board.Reader, error) {
+	pollCfg, maxBodyBytes, err := loadPollConfig(configPath)
+	if err != nil {
+		return board.Reader{}, err
+	}
+	workdayPython, err := loadWorkdayPython(configPath)
+	if err != nil {
+		return board.Reader{}, err
+	}
+	sources := initSources(nil, maxBodyBytes, nil, source.JSONLDConfig{})
+	sendWorkdayThroughPython(sources, workdayPython, maxBodyBytes, nil)
+	return board.Reader{
+		Sources:      sources,
+		Pacer:        source.NewRequestPacer(pollCfg.RequestDelay),
+		FetchTimeout: cmp.Or(pollCfg.FetchTimeout, poller.DefaultFetchTimeout),
+	}, nil
 }
