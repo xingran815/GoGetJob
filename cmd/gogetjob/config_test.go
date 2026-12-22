@@ -327,7 +327,7 @@ func TestLoadScoreConfig(t *testing.T) {
 		Workers:        match.DefaultScoreWorkers,
 		Weights:        match.DefaultScoreWeights,
 		KeepCallsDays:  match.DefaultScoreKeepCallsDays,
-		Relevance:      match.RelevanceConfig{MaxPerRun: match.DefaultRelevanceMaxPerRun},
+		Relevance:      match.RelevanceConfig{MinScore: match.DefaultRelevanceMinScore, MaxPerRun: match.DefaultRelevanceMaxPerRun},
 	}
 	// defaultsWith is defaults after change has edited a copy of them.
 	defaultsWith := func(change func(cfg *match.ScoreConfig)) match.ScoreConfig {
@@ -351,10 +351,10 @@ func TestLoadScoreConfig(t *testing.T) {
 		// --- set ---
 		{name: "every key set",
 			content: "score:\n  max_per_run: 5\n  max_per_day: 40\n  request_timeout: 90s\n  workers: 3\n  keep_calls_days: 7\n" +
-				"  relevance:\n    enabled: true\n    model: claude-haiku-5-5\n    max_per_run: 60\n" +
+				"  relevance:\n    enabled: true\n    model: claude-haiku-5-5\n    min_score: 3.5\n    max_per_run: 60\n" +
 				"  weights:\n    tech_fit: 0.1\n    role_fit: 0.2\n    seniority_fit: 0.3\n    location_fit: 0.4\n",
 			want: match.ScoreConfig{MaxPerRun: 5, MaxPerDay: 40, RequestTimeout: 90 * time.Second, Workers: 3, KeepCallsDays: 7,
-				Relevance: match.RelevanceConfig{MaxPerRun: 60},
+				Relevance: match.RelevanceConfig{MinScore: 3.5, MaxPerRun: 60},
 				Weights:   match.ScoreWeights{TechFit: 0.1, RoleFit: 0.2, SeniorityFit: 0.3, LocationFit: 0.4}}},
 		{name: "keep_calls_days 0 means keep forever, not the default", content: "score:\n  keep_calls_days: 0\n",
 			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.KeepCallsDays = 0 })},
@@ -364,6 +364,10 @@ func TestLoadScoreConfig(t *testing.T) {
 			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.MaxPerDay = 0 })},
 		{name: "relevance.max_per_run 0 means no checks, not the default", content: "score:\n  relevance:\n    max_per_run: 0\n",
 			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.Relevance.MaxPerRun = 0 })},
+		{name: "relevance.min_score 0 means no job is dropped, not the default", content: "score:\n  relevance:\n    min_score: 0\n",
+			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.Relevance.MinScore = 0 })},
+		{name: "relevance.min_score 10 is allowed", content: "score:\n  relevance:\n    min_score: 10\n",
+			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.Relevance.MinScore = 10 })},
 		{name: "workers 0 means the default", content: "score:\n  workers: 0\n", want: defaults},
 		{name: "one weight 1, the others not set (0)", content: "score:\n  weights:\n    tech_fit: 1\n",
 			want: defaultsWith(func(cfg *match.ScoreConfig) { cfg.Weights = match.ScoreWeights{TechFit: 1} })},
@@ -374,6 +378,9 @@ func TestLoadScoreConfig(t *testing.T) {
 		{name: "negative workers", content: "score:\n  workers: -2\n", wantErr: "score.workers"},
 		{name: "negative keep_calls_days", content: "score:\n  keep_calls_days: -1\n", wantErr: "score.keep_calls_days"},
 		{name: "negative relevance.max_per_run", content: "score:\n  relevance:\n    max_per_run: -1\n", wantErr: "score.relevance.max_per_run"},
+		{name: "relevance.min_score above 10", content: "score:\n  relevance:\n    min_score: 40\n", wantErr: "score.relevance.min_score"},
+		{name: "negative relevance.min_score", content: "score:\n  relevance:\n    min_score: -1\n", wantErr: "score.relevance.min_score"},
+		{name: "relevance.min_score that is not a number (NaN)", content: "score:\n  relevance:\n    min_score: .nan\n", wantErr: "score.relevance.min_score"},
 		{name: "unknown key in relevance (typo)", content: "score:\n  relevance:\n    enable: false\n", wantErr: "field enable not found"},
 		{name: "duration without a unit", content: "score:\n  request_timeout: 120\n", wantErr: "score.request_timeout"},
 		{name: "zero timeout", content: "score:\n  request_timeout: 0s\n", wantErr: "score.request_timeout"},

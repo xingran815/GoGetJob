@@ -126,6 +126,7 @@ func upsert(ctx context.Context, db execer, companyID int64, jobs []source.Job, 
 			    error            = NULL,
 			    reason           = NULL,
 			    relevance_verdict  = NULL,
+			    relevance_score    = NULL,
 			    relevance_attempts = 0
 			WHERE ? AND state IN ('new', 'kept', 'detailed', 'filtered_out', 'scored')`,
 			jobID, now, changed,

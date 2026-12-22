@@ -220,14 +220,14 @@ type fakeClaudeAPI struct {
 	lastRequest []byte   // body of the last request, JSON
 	models      []string // the model of every request, in order
 
-	// checkVerdict is the answer to a relevance check (a request to a Haiku
+	// checkAnswer is the answer to a relevance check (a request to a Haiku
 	// model), as the inside of a JSON string. "" = claudeAnswer, as for every
 	// other request. Set it before the first request.
-	checkVerdict string
+	checkAnswer string
 }
 
 // startFakeClaudeAPI starts a fake Anthropic API that answers every
-// request with claudeAnswer (but see checkVerdict), and points the SDK at
+// request with claudeAnswer (but see checkAnswer), and points the SDK at
 // it: ANTHROPIC_BASE_URL and a made-up ANTHROPIC_API_KEY. "x-should-retry:
 // false" turns off the SDK's own retries.
 func startFakeClaudeAPI(t *testing.T) *fakeClaudeAPI {
@@ -250,8 +250,8 @@ func startFakeClaudeAPI(t *testing.T) *fakeClaudeAPI {
 		api.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("x-should-retry", "false")
-		if api.checkVerdict != "" && strings.Contains(request.Model, "haiku") {
-			io.WriteString(w, claudeAnswerWithText(`"`+api.checkVerdict+`"`))
+		if api.checkAnswer != "" && strings.Contains(request.Model, "haiku") {
+			io.WriteString(w, claudeAnswerWithText(`"`+api.checkAnswer+`"`))
 			return
 		}
 		io.WriteString(w, claudeAnswer)

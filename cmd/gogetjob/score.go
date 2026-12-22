@@ -57,7 +57,7 @@ func parseJobIDs(list string) ([]int64, error) {
 // checker as poll does, and sends each job of jobIDs once to both
 // (match.RunScoreDebug), printing to out. The API key is required: without
 // it there is nothing to debug.
-func runScoreDebug(ctx context.Context, db *sql.DB, configPath, scoreProfilePath, relevanceProfilePath string, jobIDs []int64, out io.Writer) error {
+func runScoreDebug(ctx context.Context, db *sql.DB, configPath, profilePath string, jobIDs []int64, out io.Writer) error {
 	if os.Getenv(apiKeyVariable) == "" {
 		return fmt.Errorf("score: %s is not set: the debug run calls the API", apiKeyVariable)
 	}
@@ -69,11 +69,11 @@ func runScoreDebug(ctx context.Context, db *sql.DB, configPath, scoreProfilePath
 	if err != nil {
 		return err
 	}
-	scoreCfg.Scorer, err = match.NewAnthropicDebugScorer(model, effort, scoreProfilePath)
+	scoreCfg.Scorer, err = match.NewAnthropicDebugScorer(model, effort, profilePath)
 	if err != nil {
 		return err
 	}
-	scoreCfg.Relevance.Checker, scoreCfg.Relevance.Places, err = buildRelevanceChecker(configPath, relevanceProfilePath)
+	scoreCfg.Relevance.Checker, err = buildRelevanceChecker(configPath, profilePath)
 	if err != nil {
 		return err
 	}

@@ -170,13 +170,13 @@ type ScoreWeights struct {
 // detailedJob is one job waiting in state 'detailed', with what the
 // scorer reads about it.
 type detailedJob struct {
-	ID                int64            // jobs.id
-	Attempts          int              // failed calls so far; always < maxScoreAttempts
-	RelevanceAttempts int              // failed relevance checks so far
-	RelevanceVerdict  relevanceVerdict // applications.relevance_verdict; "" = not checked (NULL)
-	Rank              int              // rankJob: a higher rank is scored first
-	Departments       []string         // jobs.departments: for the rank and the relevance check
-	Input             JobToScore       // what the scorer is given
+	ID                int64      // jobs.id
+	Attempts          int        // failed calls so far; always < maxScoreAttempts
+	RelevanceAttempts int        // failed relevance checks so far
+	PredictedScore    float64    // of the relevance check: a higher one is scored first; without one: the cut line
+	Rank              int        // rankJob: a higher rank is scored first
+	Departments       []string   // jobs.departments: for the rank and the relevance check
+	Input             JobToScore // what the scorer is given
 }
 
 // jobQueue says which of the listed jobs in state 'detailed' a step reads:
@@ -475,14 +475,15 @@ func allowedCalls(ctx context.Context, db *sql.DB, cfg ScoreConfig, now time.Tim
 //
 // Every waiting job is read and ranked before the cut to limit: a LIMIT in
 // SQL would rank only the newest ones.
-func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int, boostWords []string) ([]detailedJob, error) {
+func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int, cfg ScoreConfig) ([]detailedJob, error) {
 	if limit == 0 {
 		return nil, nil // no call is allowed (a cap is used up): read nothing
 	}
 	// COALESCE: a NULL location, employment type or description is
-	// missing data, read as "".
+	// missing data, read as "". A job without a predicted score (its checks
+	// failed, or it was scored before) goes in as if it were on the cut line.
 	rows, err := db.QueryContext(ctx, `
-		SELECT j.id, a.attempts, a.relevance_attempts, COALESCE(a.relevance_verdict, ''), c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
+		SELECT j.id, a.attempts, a.relevance_attempts, COALESCE(a.relevance_score, ?), c.name, j.title, COALESCE(j.location, ''), COALESCE(j.employment_type, ''),
 		       j.is_listed = 0, COALESCE(j.description, ''), COALESCE(j.departments, '')
 		FROM applications a
 		JOIN jobs j      ON j.id = a.job_id
@@ -491,7 +492,7 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 		  AND j.delisted_at IS NULL
 		  AND a.attempts < ?
 		  AND `+string(queue)+`
-		ORDER BY j.first_seen_at DESC, j.id DESC`, stateDetailed, maxScoreAttempts)
+		ORDER BY j.first_seen_at DESC, j.id DESC`, cfg.Relevance.MinScore, stateDetailed, maxScoreAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("score: load detailed jobs: %w", err)
 	}
@@ -501,18 +502,18 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 	for rows.Next() {
 		var job detailedJob
 		var departmentsJSON string // e.g. ["Example Team"]; "" = NULL
-		if err := rows.Scan(&job.ID, &job.Attempts, &job.RelevanceAttempts, &job.RelevanceVerdict, &job.Input.Company, &job.Input.Title, &job.Input.Location,
+		if err := rows.Scan(&job.ID, &job.Attempts, &job.RelevanceAttempts, &job.PredictedScore, &job.Input.Company, &job.Input.Title, &job.Input.Location,
 			&job.Input.EmploymentType, &job.Input.Hidden, &job.Input.Text, &departmentsJSON); err != nil {
 			return nil, fmt.Errorf("score: load detailed jobs: scan: %w", err)
 		}
 		// Unreadable departments are missing data: nil. No log line here, it
 		// would come on every poll; loadNewJobs has logged it once.
 		job.Departments, _ = util.DecodeList(departmentsJSON)
-		job.Rank = rankJob(job.Input.Title, job.Departments, boostWords)
+		job.Rank = rankJob(job.Input.Title, job.Departments, cfg.BoostWords)
 		if queue == queueAll {
-			// The check is switched off: verdicts left from earlier runs
-			// must not change the order, the stage works as before #69.
-			job.RelevanceVerdict = ""
+			// The check is switched off: scores left from earlier runs must
+			// not change the order, the stage works as before #69.
+			job.PredictedScore = 0
 		}
 		jobs = append(jobs, job)
 	}
@@ -527,26 +528,16 @@ func loadDetailedJobs(ctx context.Context, db *sql.DB, queue jobQueue, limit int
 
 // compareScoreOrder says which of two jobs is scored first, for a sort:
 //
-//  1. a "yes" of the relevance check, before "maybe", 3 failed checks or none
+//  1. the higher score predicted by the relevance check
 //  2. the higher rank (rankJob)
 //
-// 0 = equal: the caller keeps them newest first. "yes" goes first because
-// it holds almost all good jobs: of 369 jobs scored 6 or more, 343 had a
-// "yes" (2026-12-17). So the caps on scoring calls go to likely matches.
+// 0 = equal: the caller keeps them newest first. So the caps on scoring
+// calls go to the likely matches.
 func compareScoreOrder(a, b detailedJob) int {
 	return cmp.Or(
-		cmp.Compare(relevanceTier(a.RelevanceVerdict), relevanceTier(b.RelevanceVerdict)),
+		cmp.Compare(b.PredictedScore, a.PredictedScore),
 		cmp.Compare(b.Rank, a.Rank),
 	)
-}
-
-// relevanceTier is the place of a verdict in the scoring order: 0 for
-// "yes", 1 for every other verdict. A lower tier is scored first.
-func relevanceTier(verdict relevanceVerdict) int {
-	if verdict == relevanceYes {
-		return 0
-	}
-	return 1
 }
 
 // scoreOneJob calls the scorer for one job, with a deadline of its own, and
@@ -763,16 +754,20 @@ func collapseSpaces(s string) string {
 // Not rounded: the web UI chooses how many digits to show.
 func computeOverall(score JobScore, weights ScoreWeights) float64 {
 	categories := score.Categories
-	// Go never mixes int and float64 by itself: each score is converted.
-	overall := weights.TechFit*float64(categories.TechFit.Score) +
-		weights.RoleFit*float64(categories.RoleFit.Score) +
-		weights.SeniorityFit*float64(categories.SeniorityFit.Score) +
-		weights.LocationFit*float64(categories.LocationFit.Score)
-
+	overall := weights.weightedSum(categories.TechFit.Score, categories.RoleFit.Score, categories.SeniorityFit.Score, categories.LocationFit.Score)
 	if isRuledOut(score) {
 		overall = min(overall, ruledOutMaxOverall)
 	}
 	return overall
+}
+
+// weightedSum adds up weight × score over the four categories.
+func (weights ScoreWeights) weightedSum(techFit, roleFit, seniorityFit, locationFit int) float64 {
+	// Go never mixes int and float64 by itself: each score is converted.
+	return weights.TechFit*float64(techFit) +
+		weights.RoleFit*float64(roleFit) +
+		weights.SeniorityFit*float64(seniorityFit) +
+		weights.LocationFit*float64(locationFit)
 }
 
 // isRuledOut reports whether one fact rules the job out, however good its

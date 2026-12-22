@@ -72,7 +72,7 @@ func TestRunScoreDebug_WithoutAPIKeyIsAnError(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), "no-relevance-profile.md", []int64{1}, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), []int64{1}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
 		t.Errorf("err = %v, want one that names ANTHROPIC_API_KEY", err)
@@ -86,7 +86,7 @@ func TestRunScoreDebug_SendsTheJobAndRecordsOneDebugCall(t *testing.T) {
 	profilePath := writeTestFile(t, "score-profile.md", testScoreProfile)
 	var out bytes.Buffer
 
-	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), profilePath, "no-relevance-profile.md", []int64{jobID}, &out)
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), profilePath, []int64{jobID}, &out)
 
 	if err != nil {
 		t.Fatalf("runScoreDebug: %v\noutput:\n%s", err, &out)
@@ -113,7 +113,7 @@ func TestRunScoreDebug_UnknownJobIsAnError(t *testing.T) {
 	startFakeClaudeAPI(t)
 	db := newTestDB(t)
 
-	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), "no-relevance-profile.md", []int64{42}, &bytes.Buffer{})
+	err := runScoreDebug(context.Background(), db, noRelevanceCheck(t), writeTestFile(t, "score-profile.md", testScoreProfile), []int64{42}, &bytes.Buffer{})
 
 	if err == nil || !strings.Contains(err.Error(), "job 42 not found") {
 		t.Errorf("err = %v, want \"job 42 not found\"", err)

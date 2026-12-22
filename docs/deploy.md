@@ -12,7 +12,6 @@ git-ignored `CLAUDE.local.md`). Deploy from `main`, after the PR is merged.
   .env                API key, Telegram token and chat ID (private, chmod 600, not in git)
   profile/prefilter.yaml   pre-filter word lists (private, not in git)
   profile/score-profile.md the profile jobs are scored against (private)
-  profile/relevance-profile.md the profile of the relevance check (private)
   data/gogetjob.db    SQLite DB (WAL)
   logs/poll.log       poll output
   poll.sh             what cron calls every 30 min
@@ -49,9 +48,9 @@ scp profile/prefilter.yaml <vm>:gogetjob/profile/prefilter.yaml
   `filtered_out`, `kept` or `detailed` keep their state; re-judging them
   is not built yet.
 - The `boost:` list in the same file (#40) sets which waiting jobs are
-  scored first, after the relevance check's `yes` jobs (#69). It drops
-  nothing, and a changed list applies to every `detailed` job from the
-  next poll.
+  checked first, and which of the jobs with the same predicted score (#69)
+  are scored first. It drops nothing, and a changed list applies to every
+  `detailed` job from the next poll.
 - **Copy a file with a new key only after the binary that knows it is
   deployed**: an unknown key is an error, and `poll` stops before fetching.
   The same on the way back: delete the `boost:` block on the VM before you
@@ -112,38 +111,38 @@ reads no shell files, so `poll.sh` loads it, after `cd` and before `exec`:
 
 ## Relevance check (#69)
 
-The first step of the scoring stage: a cheap model (Haiku) reads the title,
-the place and a few short pieces of each new job. Only a clear "no" drops the
-job: state `filtered_out`, reason `check: ...`. All others go to the scorer.
+The first step of the scoring stage: a cheap model (Haiku) reads each new job
+and predicts its score, 0 to 10. A job below the cut line is dropped: state
+`filtered_out`, reason `check: ...`. All others go to the scorer, highest
+predicted score first.
 
-The check is on by default. The VM needs its private profile **before
-deploying a binary with #69**:
+The check is on by default and needs no file of its own: it reads the
+scorer's `profile/score-profile.md`. Its keys, under `score.relevance` in
+`config.yaml`, are all optional:
 
-```bash
-scp profile/relevance-profile.md <vm>:gogetjob/profile/relevance-profile.md
-ssh <vm> 'chmod 600 gogetjob/profile/relevance-profile.md'
-```
+| Key | Default | Meaning |
+|---|---|---|
+| `min_score` | 5 | the cut line: lower = fewer good jobs lost, more scoring calls; 0 = nothing is dropped |
+| `max_per_run` | 500 | most checks in one run |
+| `model` | `claude-haiku-5-5` | who checks |
+| `enabled` | `true` | `false` = every waiting job gets a scoring call |
 
-- With the API key set and this file missing or empty, `poll` stops at the
-  start and fetches nothing.
-- Switch it off: `score.relevance.enabled: false` in `config.yaml`. Then
-  every waiting job gets a scoring call, as before. `score.relevance.model`
-  and `score.relevance.max_per_run` (default 500) are optional.
-- Copy the profile again after every change. Jobs already checked keep
-  their verdict; a job is checked again only when its posting changes.
-- The log line of each run:
-  `match: relevance checked=500 dropped=396 passed=104 failed=0 waiting=4007 top: "check: another profession"=290, ...`
-- 500 checks take about 2.5 minutes and cost about 5 cents. They do not
-  count for `score.max_per_run` or `score.max_per_day`. With
-  `score.max_per_run: 0` a run only checks.
-- A failed check drops nothing: the job waits for the next run, and after
-  3 failed checks it is scored unchecked (`relevance_verdict` 'failed'). A
-  wrong API key, a rate limit, a wrong model name, or 10 failures in a row
-  stop the check for that run: the jobs that have passed are still scored,
-  and `poll` ends with the error.
-- See what was dropped, newest first, and bring a job back by its id (it
-  then goes straight to the scorer). The first command reads the file on
-  the Mac, from the repo folder:
+- A changed profile or cut line counts for new checks only: a job is checked
+  again only when its posting changes.
+- The log line of each run (made-up numbers):
+  `match: relevance checked=500 dropped=350 passed=150 failed=0 waiting=1200 top: "check: poor fit"=240, ...`
+- The checks do not count for `score.max_per_run` or `score.max_per_day`.
+  With `score.max_per_run: 0` a run only checks. Their tokens per day:
+  `docs/queries/score-calls.sql`.
+- A failed check, also a refusal by the model, drops nothing: the job waits
+  for the next run, and after 3 failed checks it is scored unchecked
+  (`relevance_verdict` 'failed'). A wrong API key, a rate limit, a wrong
+  model name, or 10 failures in a row stop the check for that run: the jobs
+  that have passed are still scored, and `poll` ends with the error.
+- See what was dropped, the jobs closest to the cut line first. Good jobs
+  among them? Lower `min_score`, and bring a job back by its id: it then goes
+  to the scorer, after the waiting jobs with a higher predicted score. The
+  first command reads the file on the Mac, from the repo folder:
 
   ```bash
   ssh <vm> 'sqlite3 -readonly gogetjob/data/gogetjob.db' < docs/queries/relevance-drops.sql
@@ -176,7 +175,7 @@ Relevance checks are rows there too, with `is_relevance_check = 1` (018).
   else: no score, no state change, no alert, not counted for
   `score.max_per_day`. It costs one call. Before it, the relevance check of
   the same job is sent, printed and recorded too, unless it is switched off;
-  the job is scored whatever the verdict is.
+  the job is scored whatever score the check predicts.
 
   ```bash
   ssh <vm> 'cd gogetjob && set -a && . ./.env && set +a && bin/gogetjob score -job 123'

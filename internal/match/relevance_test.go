@@ -1,29 +1,34 @@
 package match
 
 // Tests for issue #69: the relevance check, the first step of the scoring
-// stage. A cheap model says whether a job is worth a scoring call.
+// stage. A cheap model predicts the four scores the scorer would give, Go
+// computes the predicted overall from them, and one number, the cut line
+// (score.relevance.min_score), decides.
 //
-//	'detailed' ──check──▶ no          → 'filtered_out', reason "check: …", no scoring call
-//	                  ├─▶ maybe, yes  → scored in the same run ("yes" first, same caps)
-//	                  └─▶ failed      → waits for the next run; the 3rd time it is scored unchecked
+//	'detailed' ──check──▶ below the cut line → 'filtered_out', reason "check: …", no scoring call
+//	                  ├─▶ any other score    → scored in the same run (highest first, same caps)
+//	                  └─▶ failed             → waits for the next run; the 3rd time it is scored unchecked
 //
 // Rules these tests check:
 //
-//   - The model only answers short questions: yes, no or unclear, and the
-//     countries of the job. Go code decides; the table of decideRelevance
-//     is the rule. "unclear" never drops a job. An answer that does not
-//     parse, or a reply outside the list, is a failed check: it drops
-//     nothing.
-//   - Places: one fine country is enough; no country named is fine. The
-//     country lists come from the private profile's front matter.
-//   - One check per job: applications.relevance_verdict keeps the answer.
-//     The poller sets it back when the content changes
+//   - The predicted score is computed like overall, with the weights of
+//     score.weights. A job marked as ruled out (place 0 to 2, level 0 to 2,
+//     or a deal-breaker) loses 1 point (ruledOutPenalty): a good job passes
+//     in spite of a wrong mark, a middling one is dropped.
+//   - That score alone decides, not rounded. The reason of a drop is the
+//     first mark: place, level, deal-breaker, else "check: poor fit".
+//   - An answer that does not parse, lacks a field, or has a value that is
+//     not allowed (scores: 0 to 10) is a failed check: it drops nothing. So
+//     is a refusal by the model.
+//   - One check per job: applications.relevance_verdict and relevance_score
+//     keep the answer. The poller sets them back when the content changes
 //     (internal/poller/queue_test.go).
 //   - A failed check costs no scoring attempt (applications.attempts).
 //   - The cap per run counts the checks, best rank first, then newest.
 //     Checks do not count for score.max_per_day.
-//   - Scoring order: "yes" first, then "maybe" and 3 failed checks; within
-//     each, best rank first, then newest.
+//   - Scoring order: highest predicted score, then best rank, then newest. A
+//     job without a predicted score (3 failed checks, or scored before the
+//     check existed) counts as on the cut line.
 //   - Checks run also when no scoring call is allowed (score.max_per_run 0).
 //   - A systemic error stops the check and blames no job. So do
 //     maxRelevanceFailuresInARow failed checks in a row: the API is in
@@ -38,10 +43,9 @@ package match
 //   - One summary line:
 //     match: relevance checked=N dropped=N passed=N failed=N waiting=N
 //   - The debug run prints the check too, and goes on to the scoring call
-//     whatever the verdict is.
+//     whatever the predicted score is.
 //   - What the model reads: title, company, location, employment type,
-//     departments, and the text where the tasks and where the requirements
-//     start. When none of it says "remote" but the text does: that place too.
+//     departments, and the job text, cut after maxCheckTextLength characters.
 //
 // All data here is made up. No network.
 
@@ -54,6 +58,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,23 +73,21 @@ import (
 // The fake checker and helpers
 // ---------------------------------------------------------------------------
 
-// Answers of the checker, as the model sends them, with testPlaces.
+// Answers of the checker, as the model sends them. The cut line of these
+// tests is testMinScore.
 const (
-	answerYes = `{"hands_on":"yes","wanted_area":"yes","other_profession":"no","other_it":"no",` +
-		`"internship":"no","countries":["XA"],"remote":"no"}`
-	answerMaybe = `{"hands_on":"yes","wanted_area":"unclear","other_profession":"no","other_it":"no",` +
-		`"internship":"no","countries":["XA"],"remote":"no"}`
-	answerNoPlace = `{"hands_on":"yes","wanted_area":"yes","other_profession":"no","other_it":"no",` +
-		`"internship":"no","countries":["XB"],"remote":"no"}`
+	testMinScore  = 5
+	answerPassed  = `{"work":"polishes zorbs","skills":8,"role":7,"level":8,"place":9,"deal_breaker":"no"}` // predicted 7.9
+	answerDropped = `{"work":"polishes zorbs","skills":5,"role":6,"level":7,"place":1,"deal_breaker":"no"}` // 5.05 − 1 = 4.05
 )
 
-// testPlaces are the country lists of these tests: "XA" is fine on site,
-// "XC" never; "XB" stands for any other country. ISO 3166 keeps XA to XZ
-// free, so these are made up.
-var testPlaces = RelevancePlaces{Fine: []string{"XA"}, RemoteNever: []string{"XC"}}
+// answerWithScore is the answer whose predicted score is score.
+func answerWithScore(score int) string {
+	return fmt.Sprintf(`{"work":"polishes zorbs","skills":%d,"role":%d,"level":%d,"place":%d,"deal_breaker":"no"}`, score, score, score, score)
+}
 
 // fakeChecker plays the cheap model. A job without a script gets
-// answerYes. Safe for concurrent use.
+// answerPassed. Safe for concurrent use.
 type fakeChecker struct {
 	mu         sync.Mutex
 	answers    map[string]string    // title → answer text
@@ -123,7 +126,7 @@ func (f *fakeChecker) CheckRelevance(_ context.Context, job JobToCheck) (ScoreAn
 		return answer, err
 	}
 	if !hasText {
-		text = answerYes
+		text = answerPassed
 	}
 	answer.Text, answer.Model = text, "fake-cheap-model"
 	answer.InputTokens, answer.CachedTokens, answer.OutputTokens = 900, 600, 20
@@ -159,7 +162,7 @@ func relevanceConfig(checker RelevanceChecker, scorer *fakeScorer) ScoreConfig {
 		RequestTimeout: 2 * time.Second,
 		Workers:        1,
 		Weights:        DefaultScoreWeights,
-		Relevance:      RelevanceConfig{Checker: checker, Places: testPlaces, MaxPerRun: 500},
+		Relevance:      RelevanceConfig{Checker: checker, MinScore: testMinScore, MaxPerRun: 500},
 	}
 }
 
@@ -175,20 +178,26 @@ func runRelevanceStage(t *testing.T, db *sql.DB, cfg ScoreConfig, now time.Time)
 // relevanceRow is the part of an applications row the check may change.
 type relevanceRow struct {
 	State    string
-	Verdict  string // relevance_verdict; "" = NULL: not checked yet
-	Failures int    // relevance_attempts
-	Reason   string // "" = NULL
-	Error    string // "" = NULL
-	Attempts int    // failed scoring calls: no check may touch it
+	Verdict  string          // relevance_verdict; "" = NULL: not checked yet
+	Score    sql.NullFloat64 // relevance_score, see predicted
+	Failures int             // relevance_attempts
+	Reason   string          // "" = NULL
+	Error    string          // "" = NULL
+	Attempts int             // failed scoring calls: no check may touch it
+}
+
+// predicted is a relevance_score that is not NULL.
+func predicted(score float64) sql.NullFloat64 {
+	return sql.NullFloat64{Float64: score, Valid: true}
 }
 
 func getRelevanceRow(t *testing.T, db *sql.DB, jobID int64) relevanceRow {
 	t.Helper()
 	var row relevanceRow
 	err := db.QueryRow(`
-		SELECT state, COALESCE(relevance_verdict, ''), relevance_attempts, COALESCE(reason, ''), COALESCE(error, ''), attempts
+		SELECT state, COALESCE(relevance_verdict, ''), relevance_score, relevance_attempts, COALESCE(reason, ''), COALESCE(error, ''), attempts
 		FROM applications
-		WHERE job_id = ?`, jobID).Scan(&row.State, &row.Verdict, &row.Failures, &row.Reason, &row.Error, &row.Attempts)
+		WHERE job_id = ?`, jobID).Scan(&row.State, &row.Verdict, &row.Score, &row.Failures, &row.Reason, &row.Error, &row.Attempts)
 	if err != nil {
 		t.Fatalf("applications row of job %d: %v", jobID, err)
 	}
@@ -231,236 +240,163 @@ func wantLogLine(t *testing.T, logOutput fmt.Stringer, line string) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. The verdict decides
+// 1. The predicted score decides
 // ---------------------------------------------------------------------------
 
-func TestRelevance_OnlyANoDropsAJob(t *testing.T) {
+func TestRelevance_OnlyAScoreBelowTheCutLineDropsAJob(t *testing.T) {
 	db := newTestDB(t)
-	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
-	checker.answerWith(1, answerNoPlace)
-	checker.answerWith(2, answerMaybe)
-	checker.answerWith(3, answerYes)
+	checker.answerWith(1, answerDropped)
+	checker.answerWith(2, answerWithScore(4))
+	checker.answerWith(3, answerWithScore(5))
+	checker.answerWith(4, `{"work":"polishes zorbs","skills":9,"role":9,"level":9,"place":1,"deal_breaker":"no"}`)
 	logOutput := captureLog(t)
 
 	runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreNow)
 
-	wantRelevanceRow(t, "no", getRelevanceRow(t, db, ids[0]), relevanceRow{State: "filtered_out", Verdict: "no", Reason: "check: place"})
-	wantRelevanceRow(t, "maybe", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "scored", Verdict: "maybe"})
-	wantRelevanceRow(t, "yes", getRelevanceRow(t, db, ids[2]), relevanceRow{State: "scored", Verdict: "yes"})
+	wantRelevanceRow(t, "middling, and ruled out", getRelevanceRow(t, db, ids[0]),
+		relevanceRow{State: "filtered_out", Verdict: "dropped", Score: predicted(4.05), Reason: "check: place"})
+	wantRelevanceRow(t, "below the cut line", getRelevanceRow(t, db, ids[1]),
+		relevanceRow{State: "filtered_out", Verdict: "dropped", Score: predicted(4), Reason: "check: poor fit"})
+	wantRelevanceRow(t, "on the cut line", getRelevanceRow(t, db, ids[2]),
+		relevanceRow{State: "scored", Verdict: "passed", Score: predicted(5)})
+	wantRelevanceRow(t, "very good, and ruled out by the same mark", getRelevanceRow(t, db, ids[3]),
+		relevanceRow{State: "scored", Verdict: "passed", Score: predicted(6.8)})
 	if changedAt := getScoreStateRow(t, db, ids[0]).StateChangedAt; changedAt != scoreNowText {
 		t.Errorf("dropped job: state_changed_at = %q, want the run's clock %q", changedAt, scoreNowText)
 	}
-	wantCallsInOrder(t, scorer, 3, 2) // job 1 gets no scoring call
-	wantLogLine(t, logOutput, `match: relevance checked=3 dropped=1 passed=2 failed=0 waiting=0 top: "check: place"=1`)
+	wantCallsInOrder(t, scorer, 4, 3) // jobs 1 and 2 get no scoring call
+	wantLogLine(t, logOutput, `match: relevance checked=4 dropped=2 passed=2 failed=0 waiting=0 top: "check: place"=1, "check: poor fit"=1`)
 	wantLogLine(t, logOutput, "match: score checked=2 scored=2 failed=0 waiting=0 stuck=0")
 }
 
-// "yes" is scored before "maybe", whatever the rank and the age, so the caps
-// on scoring calls go to the likely matches first. Within each, best rank
-// first, then newest, as without the check (TestScore_BestRankThenNewest).
-func TestRelevance_YesScoredBeforeMaybe(t *testing.T) {
+// The score alone decides: a cut line of 0 lets every job pass, also one
+// that is ruled out.
+func TestRelevance_CutLineZeroDropsNothing(t *testing.T) {
+	db := newTestDB(t)
+	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
+	checker := newFakeChecker()
+	checker.answerWith(1, answerWithScore(0))
+	cfg := relevanceConfig(checker, newFakeScorer())
+	cfg.Relevance.MinScore = 0
+	captureLog(t)
+
+	runRelevanceStage(t, db, cfg, scoreNow)
+
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "scored", Verdict: "passed", Score: predicted(0)})
+}
+
+func TestComputePredictedScore(t *testing.T) {
+	roleOnly := ScoreWeights{RoleFit: 1}
+	tests := []struct {
+		name                       string
+		skills, role, level, place int
+		dealBreaker                string
+		weights                    ScoreWeights
+		want                       float64
+		wantReason                 string // of a drop
+	}{
+		// --- the sum of weight × score, as in computeOverall ---
+		{"the default weights", 8, 7, 6, 9, "no", DefaultScoreWeights, 7.5, "check: poor fit"},
+		{"the weights of the config", 8, 7, 6, 9, "no", roleOnly, 7, "check: poor fit"},
+		{"not rounded: 4.95 is below a cut line of 5", 5, 5, 4, 6, "no", DefaultScoreWeights, 4.95, "check: poor fit"},
+		{"no noise of float64: 4 on paper is 4", 2, 6, 4, 6, "no", DefaultScoreWeights, 4, "check: poor fit"},
+
+		// --- ruled out: 1 point less ---
+		{"place 3: unchanged", 8, 7, 8, 3, "no", DefaultScoreWeights, 7, "check: poor fit"},
+		{"place 2: 6.85 − 1", 8, 7, 8, 2, "no", DefaultScoreWeights, 5.85, "check: place"},
+		{"level 3: unchanged", 8, 7, 3, 9, "no", DefaultScoreWeights, 6.9, "check: poor fit"},
+		{"level 2: 6.7 − 1", 8, 7, 2, 9, "no", DefaultScoreWeights, 5.7, "check: level"},
+		{"a deal-breaker: 7.9 − 1", 8, 7, 8, 9, "yes", DefaultScoreWeights, 6.9, "check: deal-breaker"},
+		{"never below 0", 1, 1, 1, 0, "no", DefaultScoreWeights, 0, "check: place"},
+
+		// --- several marks: the first one is the reason, and still 1 point ---
+		{"place before level and deal-breaker: 4.95 − 1", 8, 7, 0, 0, "yes", DefaultScoreWeights, 3.95, "check: place"},
+		{"level before deal-breaker: 6.3 − 1", 8, 7, 0, 9, "yes", DefaultScoreWeights, 5.3, "check: level"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			answer := relevanceAnswer{Skills: tt.skills, Role: tt.role, Level: tt.level, Place: tt.place, DealBreaker: tt.dealBreaker}
+			if got := computePredictedScore(answer, tt.weights); got != tt.want {
+				t.Errorf("predicted score = %v, want %v", got, tt.want)
+			}
+			if got := answer.dropReason(); got != tt.wantReason {
+				t.Errorf("reason = %q, want %q", got, tt.wantReason)
+			}
+		})
+	}
+}
+
+// The caps on scoring calls go to the highest predicted scores. Equal ones:
+// best rank first, then newest, as without the check (TestScore_BestRankThenNewest).
+func TestRelevance_HighestPredictedScoreIsScoredFirst(t *testing.T) {
 	db := newTestDB(t)
 	company := addScoreCompany(t, db)
-	addRankJob(t, db, company, 1, rank0Title(1), nil, scoreJob{}) // yes, oldest
-	addRankJob(t, db, company, 2, rank2Title(2), nil, scoreJob{}) // maybe, best rank
-	addRankJob(t, db, company, 3, rank0Title(3), nil, scoreJob{}) // maybe
-	addRankJob(t, db, company, 4, rank1Title(4), nil, scoreJob{}) // yes
-	addRankJob(t, db, company, 5, rank0Title(5), nil, scoreJob{}) // 3 failed checks in earlier runs
-	_, err := db.Exec(`
-		UPDATE applications
-		SET relevance_verdict = ?, relevance_attempts = ?
-		WHERE job_id = (SELECT id FROM jobs WHERE title = ?)`, relevanceFailed, maxRelevanceAttempts, rank0Title(5))
-	if err != nil {
-		t.Fatal(err)
+	addRankJob(t, db, company, 1, rank0Title(1), nil, scoreJob{}) // 9, the oldest
+	addRankJob(t, db, company, 2, rank2Title(2), nil, scoreJob{}) // scored before the check existed: no predicted score
+	addRankJob(t, db, company, 3, rank1Title(3), nil, scoreJob{}) // 6
+	addRankJob(t, db, company, 4, rank1Title(4), nil, scoreJob{}) // 5, the cut line
+	addRankJob(t, db, company, 5, rank0Title(5), nil, scoreJob{}) // 6
+	addRankJob(t, db, company, 6, rank0Title(6), nil, scoreJob{}) // 3 failed checks: no predicted score
+	for title, verdict := range map[string]string{rank2Title(2): "passed", rank0Title(6): "failed"} {
+		if _, err := db.Exec(`UPDATE applications SET relevance_verdict = ? WHERE job_id = (SELECT id FROM jobs WHERE title = ?)`, verdict, title); err != nil {
+			t.Fatal(err)
+		}
 	}
 	checker, scorer := newFakeChecker(), newFakeScorer()
-	checker.answers[rank2Title(2)] = answerMaybe
-	checker.answers[rank0Title(3)] = answerMaybe
+	checker.answers[rank0Title(1)] = answerWithScore(9)
+	checker.answers[rank1Title(3)] = answerWithScore(6)
+	checker.answers[rank1Title(4)] = answerWithScore(5)
+	checker.answers[rank0Title(5)] = answerWithScore(6)
 	cfg := relevanceConfig(checker, scorer)
 	cfg.BoostWords = testBoostWords
 	captureLog(t)
 
 	runRelevanceStage(t, db, cfg, scoreNow)
 
-	wantTitlesCalled(t, scorer, rank1Title(4), rank0Title(1), rank2Title(2), rank0Title(5), rank0Title(3))
+	wantTitlesCalled(t, scorer, rank0Title(1), rank1Title(3), rank0Title(5), rank2Title(2), rank1Title(4), rank0Title(6))
 }
 
 func TestDecodeRelevance(t *testing.T) {
+	good := relevanceAnswer{Work: "polishes zorbs", Skills: 8, Role: 7, Level: 8, Place: 9, DealBreaker: "no", PredictedScore: 7.9}
+	// passedWith is answerPassed with old replaced by new.
+	passedWith := func(old, new string) string { return strings.Replace(answerPassed, old, new, 1) }
 	tests := []struct {
 		name    string
 		text    string
 		want    relevanceAnswer
-		wantErr bool
+		wantErr string // part of the error; "" = no error
 	}{
-		{name: "yes", text: answerYes, want: relevanceAnswer{Verdict: "yes", Reason: "none"}},
-		{name: "maybe", text: answerMaybe, want: relevanceAnswer{Verdict: "maybe", Reason: "none"}},
-		{name: "no with its reason", text: answerNoPlace, want: relevanceAnswer{Verdict: "no", Reason: "place"}},
-		{name: "a field the schema does not have does not matter", text: strings.Replace(answerYes, "{", `{"verdict":"no",`, 1),
-			want: relevanceAnswer{Verdict: "yes", Reason: "none"}},
+		{name: "every field", text: answerPassed, want: good},
+		{name: "score 0 is a score", text: answerWithScore(0), want: relevanceAnswer{Work: "polishes zorbs", DealBreaker: "no"}},
+		{name: "a field the schema does not have does not matter", text: passedWith("{", `{"PredictedScore":1,`), want: good},
 
 		// --- a failed check: it must never drop the job ---
-		{name: "not JSON", text: "no", wantErr: true},
-		{name: "an empty object", text: "{}", wantErr: true},
-		{name: "a reply outside the list", text: strings.Replace(answerYes, `"internship":"no"`, `"internship":"never"`, 1), wantErr: true},
-		{name: "a missing reply", text: strings.Replace(answerYes, `"remote":"no"`, `"remotely":"no"`, 1), wantErr: true},
+		{name: "not JSON", text: "no", wantErr: "decode"},
+		{name: "work missing", text: passedWith(`"work"`, `"job"`), wantErr: "work"},
+		{name: "skills missing", text: passedWith(`"skills":8,`, ""), wantErr: "skills"},
+		{name: "role missing", text: passedWith(`"role":7,`, ""), wantErr: "role"},
+		{name: "level missing", text: passedWith(`"level":8,`, ""), wantErr: "level"},
+		{name: "place missing", text: passedWith(`"place":9,`, ""), wantErr: "place"},
+		{name: "a score that is null", text: passedWith(`"place":9`, `"place":null`), wantErr: "place"},
+		{name: "a score above 10", text: passedWith(`"place":9`, `"place":11`), wantErr: "place"},
+		{name: "a score below 0", text: passedWith(`"place":9`, `"place":-2`), wantErr: "place"},
+		{name: "a score that is no whole number", text: passedWith(`"place":9`, `"place":3.5`), wantErr: "decode"},
+		{name: "deal_breaker missing", text: passedWith(`,"deal_breaker":"no"`, ""), wantErr: "deal_breaker"},
+		{name: "deal_breaker outside the list", text: passedWith(`"no"`, `"unclear"`), wantErr: "deal_breaker"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := decodeRelevance(tt.text, testPlaces)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, want an error: %v", err, tt.wantErr)
+			got, err := decodeRelevance(tt.text, DefaultScoreWeights)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("err = %v, want one that says %q", err, tt.wantErr)
+				}
+				return
 			}
-			if err == nil && got != tt.want {
-				t.Errorf("answer = %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-// repliesWith returns the replies about a hands-on job in a wanted area
-// and a fine country, after change.
-func repliesWith(change func(replies *checkReplies)) checkReplies {
-	replies := checkReplies{HandsOn: replyYes, WantedArea: replyYes, OtherProfession: replyNo, OtherIT: replyNo,
-		Internship: replyNo, Countries: []string{"XA"}, Remote: replyNo}
-	change(&replies)
-	return replies
-}
-
-func TestDecideRelevance(t *testing.T) {
-	yes := relevanceAnswer{Verdict: relevanceYes, Reason: noRelevanceReason}
-	maybe := relevanceAnswer{Verdict: relevanceMaybe, Reason: noRelevanceReason}
-	tests := []struct {
-		name   string
-		change func(replies *checkReplies)
-		want   relevanceAnswer
-	}{
-		// --- yes: wanted work in a fine place ---
-		{name: "hands-on work in a wanted area and a fine country", change: func(*checkReplies) {}, want: yes},
-		{name: "no country named: the place is fine", change: func(r *checkReplies) { r.Countries = nil }, want: yes},
-		{name: "internship unclear does not matter", change: func(r *checkReplies) { r.Internship = replyUnclear }, want: yes},
-
-		// --- no: the first drop rule that fits names the reason ---
-		{name: "an internship", change: func(r *checkReplies) { r.Internship = replyYes }, want: dropBecause("internship")},
-		{name: "an internship in a ruled-out place: internship first",
-			change: func(r *checkReplies) { r.Internship, r.Countries = replyYes, []string{"XB"} }, want: dropBecause("internship")},
-		{name: "every country ruled out", change: func(r *checkReplies) { r.Countries = []string{"XB"} }, want: dropBecause("place")},
-		{name: "not hands-on, even in a wanted area", change: func(r *checkReplies) { r.HandsOn = replyNo }, want: dropBecause("not hands-on")},
-		{name: "another profession outside the wanted areas",
-			change: func(r *checkReplies) { r.OtherProfession, r.WantedArea = replyYes, replyNo }, want: dropBecause("another profession")},
-		{name: "other IT work outside the wanted areas",
-			change: func(r *checkReplies) { r.OtherIT, r.WantedArea = replyYes, replyNo }, want: dropBecause("other IT work")},
-		{name: "both unwanted: another profession first",
-			change: func(r *checkReplies) { r.OtherProfession, r.OtherIT, r.WantedArea = replyYes, replyYes, replyNo }, want: dropBecause("another profession")},
-
-		// --- maybe: a link to the wanted work, or a doubt ---
-		{name: "another profession in a wanted area: kept", change: func(r *checkReplies) { r.OtherProfession = replyYes }, want: maybe},
-		{name: "other IT work in a wanted area: kept", change: func(r *checkReplies) { r.OtherIT = replyYes }, want: maybe},
-		{name: "another profession unclear in a wanted area", change: func(r *checkReplies) { r.OtherProfession = replyUnclear }, want: maybe},
-		{name: "outside the wanted areas, nothing unwanted", change: func(r *checkReplies) { r.WantedArea = replyNo }, want: maybe},
-		{name: "wanted area unclear", change: func(r *checkReplies) { r.WantedArea = replyUnclear }, want: maybe},
-		{name: "hands-on unclear", change: func(r *checkReplies) { r.HandsOn = replyUnclear }, want: maybe},
-		{name: "a place that may be fine", change: func(r *checkReplies) { r.Countries, r.Remote = []string{"XC"}, replyYes }, want: maybe},
-
-		// --- "unclear" never drops ---
-		{name: "another profession unclear, outside the wanted areas",
-			change: func(r *checkReplies) { r.OtherProfession, r.WantedArea = replyUnclear, replyNo }, want: maybe},
-		{name: "remote unclear in another country", change: func(r *checkReplies) { r.Countries, r.Remote = []string{"XB"}, replyUnclear }, want: maybe},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := decideRelevance(repliesWith(tt.change), testPlaces); got != tt.want {
-				t.Errorf("answer = %+v, want %+v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRelevancePlaces_Fit(t *testing.T) {
-	tests := []struct {
-		name      string
-		countries []string
-		remote    checkReply
-		want      placeFit
-	}{
-		// --- one fine country is enough ---
-		{name: "a fine country, on site", countries: []string{"XA"}, remote: replyNo, want: placeFine},
-		{name: "a fine country in a list", countries: []string{"XB", "XA"}, remote: replyNo, want: placeFine},
-		{name: "another country, fully remote", countries: []string{"XB"}, remote: replyYes, want: placeFine},
-		{name: "a never country next to a remote one: the best wins", countries: []string{"XC", "XB"}, remote: replyYes, want: placeFine},
-
-		// --- unknown places are fine ---
-		{name: "no country named", countries: nil, remote: replyNo, want: placeFine},
-		{name: "a reply that is not a code", countries: []string{"XB", "Freedonia"}, remote: replyNo, want: placeFine},
-		{name: "a code in small letters is still a code", countries: []string{" xb"}, remote: replyNo, want: placeRuledOut},
-
-		// --- unclear: scored, never a "yes" ---
-		{name: "another country, remote unclear", countries: []string{"XB"}, remote: replyUnclear, want: placeUnclear},
-		{name: "a never country, fully remote", countries: []string{"XC"}, remote: replyYes, want: placeUnclear},
-		{name: "a never country, remote unclear", countries: []string{"XC"}, remote: replyUnclear, want: placeUnclear},
-
-		// --- ruled out: every country ---
-		{name: "another country, on site", countries: []string{"XB"}, remote: replyNo, want: placeRuledOut},
-		{name: "a never country, on site", countries: []string{"XC", "XB"}, remote: replyNo, want: placeRuledOut},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := testPlaces.fit(tt.countries, tt.remote); got != tt.want {
-				t.Errorf("fit(%q, %q) = %d, want %d", tt.countries, tt.remote, got, tt.want)
-			}
-		})
-	}
-	t.Run("no place rule: every place is fine", func(t *testing.T) {
-		if got := (RelevancePlaces{}).fit([]string{"XB"}, replyNo); got != placeFine {
-			t.Errorf("fit = %d, want placeFine", got)
-		}
-	})
-}
-
-func TestNormalizeCountryCode(t *testing.T) {
-	for country, want := range map[string]string{" xa ": "XA", "UK": "GB", "uk": "GB", "EL": "GR", "Freedonia": "FREEDONIA"} {
-		if got := normalizeCountryCode(country); got != want {
-			t.Errorf("normalizeCountryCode(%q) = %q, want %q", country, got, want)
-		}
-	}
-}
-
-// testCheckProfile is a private profile of the check that parses. Made up.
-const testCheckProfile = "---\nplaces_fine: [XA]\nplaces_remote_never: [xc]\n---\n" +
-	"- hands_on: Does the job polish zorbs?\n- wanted_area: Does it touch zorbs?\n- other_profession: Is it about blorbs?\n" +
-	"- other_it: Is it about flarbs?\n- internship: Is it an internship?"
-
-func TestParseRelevanceProfile(t *testing.T) {
-	t.Run("the country lists for the code, the questions for the model", func(t *testing.T) {
-		profile, err := parseRelevanceProfile(testCheckProfile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := (RelevancePlaces{Fine: []string{"XA"}, RemoteNever: []string{"XC"}}); !slices.Equal(profile.places.Fine, want.Fine) ||
-			!slices.Equal(profile.places.RemoteNever, want.RemoteNever) {
-			t.Errorf("places = %+v, want %+v", profile.places, want)
-		}
-		if !strings.HasPrefix(profile.questions, "- hands_on:") || strings.Contains(profile.questions, "places_fine") {
-			t.Errorf("questions = %q, want the text after the front matter", profile.questions)
-		}
-	})
-
-	tests := []struct {
-		name    string
-		profile string
-		wantErr string
-	}{
-		{name: "no front matter", profile: testCheckProfile[strings.Index(testCheckProfile, "- hands_on"):], wantErr: "no front matter"},
-		{name: "front matter not closed", profile: strings.Replace(testCheckProfile, "\n---\n", "\n", 1), wantErr: "no front matter"},
-		{name: "a typo in a key", profile: strings.Replace(testCheckProfile, "places_remote_never", "places_remote_nevr", 1), wantErr: "places_remote_nevr"},
-		{name: "no fine country", profile: strings.Replace(testCheckProfile, "places_fine: [XA]", "places_fine: []", 1), wantErr: "places_fine is empty"},
-		{name: "a country name, not a code", profile: strings.Replace(testCheckProfile, "[XA]", "[Freedonia]", 1), wantErr: "Freedonia"},
-		{name: "a question missing", profile: strings.Replace(testCheckProfile, "- internship:", "- intern:", 1), wantErr: `"internship"`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := parseRelevanceProfile(tt.profile); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("err = %v, want one that says %q", err, tt.wantErr)
+			if err != nil || got != tt.want {
+				t.Errorf("answer = %+v, err %v; want %+v", got, err, tt.want)
 			}
 		})
 	}
@@ -474,14 +410,14 @@ func TestRelevance_ACheckedJobIsNotCheckedAgain(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
-	checker.answerWith(1, answerNoPlace)
+	checker.answerWith(1, answerDropped)
 	captureLog(t)
 	cfg := relevanceConfig(checker, scorer)
 	cfg.MaxPerRun = 0 // no scoring call is allowed: the checks run all the same
 
 	runRelevanceStage(t, db, cfg, scoreNow)
 	wantChecked(t, checker, 1, 2)
-	wantRelevanceRow(t, "passed job", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed", Verdict: "yes"})
+	wantRelevanceRow(t, "passed job", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed", Verdict: "passed", Score: predicted(7.9)})
 	if n := scorer.callCount(); n != 0 {
 		t.Errorf("%d scoring calls, want 0", n)
 	}
@@ -498,7 +434,7 @@ func TestRelevance_ADroppedJobPutBackByHandIsScored(t *testing.T) {
 	db := newTestDB(t)
 	id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
-	checker.answerWith(1, answerNoPlace)
+	checker.answerWith(1, answerDropped)
 	captureLog(t)
 	runRelevanceStage(t, db, relevanceConfig(checker, scorer), scoreNow)
 
@@ -523,7 +459,7 @@ func TestRelevance_AFailedCheckWaitsAndTheThirdOneIsScoredUnchecked(t *testing.T
 	}{
 		{name: "the call failed", script: func(checker *fakeChecker) { checker.failWith(1, errors.New("made-up timeout")) },
 			wantError: "made-up timeout"},
-		{name: "a broken answer", script: func(checker *fakeChecker) { checker.answerWith(1, `{"verdict":"no","reason":"none"}`) },
+		{name: "a broken answer", script: func(checker *fakeChecker) { checker.answerWith(1, "{}") },
 			wantError: "relevance check"},
 	}
 	for _, tt := range tests {
@@ -573,13 +509,13 @@ func TestRelevance_ACheckThatWorksClearsTheErrorBefore(t *testing.T) {
 	delete(checker.errs, scoreTitleOf(1))
 	runRelevanceStage(t, db, cfg, scoreLaterRun)
 
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "detailed", Verdict: "yes", Failures: 1})
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, id), relevanceRow{State: "detailed", Verdict: "passed", Score: predicted(7.9), Failures: 1})
 }
 
 func TestRelevance_ASystemicErrorBlamesNoJobAndPassedJobsAreScored(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
-	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'yes' WHERE job_id = ?`, ids[0]); err != nil {
+	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'passed' WHERE job_id = ?`, ids[0]); err != nil {
 		t.Fatal(err) // job 1 passed in an earlier run
 	}
 	checker, scorer := newFakeChecker(), newFakeScorer()
@@ -591,7 +527,7 @@ func TestRelevance_ASystemicErrorBlamesNoJobAndPassedJobsAreScored(t *testing.T)
 	if !errors.Is(err, ErrScoreSystemic) {
 		t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
 	}
-	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, ids[0]), relevanceRow{State: "scored", Verdict: "yes"})
+	wantRelevanceRow(t, "job 1", getRelevanceRow(t, db, ids[0]), relevanceRow{State: "scored", Verdict: "passed"})
 	wantRelevanceRow(t, "job 2", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "detailed"})
 	wantCallsInOrder(t, scorer, 1)
 	if n := countChecks(t, db, true); n != 1 {
@@ -630,10 +566,10 @@ func TestSaveRelevance_AnAnswerEndsTheFailuresInARow(t *testing.T) {
 	counts := relevanceCounts{dropCountByReason: map[string]int{}}
 	captureLog(t)
 	save := func(outcome scoreOutcome) error {
-		return saveRelevance(context.Background(), db, outcome, &counts, scoreNowText)
+		return saveRelevance(context.Background(), db, outcome, testMinScore, &counts, scoreNowText)
 	}
 	failed := scoreOutcome{job: detailedJob{ID: ids[0]}, err: errors.New("made-up 500")}
-	passed := scoreOutcome{job: detailedJob{ID: ids[1]}, relevance: relevanceAnswer{Verdict: relevanceYes, Reason: noRelevanceReason}}
+	passed := scoreOutcome{job: detailedJob{ID: ids[1]}, relevance: relevanceAnswer{PredictedScore: 7.9}}
 
 	for range 2 {
 		for range maxRelevanceFailuresInARow - 1 {
@@ -667,7 +603,7 @@ func (c *deadlineChecker) CheckRelevance(ctx context.Context, _ JobToCheck) (Sco
 	if deadline, ok := ctx.Deadline(); ok {
 		c.left = time.Until(deadline)
 	}
-	return ScoreAnswer{Text: answerYes}, nil
+	return ScoreAnswer{Text: answerPassed}, nil
 }
 
 // Job 1 gets a systemic error while job 2 is still being checked: the stop
@@ -705,7 +641,7 @@ func (c *cutOffChecker) CheckRelevance(ctx context.Context, job JobToCheck) (Sco
 // result is about the old text, so it is not saved.
 func TestRelevance_AJobThatChangedDuringItsCheckKeepsItsNewState(t *testing.T) {
 	const brokenAnswer = "{}"
-	for _, answer := range []string{answerNoPlace, answerYes, brokenAnswer} {
+	for _, answer := range []string{answerDropped, answerPassed, brokenAnswer} {
 		t.Run(answer, func(t *testing.T) {
 			db := newTestDB(t)
 			id := addScoreJob(t, db, addScoreCompany(t, db), 1, scoreJob{})
@@ -751,7 +687,7 @@ func TestRelevance_ChecksDoNotCountForTheCapPerDay(t *testing.T) {
 	db := newTestDB(t)
 	addScoreJobs(t, db, addScoreCompany(t, db), 1, 4, scoreJob{})
 	checker, scorer := newFakeChecker(), newFakeScorer()
-	checker.answerWith(4, answerNoPlace)
+	checker.answerWith(4, answerDropped)
 	checker.failWith(3, errors.New("made-up timeout"))
 	captureLog(t)
 	cfg := relevanceConfig(checker, scorer)
@@ -788,7 +724,7 @@ func TestRelevance_JobsThatGetNoScoringCallGetNoCheck(t *testing.T) {
 func TestRelevance_SwitchedOffEveryJobIsScored(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 3, scoreJob{})
-	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'yes' WHERE job_id = ?`, ids[0]); err != nil {
+	if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'passed', relevance_score = 9 WHERE job_id = ?`, ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE applications SET relevance_attempts = 1 WHERE job_id = ?`, ids[1]); err != nil {
@@ -813,7 +749,7 @@ func TestRelevance_EveryCheckLeavesOneRow(t *testing.T) {
 	db := newTestDB(t)
 	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
 	checker := newFakeChecker()
-	checker.answerWith(1, answerNoPlace)
+	checker.answerWith(1, answerDropped)
 	checker.failWith(2, errors.New("made-up timeout"))
 	captureLog(t)
 
@@ -826,7 +762,7 @@ func TestRelevance_EveryCheckLeavesOneRow(t *testing.T) {
 		t.Errorf("%d rows of scoring calls, want 0", n)
 	}
 	worked := getOnlyScoreCall(t, db, ids[0])
-	wantText(t, "answer_text", worked.AnswerText, answerNoPlace)
+	wantText(t, "answer_text", worked.AnswerText, answerDropped)
 	wantNull(t, "error", worked.Error)
 	if !strings.Contains(worked.UserMessage, "Title: "+scoreTitleOf(1)) || worked.RequestedModel != "fake-cheap-model" ||
 		worked.CalledAt != scoreNowText || worked.PromptVersion != "relevance-test-00000000" {
@@ -854,8 +790,10 @@ func TestScoreDebug_PrintsTheCheckAndScoresWhateverItSays(t *testing.T) {
 		script func(checker *fakeChecker)
 		want   string
 	}{
-		{name: "a no", script: func(checker *fakeChecker) { checker.answerWith(1, answerNoPlace) }, want: "verdict:        no (place)"},
-		{name: "a yes", script: func(checker *fakeChecker) { checker.answerWith(1, answerYes) }, want: "verdict:        yes"},
+		{name: "a low score", script: func(checker *fakeChecker) { checker.answerWith(1, answerDropped) },
+			want: "predicted:      4.05, below the cut line 5: poll drops this job (check: place)"},
+		{name: "a high score", script: func(checker *fakeChecker) { checker.answerWith(1, answerPassed) },
+			want: "predicted:      7.90, the cut line is 5: poll scores this job"},
 		{name: "a failed check", script: func(checker *fakeChecker) { checker.failWith(1, errors.New("made-up timeout")) }, want: "made-up timeout"},
 	}
 	for _, tt := range tests {
@@ -919,7 +857,7 @@ func TestFormatCheckMessage(t *testing.T) {
 		Location:       "Example City",
 		EmploymentType: "Full-time",
 		Departments:    []string{"Zorbs", "Widgets"},
-		Text:           "About us: we make zorbs.\nYour role: you polish zorbs.",
+		Text:           "About us: we make zorbs.\n\n\tYour role: you polish zorbs.",
 	}
 	want := `Title: Zorb Engineer
 Company: Examplo Compute
@@ -927,8 +865,8 @@ Location: Example City
 Employment type: Full-time
 Departments: Zorbs, Widgets
 
-From the job text:
-Your role: you polish zorbs.`
+Job text:
+About us: we make zorbs. Your role: you polish zorbs.`
 	if got := formatCheckMessage(job); got != want {
 		t.Errorf("message =\n%s\nwant\n%s", got, want)
 	}
@@ -938,6 +876,11 @@ Your role: you polish zorbs.`
 		if got := formatCheckMessage(job); !strings.Contains(got, want) {
 			t.Errorf("message lacks %q:\n%s", want, got)
 		}
+	}
+
+	job.Text = strings.Repeat("岗", maxCheckTextLength+1) // cut in characters, not in bytes
+	if got, want := formatCheckMessage(job), "Job text:\n"+strings.Repeat("岗", maxCheckTextLength); !strings.HasSuffix(got, want) {
+		t.Errorf("a long text is not cut after %d characters", maxCheckTextLength)
 	}
 }
 
@@ -960,100 +903,24 @@ func TestRelevance_TheCheckerIsGivenTheJob(t *testing.T) {
 	}
 }
 
-func TestCutCheckText(t *testing.T) {
-	filler := strings.Repeat("We like zorbs. ", 100) // 1,500 characters that name neither heading
-	tests := []struct {
-		name             string
-		text             string
-		wantParts        int
-		wantStartsOfPart []string
-	}{
-		{name: "tasks and requirements, after a long introduction",
-			text:             filler + "Responsibilities: polish zorbs. " + filler + "Requirements: two hands. " + filler,
-			wantParts:        2,
-			wantStartsOfPart: []string{"Responsibilities: polish zorbs.", "Requirements: two hands."}},
-		{name: "German headings",
-			text:             filler + "Deine Aufgaben: Zorbs polieren. " + filler + "Dein Profil: zwei Hände. " + filler,
-			wantParts:        2,
-			wantStartsOfPart: []string{"Deine Aufgaben: Zorbs polieren.", "Dein Profil: zwei Hände."}},
-		{name: "no heading at all: the start of the text", text: filler, wantParts: 1, wantStartsOfPart: []string{"We like zorbs."}},
-		{name: "requirements only: the start of the text, then the requirements",
-			text:             filler + "Requirements: two hands.",
-			wantParts:        2,
-			wantStartsOfPart: []string{"We like zorbs.", "Requirements: two hands."}},
-		{name: "a clear heading wins over an earlier weak one",
-			text:             "In the role of a pioneer, you will love zorbs. " + filler + "Responsibilities: polish zorbs.",
-			wantParts:        1,
-			wantStartsOfPart: []string{"Responsibilities: polish zorbs."}},
-		{name: "a weak heading, when there is no clear one",
-			text:             filler + "In this role you polish zorbs. " + filler,
-			wantParts:        1,
-			wantStartsOfPart: []string{"In this role you polish zorbs."}},
-		{name: "emissions and a purpose are no headings",
-			text:             "Our purpose: zorbs without emissions. " + filler,
-			wantParts:        1,
-			wantStartsOfPart: []string{"Our purpose: zorbs without emissions."}},
-
-		// --- "remote" decides about the place ---
-		{name: "remote, outside the parts: a part of its own",
-			text:             "Your role: polish zorbs. " + filler + "Requirements: two hands. " + filler + "This is a fully remote position.",
-			wantParts:        3,
-			wantStartsOfPart: []string{"Your role: polish zorbs.", "Requirements: two hands."}},
-		{name: "remote, already in a part: not twice",
-			text:             "Your role: polish zorbs, fully remote. " + filler + "Remote means remote.",
-			wantParts:        1,
-			wantStartsOfPart: []string{"Your role: polish zorbs, fully remote."}},
-
-		{name: "line breaks become spaces", text: "Polish\n zorbs.", wantParts: 1, wantStartsOfPart: []string{"Polish zorbs."}},
-		{name: "no text", text: "", wantParts: 1, wantStartsOfPart: []string{""}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			parts := cutCheckText(tt.text)
-			if len(parts) != tt.wantParts {
-				t.Fatalf("%d parts, want %d: %q", len(parts), tt.wantParts, parts)
-			}
-			for i, want := range tt.wantStartsOfPart {
-				if !strings.HasPrefix(parts[i], want) {
-					t.Errorf("part %d = %q, want it to start with %q", i+1, parts[i], want)
-				}
-				if length := len([]rune(parts[i])); length > checkTextPartLength {
-					t.Errorf("part %d has %d characters, want at most %d", i+1, length, checkTextPartLength)
-				}
-			}
-		})
-	}
-
-	t.Run("the remote part shows the words around it", func(t *testing.T) {
-		parts := cutCheckText(filler + "Café: this is a fully Remote position in Freedonia. " + filler) // made up
-		last := parts[len(parts)-1]
-		if !strings.Contains(last, "Café: this is a fully Remote position in Freedonia.") || len([]rune(last)) > checkTextPartLength {
-			t.Errorf("last part = %q, want the sentence about remote work", last)
-		}
-	})
-	t.Run("cut in characters, not in bytes", func(t *testing.T) {
-		parts := cutCheckText(strings.Repeat("岗", checkTextPartLength+50))
-		if want := strings.Repeat("岗", checkTextPartLength); len(parts) != 1 || parts[0] != want {
-			t.Errorf("parts = %q, want the first %d characters whole", parts, checkTextPartLength)
-		}
-	})
-}
-
 // ---------------------------------------------------------------------------
 // 8. The real checker: what it sends
 // ---------------------------------------------------------------------------
 
+// testCheckProfile is the private profile these tests send. Made up.
+const testCheckProfile = "Wants to polish zorbs."
+
 // checkedJob is the job these tests send.
 var checkedJob = JobToCheck{Company: "Examplo Compute", Title: "Zorb Engineer", Text: "Your role: you polish zorbs."} // made up
 
-// newRealChecker writes profile to a file and builds the real checker.
-func newRealChecker(t *testing.T, model, profile string) RelevanceChecker {
+// newRealChecker builds the real checker with testCheckProfile.
+func newRealChecker(t *testing.T, model string) RelevanceChecker {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "relevance-profile.md")
-	if err := os.WriteFile(path, []byte(profile), 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), "score-profile.md")
+	if err := os.WriteFile(path, []byte(testCheckProfile+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	checker, _, err := NewAnthropicRelevanceChecker(model, path)
+	checker, err := NewAnthropicRelevanceChecker(model, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1061,18 +928,17 @@ func newRealChecker(t *testing.T, model, profile string) RelevanceChecker {
 }
 
 func TestRealChecker_Request(t *testing.T) {
-	profile := testCheckProfile
 	api := newFakeAnthropicAPI(t, http.StatusOK, fakeAnswerWith(t, func(answer map[string]any) {
 		answer["model"] = "claude-haiku-5-5"
-		answer["content"] = []any{textBlock(answerNoPlace)}
+		answer["content"] = []any{textBlock(answerDropped)}
 	}))
 
-	answer, err := newRealChecker(t, "", profile).CheckRelevance(context.Background(), checkedJob)
+	answer, err := newRealChecker(t, "").CheckRelevance(context.Background(), checkedJob)
 	if err != nil {
 		t.Fatalf("CheckRelevance: %v", err)
 	}
 
-	if answer.Text != answerNoPlace || answer.Model != "claude-haiku-5-5" || answer.PromptVersion != relevancePromptVersion(profile) {
+	if answer.Text != answerDropped || answer.Model != "claude-haiku-5-5" || answer.PromptVersion != "relevance-v5-"+profileHash(testCheckProfile) {
 		t.Errorf("answer = %+v, want the text, the model and the prompt version", answer)
 	}
 	request := api.lastSentRequest(t)
@@ -1080,9 +946,8 @@ func TestRealChecker_Request(t *testing.T) {
 		t.Errorf("model %q, effort %q, want the defaults claude-haiku-5-5 and low", request.Model, request.OutputConfig.Effort)
 	}
 	if len(request.System) != 1 || request.System[0].CacheControl.Type != "ephemeral" ||
-		!strings.HasPrefix(request.systemText(), relevancePrompt) || !strings.HasSuffix(request.systemText(), "- internship: Is it an internship?") ||
-		strings.Contains(request.systemText(), "places_fine") {
-		t.Errorf("system = %+v, want one block with the cache mark: the instructions, then the questions without the front matter", request.System)
+		request.systemText() != relevancePrompt+"\n<profile>\nWants to polish zorbs.\n</profile>\n" {
+		t.Errorf("system = %+v, want one block with the cache mark: the instructions, then the profile", request.System)
 	}
 	if got := request.userText(); got != formatCheckMessage(checkedJob) {
 		t.Errorf("user message = %q, want %q", got, formatCheckMessage(checkedJob))
@@ -1102,12 +967,16 @@ func TestRealChecker_Request(t *testing.T) {
 	if err := json.Unmarshal(request.OutputConfig.Format.Schema, &schema); err != nil {
 		t.Fatal(err)
 	}
-	fields := []string{"hands_on", "wanted_area", "other_profession", "other_it", "internship", "countries", "remote"}
-	if !slices.Equal(schema.Properties["hands_on"].Enum, []string{"yes", "no", "unclear"}) || schema.Properties["countries"].Type != "array" ||
-		!slices.Equal(schema.Required, fields) {
-		t.Errorf("schema = %s, want the replies yes, no or unclear, a list of countries, all required", request.OutputConfig.Format.Schema)
+	fields := []string{"work", "skills", "role", "level", "place", "deal_breaker"}
+	for _, name := range []string{"skills", "role", "level", "place"} {
+		if schema.Properties[name].Type != "integer" {
+			t.Errorf("%s has the type %q, want integer", name, schema.Properties[name].Type)
+		}
 	}
-	// The model writes the fields in this order: the questions, then the place.
+	if !slices.Equal(schema.Properties["deal_breaker"].Enum, []string{"yes", "no"}) || !slices.Equal(schema.Required, fields) {
+		t.Errorf("schema = %s, want deal_breaker yes or no, and every field required", request.OutputConfig.Format.Schema)
+	}
+	// The model writes the fields in this order.
 	for i := 1; i < len(fields); i++ {
 		if schemaText := string(request.OutputConfig.Format.Schema); strings.Index(schemaText, `"`+fields[i-1]+`"`) > strings.Index(schemaText, `"`+fields[i]+`"`) {
 			t.Errorf("schema has %s before %s: %s", fields[i], fields[i-1], schemaText)
@@ -1118,51 +987,75 @@ func TestRealChecker_Request(t *testing.T) {
 func TestRealChecker_ModelFromTheConfigAndErrors(t *testing.T) {
 	t.Run("the model of the config is asked", func(t *testing.T) {
 		api := newFakeAnthropicAPI(t, http.StatusOK, fakeAnswerWith(t, func(map[string]any) {}))
-		if _, err := newRealChecker(t, "claude-made-up-9", testCheckProfile).CheckRelevance(context.Background(), checkedJob); err != nil {
+		if _, err := newRealChecker(t, "claude-made-up-9").CheckRelevance(context.Background(), checkedJob); err != nil {
 			t.Fatal(err)
 		}
 		if got := api.lastSentRequest(t).Model; got != "claude-made-up-9" {
 			t.Errorf("model = %q, want claude-made-up-9", got)
 		}
 	})
-	t.Run("a refusal is an error for this job only", func(t *testing.T) {
-		newFakeAnthropicAPI(t, http.StatusOK, fakeAnswerWith(t, func(answer map[string]any) {
-			answer["stop_reason"], answer["content"] = "refusal", []any{}
-		}))
-		if _, err := newRealChecker(t, "", testCheckProfile).CheckRelevance(context.Background(), checkedJob); err == nil || errors.Is(err, ErrScoreSystemic) {
-			t.Errorf("err = %v, want one that is not systemic", err)
-		}
-	})
 	t.Run("a wrong API key is systemic", func(t *testing.T) {
 		newFakeAnthropicAPI(t, http.StatusUnauthorized, []byte(`{"type":"error","error":{"type":"made_up_error","message":"made up"}}`))
-		if _, err := newRealChecker(t, "", testCheckProfile).CheckRelevance(context.Background(), checkedJob); !errors.Is(err, ErrScoreSystemic) {
+		if _, err := newRealChecker(t, "").CheckRelevance(context.Background(), checkedJob); !errors.Is(err, ErrScoreSystemic) {
 			t.Errorf("err = %v, want one that wraps ErrScoreSystemic", err)
 		}
 	})
-	t.Run("a missing, empty or broken profile is an error that names the file", func(t *testing.T) {
-		emptyPath, brokenPath := filepath.Join(t.TempDir(), "empty.md"), filepath.Join(t.TempDir(), "broken.md")
+	t.Run("a missing or empty profile is an error that names the file", func(t *testing.T) {
+		emptyPath := filepath.Join(t.TempDir(), "empty.md")
 		if err := os.WriteFile(emptyPath, []byte(" \n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(brokenPath, []byte("Wants to polish zorbs."), 0o600); err != nil { // made up
-			t.Fatal(err)
-		}
-		for _, path := range []string{emptyPath, brokenPath, filepath.Join(t.TempDir(), "missing.md")} {
-			if _, _, err := NewAnthropicRelevanceChecker("", path); err == nil || !strings.Contains(err.Error(), path) {
+		for _, path := range []string{emptyPath, filepath.Join(t.TempDir(), "missing.md")} {
+			if _, err := NewAnthropicRelevanceChecker("", path); err == nil || !strings.Contains(err.Error(), path) {
 				t.Errorf("err = %v, want one that names %s", err, path)
 			}
 		}
 	})
 }
 
+// The model declines job 1, as it did with a real job in the defence
+// industry; Haiku has no other model to fall back to. The job keeps waiting,
+// and job 2 is checked and scored.
+func TestRealChecker_ARefusalIsAFailedCheckOfThatJobOnly(t *testing.T) {
+	refusal := fakeAnswerWith(t, func(answer map[string]any) {
+		answer["stop_reason"], answer["content"] = "refusal", []any{}
+	})
+	passed := fakeAnswerWith(t, func(answer map[string]any) { answer["content"] = []any{textBlock(answerPassed)} })
+	startFakeAnthropicAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		request, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("fake API: read request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(request), scoreTitleOf(1)) {
+			w.Write(refusal)
+			return
+		}
+		w.Write(passed)
+	})
+	db := newTestDB(t)
+	ids := addScoreJobs(t, db, addScoreCompany(t, db), 1, 2, scoreJob{})
+	scorer := newFakeScorer()
+	captureLog(t)
+
+	runRelevanceStage(t, db, relevanceConfig(newRealChecker(t, ""), scorer), scoreNow)
+
+	refused := getRelevanceRow(t, db, ids[0])
+	if !strings.Contains(refused.Error, "refused") {
+		t.Errorf("error = %q, want it to say that the model refused", refused.Error)
+	}
+	refused.Error = ""
+	wantRelevanceRow(t, "job 1", refused, relevanceRow{State: "detailed", Failures: 1})
+	wantRelevanceRow(t, "job 2", getRelevanceRow(t, db, ids[1]), relevanceRow{State: "scored", Verdict: "passed", Score: predicted(7.9)})
+	wantCallsInOrder(t, scorer, 2)
+}
+
 // relevanceRequestHashes pins what one relevancePromptPrefix stands for,
-// like scoreRequestHashes: edited relevance_v2.md or checkSchema?
+// like scoreRequestHashes: edited relevance_v5.md or checkSchema?
 // Raise the prefix and add a line here; never change a line.
 var relevanceRequestHashes = map[string]scoreRequestHash{
-	"relevance-v1-": {prompt: "e892bb32d5732b7a3c7a9a49054d9ecce7d9fa3943c51ea9eeae39aa7356e557",
-		schema: "55eed7594c32d41f9e1b23b7c50085aff9dca52302b862110123609e25a2a23a"},
-	"relevance-v2-": {prompt: "0a0bc4f5fb5c9bb27a981106bc938430004a77b19f13813d5f4d8e871b2a78ea",
-		schema: "f5996724b78f60e8d0ffa4777a880cdac1aee96a675b804b058db6c741351a4e"},
+	"relevance-v5-": {prompt: "f58e86236116d5db2c1456f61225758701817401069dbc5d817044a1bf4b7fef",
+		schema: "c53a5b485d7b548a850454919ebbf3a355214fc4ca422ad0ac631ae32a924116"},
 }
 
 func TestRelevanceRequest_EditNeedsANewPromptVersion(t *testing.T) {
@@ -1176,7 +1069,7 @@ func TestRelevanceRequest_EditNeedsANewPromptVersion(t *testing.T) {
 	}
 	got := scoreRequestHash{prompt: hashOf([]byte(relevancePrompt)), schema: hashOf(schemaJSON)}
 	if want := relevanceRequestHashes[relevancePromptPrefix]; got != want {
-		t.Errorf("relevance_v2.md and checkSchema have the hashes\n  %+v\nbut %q is pinned to\n  %+v\n"+
+		t.Errorf("relevance_v5.md and checkSchema have the hashes\n  %+v\nbut %q is pinned to\n  %+v\n"+
 			"raise relevancePromptPrefix in relevance.go and add the new prefix and hashes to relevanceRequestHashes", got, relevancePromptPrefix, want)
 	}
 }

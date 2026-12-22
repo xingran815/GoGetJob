@@ -72,7 +72,7 @@ func RunScoreDebug(ctx context.Context, db *sql.DB, cfg ScoreConfig, jobIDs []in
 // state change, no alert, nothing for the cap per day.
 //
 // The relevance check comes first (debugRelevance). The job is scored
-// whatever the verdict is: the debug run shows both answers.
+// whatever score it predicts: the debug run shows both answers.
 //
 // What went wrong with this job is in outcome.err. stopErr is an error that
 // every following job would hit too.
@@ -103,13 +103,13 @@ func debugOneJob(ctx context.Context, db *sql.DB, cfg ScoreConfig, jobID int64, 
 }
 
 // debugRelevance sends one job to the relevance checker, prints the call
-// and writes its score_calls row with is_debug = 1. The verdict and a
-// failed check are only printed. It returns an error that every following
+// and writes its score_calls row with is_debug = 1. The predicted score and
+// a failed check are only printed. It returns an error that every following
 // job would hit too.
 func debugRelevance(ctx context.Context, db *sql.DB, cfg ScoreConfig, job detailedJob, now time.Time, out io.Writer) error {
 	outcome := checkOneJob(ctx, job, cfg)
 	outcome.call.isDebug = true
-	printRelevanceDebug(out, outcome) // first: a failed save must not hide a paid call
+	printRelevanceDebug(out, outcome, cfg.Relevance.MinScore) // first: a failed save must not hide a paid call
 	if err := saveScoreCall(ctx, db, outcome, noScoresRow, now.UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
@@ -142,17 +142,18 @@ func loadJobToScore(ctx context.Context, db *sql.DB, jobID int64) (detailedJob, 
 	return job, nil
 }
 
-// printRelevanceDebug prints one relevance check: the verdict (or the
-// error), what was asked for, what the model read, and the call's facts.
-func printRelevanceDebug(out io.Writer, outcome scoreOutcome) {
+// printRelevanceDebug prints one relevance check: the predicted score and
+// what poll does with it (or the error), what was asked for, what the model
+// read, and the call's facts.
+func printRelevanceDebug(out io.Writer, outcome scoreOutcome, minScore float64) {
 	fmt.Fprintln(out, "== relevance check ==")
-	switch relevance := outcome.relevance; {
+	switch answer := outcome.relevance; {
 	case outcome.err != nil:
 		printField(out, "error", outcome.err.Error())
-	case relevance.Verdict == relevanceNo:
-		printField(out, "verdict", fmt.Sprintf("%s (%s): poll drops this job", relevance.Verdict, relevance.Reason))
+	case answer.PredictedScore < minScore:
+		printField(out, "predicted", fmt.Sprintf("%.2f, below the cut line %g: poll drops this job (%s)", answer.PredictedScore, minScore, answer.dropReason()))
 	default:
-		printField(out, "verdict", string(relevance.Verdict))
+		printField(out, "predicted", fmt.Sprintf("%.2f, the cut line is %g: poll scores this job", answer.PredictedScore, minScore))
 	}
 	printRequest(out, outcome)
 	printCallFacts(out, outcome)

@@ -6,8 +6,8 @@ package match
 //
 // The stage looks at every job in state 'detailed' that is still listed
 // (delisted_at IS NULL) and has attempts < 3, best rank first, then newest
-// first (#40, rank_test.go); with the relevance check on, its "yes" goes
-// before all (#69, relevance_test.go). Rules these tests check, from #28
+// first (#40, rank_test.go); with the relevance check on, the highest
+// predicted score goes before both (#69, relevance_test.go). Rules these tests check, from #28
 // unless a line names another source:
 //
 //   - allowed calls = the smaller of the cap per run and (the cap per day −

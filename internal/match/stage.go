@@ -4,7 +4,7 @@
 //
 //	new ──RunPrefilter──▶ kept ──RunDetail──▶ detailed ──RunScore──▶ scored ──RunNotify──▶ notified
 //	          │                                               │
-//	          └──▶ filtered_out ◀── a clear "no" of the relevance check
+//	          └──▶ filtered_out ◀── a low score predicted by the relevance check
 //
 // This file holds the states and the stage functions. The work of each
 // stage is in its own file: prefilter.go, detail.go, score_stage.go and
@@ -155,10 +155,10 @@ func RunDetail(ctx context.Context, db *sql.DB, cfg DetailConfig, now time.Time)
 
 // RunScore is the scoring stage. First the relevance check, unless it is
 // switched off (cfg.Relevance.Checker nil): runRelevanceCheck drops the jobs
-// that are clearly not worth a scoring call. Jobs without a verdict wait.
+// whose predicted score is below the cut line. Jobs without a verdict wait.
 //
 // Then the listed jobs left in state 'detailed' go to cfg.Scorer, one call
-// per job: a "yes" of the relevance check first, then highest rank
+// per job: highest predicted score first, then highest rank
 // (cfg.BoostWords, see rankJob), then newest (compareScoreOrder). At most
 // cfg.MaxPerRun calls, and at most cfg.MaxPerDay calls in 24 hours, failed
 // ones included (allowedCalls). A job with maxScoreAttempts
@@ -226,7 +226,7 @@ func scoreQueue(ctx context.Context, db *sql.DB, cfg ScoreConfig, queue jobQueue
 		log.Print("match: score order=newest: no boost words; add boost: to the word list file to score likely matches first")
 	}
 	// Load first, call after: the rows are closed before the first call.
-	jobs, err := loadDetailedJobs(ctx, db, queue, allowed, cfg.BoostWords)
+	jobs, err := loadDetailedJobs(ctx, db, queue, allowed, cfg)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,12 @@
 package match
 
 // The relevance check in the scoring stage (issue #69): a cheap model reads
-// the start of each new job, and only a clear "no" drops it. The rules and
-// their tests are at the top of relevance_test.go.
+// each new job and predicts the score the scorer would give. A job below
+// the cut line (RelevanceConfig.MinScore) is dropped. The rules and their
+// tests are at the top of relevance_test.go.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -12,10 +14,12 @@ import (
 	"time"
 )
 
-// DefaultRelevanceMaxPerRun is score.relevance.max_per_run when config.yaml
-// sets none. About 1 of 5 checked jobs passes, so 500 checks feed about 100
-// scoring calls.
-const DefaultRelevanceMaxPerRun = 500
+// Defaults of the score.relevance.* keys in config.yaml, used when the file
+// sets none.
+const (
+	DefaultRelevanceMinScore  = 5.0 // the cut line
+	DefaultRelevanceMaxPerRun = 500 // checks in one run
+)
 
 // relevanceWorkers is how many checks run at the same time.
 const relevanceWorkers = 4
@@ -32,15 +36,18 @@ const maxRelevanceFailuresInARow = 10
 // goes to the scorer unchecked: the check must not lose a job.
 const maxRelevanceAttempts = 3
 
-// relevanceFailed is relevance_verdict after maxRelevanceAttempts failed
-// checks. No model sends it.
-const relevanceFailed relevanceVerdict = "failed"
+// Values of applications.relevance_verdict; NULL = not checked yet.
+const (
+	relevanceDropped = "dropped" // the predicted score is below the cut line
+	relevancePassed  = "passed"  // ready for the scorer
+	relevanceFailed  = "failed"  // maxRelevanceAttempts failed checks: ready for the scorer, unchecked
+)
 
-// RelevanceChecker asks a cheap model short questions about one job; the
-// stage decides with the replies (decodeRelevance) whether the job is worth
-// a scoring call. anthropicChecker is the real one. It answers like a Scorer: the
-// answer text as it came and the call's facts, also with an error, and an
-// error that wraps ErrScoreSystemic stops the check for this run.
+// RelevanceChecker asks a cheap model to predict the score of one job; the
+// stage reads the answer (decodeRelevance) and decides. anthropicChecker is
+// the real one. It answers like a Scorer: the answer text as it came and the
+// call's facts, also with an error, and an error that wraps
+// ErrScoreSystemic stops the check for this run.
 type RelevanceChecker interface {
 	CheckRelevance(ctx context.Context, job JobToCheck) (ScoreAnswer, error)
 }
@@ -52,14 +59,14 @@ type JobToCheck struct {
 	Location       string   // jobs.location; "" = unknown
 	EmploymentType string   // jobs.employment_type; "" = unknown
 	Departments    []string // jobs.departments; nil = unknown
-	Text           string   // jobs.description; the model reads only parts of it (cutCheckText)
+	Text           string   // jobs.description; the model reads its first maxCheckTextLength characters
 }
 
 // RelevanceConfig is what the relevance check needs for one run: the
 // checker and the score.relevance.* keys of config.yaml.
 type RelevanceConfig struct {
 	Checker   RelevanceChecker // who checks; nil = switched off: every job goes to the scorer
-	Places    RelevancePlaces  // the country lists of the private profile, for the place rule
+	MinScore  float64          // the cut line, 0 to 10: a job with a lower predicted score is dropped; 0 = none is
 	MaxPerRun int              // most checks in one run; they do not count for ScoreConfig.MaxPerDay
 }
 
@@ -81,8 +88,8 @@ type relevanceCounts struct {
 //	match: relevance checked=N dropped=N passed=N failed=N waiting=N top: "check: place"=N, …
 //
 //	checked  dropped + passed + failed
-//	dropped  a clear "no"; now 'filtered_out' with a reason
-//	passed   "maybe" or "yes"; ready for the scorer
+//	dropped  predicted score below the cut line; now 'filtered_out' with a reason
+//	passed   every other predicted score; ready for the scorer
 //	failed   failed calls and broken answers; the job waits for the next run
 //	waiting  jobs the cap kept out of this run
 func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, changedAt string) error {
@@ -90,7 +97,7 @@ func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, changed
 	if err != nil {
 		return err
 	}
-	jobs, err := loadDetailedJobs(ctx, db, queueUnchecked, cfg.Relevance.MaxPerRun, cfg.BoostWords)
+	jobs, err := loadDetailedJobs(ctx, db, queueUnchecked, cfg.Relevance.MaxPerRun, cfg)
 	if err != nil {
 		return err
 	}
@@ -98,7 +105,9 @@ func runRelevanceCheck(ctx context.Context, db *sql.DB, cfg ScoreConfig, changed
 	counts := relevanceCounts{dropCountByReason: map[string]int{}}
 	err = callForJobs(ctx, jobs, relevanceWorkers,
 		func(callCtx context.Context, job detailedJob) scoreOutcome { return checkOneJob(callCtx, job, cfg) },
-		func(outcome scoreOutcome) error { return saveRelevance(ctx, db, outcome, &counts, changedAt) })
+		func(outcome scoreOutcome) error {
+			return saveRelevance(ctx, db, outcome, cfg.Relevance.MinScore, &counts, changedAt)
+		})
 
 	// max: a job can turn 'detailed' between the count and the load.
 	waiting := max(0, unchecked-len(jobs))
@@ -128,7 +137,7 @@ func checkOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 		call: callRecord{isSent: true, isRelevanceCheck: true, answer: answer, duration: time.Since(start)},
 	}
 	if err == nil {
-		outcome.relevance, err = decodeRelevance(answer.Text, cfg.Relevance.Places)
+		outcome.relevance, err = decodeRelevance(answer.Text, cfg.Weights)
 	}
 	if err != nil {
 		outcome.err = fmt.Errorf("relevance check: %w", err)
@@ -142,18 +151,18 @@ func checkOneJob(ctx context.Context, job detailedJob, cfg ScoreConfig) scoreOut
 //	a systemic error, or cut off by the stop → row unchanged (saveCallOnly)
 //	the call failed, or a broken answer      → stays 'detailed', relevance_attempts + 1,
 //	                                           error saved; the 3rd time verdict 'failed'
-//	no                                       → 'filtered_out', reason "check: …"
-//	maybe, yes                               → stays 'detailed', ready for the scorer
+//	predicted score below minScore           → 'filtered_out', reason "check: …"
+//	any other predicted score                → stays 'detailed', ready for the scorer
 //
 // In every line the call also gets its score_calls row (saveScoreCall). It
 // returns an error only when the check must stop: a systemic error, a
 // database error, or maxRelevanceFailuresInARow failures in a row.
-func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts *relevanceCounts, changedAt string) error {
+func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, minScore float64, counts *relevanceCounts, changedAt string) error {
 	if outcome.isNotTheJobsFault() {
 		return saveCallOnly(ctx, db, outcome, changedAt)
 	}
 
-	jobID, verdict := outcome.job.ID, outcome.relevance.Verdict
+	jobID, answer := outcome.job.ID, outcome.relevance
 	counts.failuresInARow++
 	if outcome.err == nil {
 		counts.failuresInARow = 0
@@ -164,14 +173,13 @@ func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts
 		counts.failed++
 		log.Printf("match: relevance failed job=%d attempt=%d of %d: %v", jobID, outcome.job.RelevanceAttempts+1, maxRelevanceAttempts, outcome.err)
 		err = saveRelevanceFailure(ctx, db, jobID, outcome.err, changedAt)
-	case verdict == relevanceNo:
-		reason := "check: " + outcome.relevance.Reason
+	case answer.PredictedScore < minScore:
 		counts.dropped++
-		counts.dropCountByReason[reason]++
-		err = dropIrrelevantJob(ctx, db, jobID, reason, changedAt)
+		counts.dropCountByReason[answer.dropReason()]++
+		err = dropIrrelevantJob(ctx, db, jobID, answer, changedAt)
 	default:
 		counts.passed++
-		err = saveRelevancePass(ctx, db, jobID, verdict)
+		err = saveRelevancePass(ctx, db, jobID, answer.PredictedScore)
 	}
 	if err != nil {
 		return err
@@ -184,6 +192,11 @@ func saveRelevance(ctx context.Context, db *sql.DB, outcome scoreOutcome, counts
 			counts.failuresInARow, jobID, ErrScoreSystemic, outcome.err)
 	}
 	return nil
+}
+
+// dropReason is applications.reason of a dropped job, e.g. "check: place".
+func (answer relevanceAnswer) dropReason() string {
+	return "check: " + cmp.Or(answer.ruledOutBy(), "poor fit")
 }
 
 // The three updates below keep the guard "AND state = stateDetailed": a job
@@ -208,12 +221,12 @@ func saveRelevanceFailure(ctx context.Context, db *sql.DB, jobID int64, checkErr
 }
 
 // dropIrrelevantJob moves a job to 'filtered_out', where its reason stays visible.
-func dropIrrelevantJob(ctx context.Context, db *sql.DB, jobID int64, reason, changedAt string) error {
+func dropIrrelevantJob(ctx context.Context, db *sql.DB, jobID int64, answer relevanceAnswer, changedAt string) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications
-		SET state = ?, reason = ?, state_changed_at = ?, relevance_verdict = ?, error = NULL
+		SET state = ?, reason = ?, state_changed_at = ?, relevance_verdict = ?, relevance_score = ?, error = NULL
 		WHERE job_id = ? AND state = ?`,
-		stateFilteredOut, reason, changedAt, relevanceNo, jobID, stateDetailed)
+		stateFilteredOut, answer.dropReason(), changedAt, relevanceDropped, answer.PredictedScore, jobID, stateDetailed)
 	if err != nil {
 		return fmt.Errorf("score: drop irrelevant job %d: %w", jobID, err)
 	}
@@ -221,12 +234,12 @@ func dropIrrelevantJob(ctx context.Context, db *sql.DB, jobID int64, reason, cha
 }
 
 // saveRelevancePass records that a job is ready for the scorer.
-func saveRelevancePass(ctx context.Context, db *sql.DB, jobID int64, verdict relevanceVerdict) error {
+func saveRelevancePass(ctx context.Context, db *sql.DB, jobID int64, predictedScore float64) error {
 	_, err := db.ExecContext(ctx, `
 		UPDATE applications
-		SET relevance_verdict = ?, error = NULL
+		SET relevance_verdict = ?, relevance_score = ?, error = NULL
 		WHERE job_id = ? AND state = ?`,
-		verdict, jobID, stateDetailed)
+		relevancePassed, predictedScore, jobID, stateDetailed)
 	if err != nil {
 		return fmt.Errorf("score: save relevance of job %d: %w", jobID, err)
 	}

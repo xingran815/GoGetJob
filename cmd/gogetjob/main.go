@@ -34,9 +34,8 @@ func main() {
 	configPath := flag.String("config", "config.yaml", "path to the YAML config (optional)")
 	prefilterPath := flag.String("prefilter", "profile/prefilter.yaml", "path to the pre-filter word lists (private)")
 	scoreProfilePath := flag.String("score-profile", "profile/score-profile.md", "path to the profile jobs are scored against (private; read only when ANTHROPIC_API_KEY is set)")
-	relevanceProfilePath := flag.String("relevance-profile", "profile/relevance-profile.md", "path to the profile of the relevance check (private; read only when ANTHROPIC_API_KEY is set and score.relevance.enabled is not false)")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] [-relevance-profile path] <migrate|poll|score|notify|company|serve>")
+		fmt.Fprintln(os.Stderr, "usage: gogetjob [-db path] [-config path] [-prefilter path] [-score-profile path] <migrate|poll|score|notify|company|serve>")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] poll [-stages "+allStageNames+"]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] score -job N[,N...]")
 		fmt.Fprintln(os.Stderr, "       gogetjob [flags] notify -job N")
@@ -104,7 +103,7 @@ func main() {
 				log.Fatal(err)
 			}
 			// The same for the relevance check; nil: every job is scored.
-			scoreCfg.Relevance.Checker, scoreCfg.Relevance.Places, err = buildRelevanceChecker(*configPath, *relevanceProfilePath)
+			scoreCfg.Relevance.Checker, err = buildRelevanceChecker(*configPath, *scoreProfilePath)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -135,7 +134,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "score":
-		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, *relevanceProfilePath, scoreJobIDs, os.Stdout); err != nil {
+		if err := runScoreDebug(context.Background(), db, *configPath, *scoreProfilePath, scoreJobIDs, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 	case "notify":

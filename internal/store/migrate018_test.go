@@ -35,26 +35,29 @@ func TestMigrate018_RelevanceColumnsOnADatabaseWithRows(t *testing.T) {
 	})
 
 	// Sent back to 'detailed' by hand (docs/queries/redo-*.sql), it is
-	// scored again: the check must not drop a job that has a score.
+	// scored again: the check must not drop a job that has a score. It has
+	// no predicted score.
 	t.Run("a scored job counts as passed, its old call as a scoring call", func(t *testing.T) {
 		var state, userMessage string
 		var verdict sql.NullString
+		var predictedScore sql.NullFloat64
 		var attempts, isRelevanceCheck int
 		err := db.QueryRow(`
-			SELECT a.state, a.relevance_verdict, a.relevance_attempts, c.user_message, c.is_relevance_check
+			SELECT a.state, a.relevance_verdict, a.relevance_score, a.relevance_attempts, c.user_message, c.is_relevance_check
 			FROM applications a
 			JOIN score_calls c ON c.job_id = a.job_id
-			WHERE a.job_id = 1`).Scan(&state, &verdict, &attempts, &userMessage, &isRelevanceCheck)
+			WHERE a.job_id = 1`).Scan(&state, &verdict, &predictedScore, &attempts, &userMessage, &isRelevanceCheck)
 		if err != nil || state != "scored" || userMessage != "Company: Acme" {
 			t.Errorf("old rows: state %q, user_message %q, err %v; want them unchanged", state, userMessage, err)
 		}
-		if verdict.String != "maybe" || attempts != 0 || isRelevanceCheck != 0 {
-			t.Errorf("relevance_verdict %v, relevance_attempts %d, is_relevance_check %d; want maybe, 0, 0", verdict, attempts, isRelevanceCheck)
+		if verdict.String != "passed" || predictedScore.Valid || attempts != 0 || isRelevanceCheck != 0 {
+			t.Errorf("relevance_verdict %v, relevance_score %v, relevance_attempts %d, is_relevance_check %d; want passed, NULL, 0, 0",
+				verdict, predictedScore, attempts, isRelevanceCheck)
 		}
 	})
 
-	t.Run("the verdicts are no, maybe, yes and failed", func(t *testing.T) {
-		for _, verdict := range []string{"no", "maybe", "yes", "failed"} {
+	t.Run("the verdicts are dropped, passed and failed", func(t *testing.T) {
+		for _, verdict := range []string{"dropped", "passed", "failed"} {
 			mustExec(t, db, `UPDATE applications SET relevance_verdict = ? WHERE job_id = 1`, verdict)
 		}
 		if _, err := db.Exec(`UPDATE applications SET relevance_verdict = 'perhaps' WHERE job_id = 1`); err == nil {

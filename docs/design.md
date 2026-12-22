@@ -47,7 +47,7 @@ form ─▶ slug check, already in the list? ─▶ one read in the background �
 - **scores** — job_id, per-category scores, overall, reasoning, fits, gap,
   salary_estimate, model, prompt_version, created_at
 - **applications** — job_id, state, state_changed_at, error, attempts, reason,
-  relevance_verdict, relevance_attempts
+  relevance_verdict, relevance_score, relevance_attempts
   - reason: why a job is `filtered_out` (`location: US only`, or `check: place`
     from the relevance check, #69), or why a `notified` one had no alert of its
     own (`same job as 4812`, #68)
@@ -172,8 +172,8 @@ LLM call; extra requests go only to jobs that survive the cheap filter.
 3. single-job fetch        survivors only, once per new or changed job
         │                  Greenhouse only (Ashby's list already has everything)
         │
-4. relevance check         a cheap model drops only a clear "no" (#69)
-        │                  title, place, a few short pieces of the text
+4. relevance check         a cheap model predicts the score (#69);
+        │                  a job below the cut line is dropped
         │
 5. strict filters + score  may use the detail data; then the LLM
         │
@@ -193,25 +193,33 @@ Rules:
   `new → filtered_out` or `new → kept → detailed → scored`
   (`kept`: passed the pre-filter, waits for its description).
 - **The relevance check is loose too** (#69). 83 % of the jobs that reach
-  the scoring stage are not relevant, and a scoring call costs more than
-  100 times as much as a check. So a cheap model (Haiku) answers first:
+  the scoring stage are not relevant, and a scoring call costs many times as
+  much as a check. So a cheap model (Haiku) reads each job first, with the
+  same profile as the scorer, and predicts its four scores:
 
   ```
-  detailed ──check──▶ no          → filtered_out, reason "check: place"
-                  ├─▶ maybe, yes  → scoring call ("yes" first, same caps)
-                  └─▶ failed      → waits; after 3 failed checks: scoring call
+  detailed ──check──▶ below the cut line → filtered_out, reason "check: place"
+                  ├─▶ any other score    → scoring call (highest first, same caps)
+                  └─▶ failed             → waits; after 3 failed checks: scoring call
   ```
 
-  - When unsure it must answer `maybe`. A broken answer drops nothing.
-  - `yes` jobs are scored before `maybe` jobs (then by boost rank, then
-    newest): the `yes` jobs hold almost all good matches, so the caps on
-    scoring calls go to them first.
+  - Go computes the predicted score like `overall`, with the same weights. A
+    job that Haiku marks as ruled out (place 0 to 2, level 0 to 2, or a
+    stated deal-breaker) loses 1 point. Not the scorer's cap at 3: the mark
+    is sometimes wrong, and a promising job must still reach the scorer.
+  - One number decides, the cut line `score.relevance.min_score`. Lower:
+    fewer good jobs lost, more scoring calls.
+  - The reason of a drop names the first mark: `check: place`, `check: level`
+    or `check: deal-breaker`; else `check: poor fit`.
+  - A broken answer or a refusal is a failed check: it drops nothing.
+  - Scoring order: predicted score, then boost rank, then newest. A job
+    without a predicted score counts as on the cut line.
   - 10 failures in a row stop the check for this run; jobs that have
     passed are still scored.
-  - One check per job (`applications.relevance_verdict`); a changed
-    posting is checked again. The checks have their own cap per run.
-  - The instructions are in `internal/match/relevance_v1.md`. What the
-    owner wants is private: `profile/relevance-profile.md`.
+  - One check per job (`applications.relevance_verdict` and
+    `relevance_score`); a changed posting is checked again. The checks have
+    their own cap per run.
+  - The instructions are in `internal/match/relevance_v5.md`.
 - **A failed detail fetch loses nothing.** The job stays waiting and is
   retried next poll, like the delisting rule: a failure never changes a
   decision.
