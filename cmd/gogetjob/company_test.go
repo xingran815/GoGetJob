@@ -98,10 +98,6 @@ func TestRunCompany_AddChecksTheSlugWithTheSource(t *testing.T) {
 	}
 }
 
-// The jsonld slug is the board's https list URL; `company add` refuses
-// anything else before it stores a company or sends a request. A stored
-// board's list is asked for once; here that request fails, and the company
-// stays stored.
 // "Acme" and "acme" are one host, so one board: the second add is refused.
 func TestRunCompany_AddKnowsABoardInAnotherSpelling(t *testing.T) {
 	db := newTestDB(t)
@@ -121,6 +117,10 @@ func TestRunCompany_AddKnowsABoardInAnotherSpelling(t *testing.T) {
 	}
 }
 
+// The jsonld slug is the board's https list URL; `company add` refuses
+// anything else before it stores a company or sends a request. A stored
+// board's list is asked for once; here that request fails, and the company
+// stays stored.
 func TestRunCompany_AddChecksTheJSONLDSlug(t *testing.T) {
 	tests := []struct {
 		name       string

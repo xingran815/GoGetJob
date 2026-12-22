@@ -289,6 +289,13 @@ func (w *Workday) CountJobs(ctx context.Context, slug string) (int, error) {
 	if err := firstPage.checkPaths(); err != nil {
 		return 0, fmt.Errorf("workday %s: %w", slug, err)
 	}
+	// readAllPages refuses these totals too: the poll could not read the board.
+	if firstPage.Total < 0 {
+		return 0, fmt.Errorf("workday %s: the first page says total %d, which is not a count", slug, firstPage.Total)
+	}
+	if len(firstPage.JobPostings) == 0 && firstPage.Total > 0 {
+		return 0, fmt.Errorf("workday %s: empty first page, but total is %d", slug, firstPage.Total)
+	}
 	return firstPage.Total, nil
 }
 
