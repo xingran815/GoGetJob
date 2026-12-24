@@ -472,9 +472,7 @@ func TestMigrate015_KeepsEveryRow(t *testing.T) {
 	mustSaveFeedback(t, db, Feedback{JobID: 1, Verdict: VerdictLike})
 	before := dumpTables(t, db)
 
-	if err := Migrate(db); err != nil {
-		t.Fatalf("Migrate (015): %v", err)
-	}
+	applyMigration(t, db, "migrations/015_candidates.sql")
 
 	after := dumpTables(t, db)
 	delete(before, "schema_migrations") // gets one more row
