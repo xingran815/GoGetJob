@@ -173,6 +173,8 @@ unsupported                              no client for its ATS; never vetted
 | `ApproveCandidate`, `SkipCandidate` | `ask`, `approved`, `skipped` | `approved`, `skipped` |
 | `MarkCandidateAdded` | `approved` | `added`, with `company_id` |
 
+- `gogetjob discover import <file>` adds the boards of a list with
+  `AddCandidate` (#98), `source` = `file:<file name>`. It sends no request.
 - Every other change is refused, and the row stays as it is.
 - `approved` with `decided_at` = the owner said so: no vet changes it. Without
   `decided_at` only a vet said so.

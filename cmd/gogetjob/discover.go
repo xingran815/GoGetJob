@@ -1,0 +1,170 @@
+package main
+
+// `gogetjob discover ...` finds job boards for the company list. So far it
+// has one command, `import` (issue #98); the rules and their tests are in
+// discover_test.go.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"gogetjob/internal/board"
+	"gogetjob/internal/source"
+	"gogetjob/internal/store"
+)
+
+// maxBoardFieldLength is the limit of a slug and of a name, in characters, as
+// in the form of the web UI.
+const maxBoardFieldLength = 500
+
+const discoverUsage = `usage:
+  gogetjob discover import <file>   load a list of job boards as candidates; sends no request
+                                    (one board per line: <ats> <slug> [name ...], as in docs/boards.example.txt)`
+
+// runDiscover handles `gogetjob discover ...`. args are the words after
+// "discover". sources are the ATS clients, which check the form of a slug.
+// What it prints goes to out (main: os.Stdout).
+func runDiscover(ctx context.Context, db *sql.DB, sources map[string]source.Source, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(discoverUsage)
+	}
+	if args[0] != "import" {
+		return fmt.Errorf("unknown discover command %q\n%s", args[0], discoverUsage)
+	}
+	if len(args) != 2 {
+		return errors.New(discoverUsage)
+	}
+	summary, err := importBoards(ctx, db, sources, args[1], time.Now())
+	if err != nil {
+		return fmt.Errorf("discover import: %w", err)
+	}
+	summary.print(out)
+	return nil
+}
+
+// importSummary says what became of the boards of one file.
+type importSummary struct {
+	Added            int      // new candidates
+	AlreadyCompany   int      // in the company list already
+	AlreadyCandidate int      // a candidate already, also by an earlier line of the file
+	InvalidLines     []string // `line 17: unknown ats "greenhous"`
+}
+
+// print writes the numbers in one line, then one line per invalid line.
+func (summary importSummary) print(out io.Writer) {
+	fmt.Fprintf(out, "discover import: added=%d company=%d candidate=%d invalid=%d\n",
+		summary.Added, summary.AlreadyCompany, summary.AlreadyCandidate, len(summary.InvalidLines))
+	for _, invalidLine := range summary.InvalidLines {
+		fmt.Fprintln(out, invalidLine)
+	}
+}
+
+// importBoards adds the boards listed in the file at path as candidates
+// found at now. An invalid line is only reported. A database error stops the
+// import: the boards before it stay, and a second import adds the rest.
+func importBoards(ctx context.Context, db *sql.DB, sources map[string]source.Source, path string, now time.Time) (importSummary, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return importSummary{}, err
+	}
+	text := strings.TrimPrefix(string(content), "\ufeff") // the byte order mark some Windows editors write
+
+	var summary importSummary
+	lineNumber := 0
+	for line := range strings.Lines(text) {
+		lineNumber++
+		words := splitBoardLine(line)
+		if len(words) == 0 {
+			continue
+		}
+		if len(words) >= 2 {
+			words[1] = board.CleanSlug(words[0], words[1]) // the spelling that `company add` saves
+		}
+		if err := checkBoardWords(sources, words); err != nil {
+			summary.InvalidLines = append(summary.InvalidLines, fmt.Sprintf("line %d: %v", lineNumber, err))
+			continue
+		}
+		answer, err := store.AddCandidate(ctx, db, store.NewCandidate{
+			ATS:    words[0],
+			Slug:   words[1],
+			Name:   removeHiddenCharacters(strings.Join(words[2:], " ")),
+			Source: "file:" + filepath.Base(path),
+		}, now)
+		if err != nil {
+			return importSummary{}, fmt.Errorf("line %d: %w", lineNumber, err)
+		}
+		switch answer {
+		case store.NewlyInserted:
+			summary.Added++
+		case store.AlreadyCompany:
+			summary.AlreadyCompany++
+		case store.AlreadyCandidate:
+			summary.AlreadyCandidate++
+		}
+	}
+	return summary, nil
+}
+
+// splitBoardLine returns the words of a line without its comment, which
+// begins at a word that starts with "#". A "#" inside a word is part of it:
+//
+//	"jsonld https://jobs.example.com/all#/job/ Example  # by hand"
+//	→ ["jsonld" "https://jobs.example.com/all#/job/" "Example"]
+func splitBoardLine(line string) []string {
+	words := strings.Fields(line)
+	commentStart := slices.IndexFunc(words, func(word string) bool { return strings.HasPrefix(word, "#") })
+	if commentStart >= 0 {
+		return words[:commentStart]
+	}
+	return words
+}
+
+// checkBoardWords returns what is wrong with the words of one line:
+// <ats> <slug> [name ...]. It sends no request.
+func checkBoardWords(sources map[string]source.Source, words []string) error {
+	if len(words) < 2 {
+		return errors.New("the slug is missing, want <ats> <slug> [name ...]")
+	}
+	ats, slug, name := words[0], words[1], strings.Join(words[2:], " ")
+	if !slices.Contains(store.KnownATS(), ats) {
+		return fmt.Errorf("%w %q", store.ErrUnknownATS, ats)
+	}
+	if utf8.RuneCountInString(slug) > maxBoardFieldLength || utf8.RuneCountInString(name) > maxBoardFieldLength {
+		return fmt.Errorf("the slug or the name is longer than %d characters", maxBoardFieldLength)
+	}
+	if err := board.CheckSlug(sources, ats, slug); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(slug, isHiddenCharacter) {
+		return fmt.Errorf("%s slug %q has a hidden character", ats, slug)
+	}
+	return nil
+}
+
+// isHiddenCharacter reports whether r changes how a text looks without
+// showing itself: a control character (the start of a terminal color), a
+// format character (a zero-width space), or a byte that is no UTF-8.
+func isHiddenCharacter(r rune) bool {
+	return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf)
+}
+
+// removeHiddenCharacters cleans a name from a public file: "Ex\u200bample" →
+// "Example". A board is not lost for its name; a slug must be exact.
+func removeHiddenCharacters(text string) string {
+	return strings.Map(func(r rune) rune {
+		if isHiddenCharacter(r) {
+			return -1 // drops it
+		}
+		return r
+	}, text)
+}
