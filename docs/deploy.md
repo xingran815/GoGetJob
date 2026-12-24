@@ -500,6 +500,8 @@ line 80: workday slug "acme": slug has 1 parts, want 3: tenant/wdN/site, like ac
 
 - `company`, `candidate`: the board is one already, so nothing changed. The
   same file can be imported again at any time.
+- `Acme` and `acme` are the same board where the slug is a host name (Personio,
+  Workday): it is saved in lowercase, as `company add` does.
 - A word that starts with `#` begins a comment, so a name cannot have one
   (`Studio #5`). A `#` inside a word stays, as in a `jsonld` slug.
 - Invalid lines are left out and the exit code is still 0. It is 1 when the

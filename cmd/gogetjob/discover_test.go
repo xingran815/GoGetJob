@@ -20,7 +20,8 @@ import (
 //   - one board per line, "<ats> <slug> [name ...]"; a word that starts with
 //     "#" and all after it are a comment; empty lines are nothing;
 //   - each board becomes a candidate: status new, source "file:<file name>";
-//   - a board that is a company or a candidate already is only counted;
+//   - a board that is a company or a candidate already is only counted, also
+//     when the host part of its slug has other capital letters (board.CleanSlug);
 //   - an invalid line is reported with its number, the others are imported;
 //   - no request is sent.
 
@@ -170,6 +171,23 @@ func TestDiscoverImport_ACompanyIsCountedNotInserted(t *testing.T) {
 		t.Errorf("printed %q, want %q", printed, want)
 	}
 	if got, want := listNewCandidates(t, db), []string{"lever example-co|NULL|file:boards.txt"}; !slices.Equal(got, want) {
+		t.Errorf("candidates = %q, want %q", got, want)
+	}
+}
+
+// "Acme" and "acme" are the same host, so the same board.
+func TestDiscoverImport_AnotherSpellingOfAHostIsTheSameBoard(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := store.AddCompany(context.Background(), db, "Acme", "workday", "acme/wd1/AcmeCareers"); err != nil { // made up
+		t.Fatal(err)
+	}
+
+	printed := runImport(t, db, "workday Acme/WD1/AcmeCareers Acme\npersonio Sample-Co Sample Co\npersonio sample-co Sample Co\n")
+
+	if want := "discover import: added=1 company=1 candidate=1 invalid=0\n"; printed != want {
+		t.Errorf("printed %q, want %q", printed, want)
+	}
+	if got, want := listNewCandidates(t, db), []string{"personio sample-co|Sample Co|file:boards.txt"}; !slices.Equal(got, want) {
 		t.Errorf("candidates = %q, want %q", got, want)
 	}
 }

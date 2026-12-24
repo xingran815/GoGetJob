@@ -87,6 +87,9 @@ func importBoards(ctx context.Context, db *sql.DB, sources map[string]source.Sou
 		if len(words) == 0 {
 			continue
 		}
+		if len(words) >= 2 {
+			words[1] = board.CleanSlug(words[0], words[1]) // the spelling that `company add` saves
+		}
 		if err := checkBoardWords(sources, words); err != nil {
 			summary.InvalidLines = append(summary.InvalidLines, fmt.Sprintf("line %d: %v", lineNumber, err))
 			continue
