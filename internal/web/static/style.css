@@ -14,6 +14,9 @@ summary { padding: 0.5rem 0; cursor: pointer; }
 .tag { padding: 0 0.4rem; border: 1px solid #8888; border-radius: 0.5rem; font-size: 0.85rem; }
 .warning { padding: 0.25rem 0.5rem; border-left: 3px solid #d80; }
 .feedback textarea, .progress textarea, .progress select { display: block; box-sizing: border-box; width: 100%; margin-bottom: 0.5rem; font: inherit; }
+.feedback fieldset { margin: 0 0 0.5rem; padding: 0; border: 0; }
+.feedback legend { padding: 0; }
+.feedback fieldset label { display: inline-block; padding: 0.5rem 1rem 0.5rem 0; }
 .feedback button, .progress button { padding: 0.5rem 1rem; font: inherit; }
 .job-text { white-space: pre-wrap; }
 .companies { margin: 0; padding: 0; list-style: none; }

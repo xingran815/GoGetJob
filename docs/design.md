@@ -142,7 +142,7 @@ later phases)
 ```
 Telegram  [ 👍 Like ] [ 👎 Not for me ] ─ getUpdates ─▶ serve ─┐
                                                               ├─▶ feedback ─▶ docs/queries/feedback.sql
-Job page  the same two buttons + own words ─── form ──▶ serve ─┘
+Job page  the same buttons, reasons, details ── form ─▶ serve ─┘
 ```
 
 - `serve` asks Telegram for new taps (long polling), so nothing is open to
@@ -151,6 +151,10 @@ Job page  the same two buttons + own words ─── form ──▶ serve ─┘
   (`telegram_callback_id`) is unique in the table.
 - The data of a button is `<word>:<job id>`, e.g. `wrong_level:4812`. Old
   messages keep it for months, so a word never changes its meaning.
+- The four reasons of a dislike are `store.DislikeReasons`. The job page can
+  save details behind one, `wrong place: only on site`, or details alone. A
+  like takes only details. The page shows the saved reason as chosen, so
+  details added later keep it.
 - Feedback changes no score, no state, no profile and no word list.
 
 ## Candidates (Phase 6, #97)

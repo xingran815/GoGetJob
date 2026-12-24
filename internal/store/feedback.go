@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -13,6 +14,34 @@ const (
 	VerdictLike    = "like"    // the alert was right
 	VerdictDislike = "dislike" // "not for me"
 )
+
+// The reasons he can choose for a dislike, in Telegram and on the job page.
+// They are saved in feedback.reason, and docs/queries/feedback.sql counts
+// them by these names: never change one.
+const (
+	ReasonWrongWork  = "wrong work"
+	ReasonWrongLevel = "wrong level"
+	ReasonWrongPlace = "wrong place"
+	ReasonOther      = "other"
+)
+
+// DislikeReasons returns all of them, in the order to show.
+func DislikeReasons() []string {
+	return []string{ReasonWrongWork, ReasonWrongLevel, ReasonWrongPlace, ReasonOther}
+}
+
+// JoinReason makes the text of Feedback.Reason from a chosen reason and
+// details in own words; each may be "":
+//
+//	"wrong place", "only on site"  →  "wrong place: only on site"
+//	"wrong place", ""              →  "wrong place"
+//	"", "only on site"             →  "only on site"
+func JoinReason(reason, details string) string {
+	if reason == "" || details == "" {
+		return reason + details
+	}
+	return reason + ": " + details
+}
 
 // ErrUnknownJob means the database has no job with that id.
 var ErrUnknownJob = errors.New("unknown job")
@@ -23,13 +52,29 @@ var ErrUnknownJob = errors.New("unknown job")
 type Feedback struct {
 	JobID              int64
 	Verdict            string // VerdictLike or VerdictDislike
-	Reason             string // "wrong work", or own words from the job page; "" = none given
+	Reason             string // one of DislikeReasons, own words from the job page, or both (JoinReason); "" = none given
 	TelegramCallbackID string // Telegram's id of the tap; "" = the answer came from the job page
 	CreatedAt          string // UTC RFC 3339; SaveFeedback sets it
 }
 
 // IsLike reports whether the answer is a like; else it is a dislike.
 func (feedback Feedback) IsLike() bool { return feedback.Verdict == VerdictLike }
+
+// DislikeReason returns the one of DislikeReasons that JoinReason put into
+// Reason: "wrong place: only on site" → "wrong place". It is "" for a like,
+// for other own words and when none was given. feedback.sql uses the same
+// rule.
+func (feedback Feedback) DislikeReason() string {
+	if feedback.IsLike() {
+		return ""
+	}
+	for _, reason := range DislikeReasons() {
+		if feedback.Reason == reason || strings.HasPrefix(feedback.Reason, reason+": ") {
+			return reason
+		}
+	}
+	return ""
+}
 
 // SaveFeedback adds one row with the answer, given at now. A tap whose
 // TelegramCallbackID is already stored adds nothing and is no error:

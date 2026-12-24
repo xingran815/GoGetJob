@@ -354,6 +354,25 @@ func TestTaps_NewestAnswerCountsAndIsShown(t *testing.T) {
 	}
 }
 
+// The job page offers store.DislikeReasons (issue #116): the buttons must too.
+func TestFeedbackRows_OfferTheReasonsOfDislikeReasons(t *testing.T) {
+	var reasons []string
+	for _, row := range feedbackRows(1, &store.Feedback{Verdict: store.VerdictDislike}) {
+		for _, button := range row {
+			answer, err := parseTapData(button.TapData)
+			if err != nil {
+				t.Fatalf("%s: %v", button.TapData, err)
+			}
+			if answer.Reason != "" {
+				reasons = append(reasons, answer.Reason)
+			}
+		}
+	}
+	if want := store.DislikeReasons(); !slices.Equal(reasons, want) {
+		t.Errorf("reasons of the buttons = %q, want %q", reasons, want)
+	}
+}
+
 func TestParseTapData(t *testing.T) {
 	// Each button's data, read back, gives the answer it stands for.
 	want := map[string]store.Feedback{

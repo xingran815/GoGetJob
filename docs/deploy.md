@@ -420,8 +420,8 @@ Do the steps in this order. The unit needs sudo: the owner installs it.
 ## Like and dislike (#73)
 
 Each alert has the buttons "👍 Like" and "👎 Not for me"; the job page has the
-same two and a field for own words. `gogetjob serve` receives the taps, so it
-needs the two Telegram variables of `poll`.
+same two, the same reasons and a field for details. `gogetjob serve` receives
+the taps, so it needs the two Telegram variables of `poll`.
 
 - **The unit needs `EnvironmentFile=`** (step 3 above). A unit installed
   before #73 lacks it: add the line, then `sudo systemctl daemon-reload` and,

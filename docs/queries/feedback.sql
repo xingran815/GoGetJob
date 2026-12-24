@@ -49,31 +49,39 @@ ORDER BY MIN(scores.overall) DESC;
 
 .print ''
 .print '== disliked alerts per reason =='
--- 'own words' = typed on the job page, listed below.
-WITH answers AS (
+-- reasons: the four of store.DislikeReasons. The job page saves details
+-- behind one, 'wrong place: only on site'. 'own words' = details alone.
+WITH reasons(name) AS (
+  VALUES ('wrong work'), ('wrong level'), ('wrong place'), ('other')
+), answers AS (
   SELECT job_id, verdict, reason, MAX(id) FROM feedback GROUP BY job_id
 )
 SELECT CASE
-         WHEN reason IS NULL THEN 'no reason given'
-         WHEN reason IN ('wrong work', 'wrong level', 'wrong place', 'other') THEN reason
-         ELSE 'own words'
+         WHEN answers.reason IS NULL THEN 'no reason given'
+         ELSE COALESCE(reasons.name, 'own words')
        END      AS why,
        COUNT(*) AS disliked
 FROM answers
+LEFT JOIN reasons ON answers.reason = reasons.name OR INSTR(answers.reason, reasons.name || ': ') = 1
 WHERE verdict = 'dislike'
   AND job_id IN (SELECT job_id FROM alert_sends WHERE error IS NULL)
 GROUP BY why
 ORDER BY disliked DESC, why;
 
 .print ''
-.print '== disliked alerts with a reason in own words =='
-WITH answers AS (
+.print '== disliked alerts with details =='
+WITH reasons(name) AS (
+  VALUES ('wrong work'), ('wrong level'), ('wrong place'), ('other')
+), answers AS (
   SELECT job_id, verdict, reason, MAX(id) FROM feedback GROUP BY job_id
 )
-SELECT job_id, reason
+SELECT job_id,
+       COALESCE(reasons.name, 'own words')                                AS why,
+       COALESCE(SUBSTR(reason, LENGTH(reasons.name || ': ') + 1), reason) AS details
 FROM answers
+LEFT JOIN reasons ON answers.reason = reasons.name OR INSTR(answers.reason, reasons.name || ': ') = 1
 WHERE verdict = 'dislike'
-  AND reason NOT IN ('wrong work', 'wrong level', 'wrong place', 'other')
+  AND reason <> COALESCE(reasons.name, '')
   AND job_id IN (SELECT job_id FROM alert_sends WHERE error IS NULL)
 ORDER BY job_id;
 
